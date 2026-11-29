@@ -45,6 +45,7 @@ def add_project_parser(commands) -> None:
     advise.add_argument("--task-class")
     advise.add_argument("--changed", action="append", default=[])
     advise.add_argument("--diff-stat")
+    advise.add_argument("--manifest", help="调用方声明的只读内容摘要 JSON 文件，或 - 表示 stdin")
     advise.add_argument("--request", choices=("auto", "snapshot"), default="auto")
     advise.add_argument("--branch")
     advise.add_argument("--policy", type=Path)

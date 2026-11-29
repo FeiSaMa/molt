@@ -205,6 +205,7 @@ def cmd_version(args: argparse.Namespace) -> int:
                     task=args.task, task_class=args.task_class, changed=args.changed,
                     diff_stat=args.diff_stat, request=args.request, branch=args.branch,
                     mode=args.mode, config_path=args.config, policy_path=args.policy,
+                    manifest=args.manifest,
                 )
                 print(json.dumps(result, ensure_ascii=False, allow_nan=False))
                 return 0

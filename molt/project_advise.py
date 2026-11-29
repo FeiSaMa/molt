@@ -19,6 +19,7 @@ from molt.version_files import open_directory, validate_paths
 
 FORMAT_POLICY = "molt.policy/1"
 FORMAT_ADVISE = "molt.advise/1"
+FORMAT_ADVICE_MANIFEST = "molt.advice-manifest/1"
 MAX_INPUT_BYTES = 64 * 1024
 BUILTIN_SENSITIVE = [
     ".env*", "*.pem", "*.key", "*.p12", "*secret*", "*credential*",
@@ -330,6 +331,35 @@ def _read_diffstat(path: str | None, cwd: Path) -> dict[str, tuple[int, int]] | 
     return stats
 
 
+def _read_manifest(path: str, cwd: Path, managed_files: set[str] | None) -> str:
+    if path == "-":
+        data = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+        if len(data) > MAX_INPUT_BYTES:
+            raise ValueError("manifest exceeds 64 KiB")
+    else:
+        data = _read_regular(_absolute_path(cwd / path), "manifest")
+    try:
+        payload = _safe_json(data, "manifest")
+        if (set(payload) != {"format", "version", "files"}
+                or payload.get("format") != FORMAT_ADVICE_MANIFEST
+                or type(payload.get("version")) is not int or payload["version"] != 1
+                or not isinstance(payload.get("files"), dict)
+                or len(payload["files"]) > 64):
+            raise ValueError
+        files = {}
+        for raw_path, digest in payload["files"].items():
+            name = normalize_path(raw_path)
+            if name in files or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                raise ValueError
+            if managed_files is not None and name not in managed_files:
+                raise ValueError
+            files[name] = digest
+        digest = "sha256:" + sha256_bytes(canonical_json_bytes({"files": files}))
+    except (TypeError, UnicodeError, ValueError):
+        raise ValueError("invalid manifest") from None
+    return digest
+
+
 def _read_project_mode(config: Path | None, config_data: dict | None) -> dict | None:
     if config is None or config_data is None:
         return None
@@ -368,11 +398,13 @@ def _resolve_advice_mode(mode: str | None, policy: dict, policy_info: dict,
 def advise(*, task: str, task_class: str | None = None, changed: list[str] | None = None,
            diff_stat: str | None = None, request: str = "auto", branch: str | None = None,
            mode: str | None = None, cwd: Path | None = None, config_path: Path | None = None,
-           policy_path: Path | None = None) -> dict:
+           policy_path: Path | None = None, manifest: str | None = None) -> dict:
     if not isinstance(task, str) or not task or len(task) > 2000 or "\0" in task:
         raise ValueError("invalid task")
     if request not in {"auto", "snapshot"}:
         raise ValueError("invalid request")
+    if manifest == "-" and diff_stat == "-":
+        raise ValueError("manifest and diff-stat cannot both read stdin")
     if task_class is not None:
         _valid_text(task_class, 64, "task class", nonempty=True)
     cwd = Path.cwd() if cwd is None else _absolute_path(cwd)
@@ -395,6 +427,7 @@ def advise(*, task: str, task_class: str | None = None, changed: list[str] | Non
     branch_value = branch if branch is not None else policy["default_branch"]
     _valid_text(branch_value, 120, "branch", nonempty=True)
     managed_files = set(config_data["files"]) if config_data is not None else None
+    manifest_sha256 = _read_manifest(manifest, cwd, managed_files) if manifest is not None else None
     policy_paths = {".molt/policy.json"}
     policy_candidates = [policy_abs] if policy_abs is not None else []
     if config is not None:
@@ -481,6 +514,8 @@ def advise(*, task: str, task_class: str | None = None, changed: list[str] | Non
              "rules_sha256": "sha256:" + sha256_bytes(canonical_json_bytes(rules_payload)),
              "mode": effective_mode, "branch": branch_value,
              "files_sha256": "sha256:" + sha256_bytes(canonical_json_bytes(paths))}
+    if manifest_sha256 is not None:
+        guard["manifest_sha256"] = manifest_sha256
     result = {"format": FORMAT_ADVISE, "decision": decision, "mode": effective_mode,
               "mode_source": mode_source, "task_class": task_class or "unknown", "files": paths,
               "stats": counts, "branch": branch_value, "confidence": confidence,
