@@ -9,7 +9,7 @@ nfpm_bin=${2:?usage: build-deb-rpm.sh OUTPUT_DIR NFPM_BIN}
   echo "native packages currently support Linux x86_64 only" >&2
   exit 2
 }
-app_version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$repo_root/pyproject.toml" | head -1)
+app_version=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' "$repo_root/molt/__init__.py" | head -1)
 version=${VERSION:-$app_version+git$(git -C "$repo_root" rev-parse --short=7 HEAD)}
 [[ -n $version ]] || { echo "could not determine package version" >&2; exit 2; }
 mkdir -p "$out_dir"
