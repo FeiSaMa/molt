@@ -320,6 +320,15 @@ impl State {
             }
             return Self::current_for(record);
         }
+        if commits
+            .iter()
+            .any(|record| record["meta"]["request_hash"] == request_hash)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "operation already committed under a different request id",
+            ));
+        }
         let previous = self.read_current()?;
         let generation = commits.len() as u64 + 1;
         let journal = json!({"request_id":request_id,"request_hash":request_hash,"previous":previous,"generation":generation,"manifest_hash":manifest_hash});

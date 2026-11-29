@@ -126,15 +126,13 @@ impl Client {
     }
 
     fn response(&mut self, method: &str, params: Value) -> Value {
-        self.id += 1;
-        let bytes = canonical_json(
-            &json!({"jsonrpc":"2.0", "id":self.id, "method":method, "params":params}),
-        )
-        .unwrap();
-        self.stream
-            .write_all(&(bytes.len() as u32).to_be_bytes())
-            .unwrap();
-        self.stream.write_all(&bytes).unwrap();
+        self.send_only(method, params);
+        let response = self.receive();
+        assert_eq!(response["id"], self.id);
+        response
+    }
+
+    fn receive(&mut self) -> Value {
         let mut size = [0; 4];
         self.stream.read_exact(&mut size).unwrap();
         let size = u32::from_be_bytes(size) as usize;
@@ -142,7 +140,6 @@ impl Client {
         let mut bytes = vec![0; size];
         self.stream.read_exact(&mut bytes).unwrap();
         let response: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(response["id"], self.id);
         assert_eq!(response["jsonrpc"], "2.0");
         response
     }
@@ -216,6 +213,57 @@ fn disconnected_commit_caller_does_not_stop_server() {
 }
 
 #[test]
+fn concurrent_distinct_request_ids_deduplicate_same_operation() {
+    let mut fixture = Fixture::new();
+    let mut client = fixture.connect();
+    client.call("handshake", json!({"protocol":"molt-kernel/1"}));
+    let manifest = client.manifest(b"concurrent-dedup");
+    let before = fixture.ok(&["audit"])["log_seq"].as_u64().unwrap();
+    client.send_only(
+        "generation.commit",
+        json!({"request_id":"concurrent-a","manifest_hash":manifest,"ts":TS}),
+    );
+    client.send_only(
+        "generation.commit",
+        json!({"request_id":"concurrent-b","manifest_hash":manifest,"ts":TS}),
+    );
+    let mut first_result = client.receive();
+    let mut second_result = client.receive();
+    if first_result["error"]["code"] == "tx_locked" {
+        client.send_only(
+            "generation.commit",
+            json!({"request_id":"concurrent-a","manifest_hash":manifest,"ts":TS}),
+        );
+        first_result = client.receive();
+    }
+    if second_result["error"]["code"] == "tx_locked" {
+        client.send_only(
+            "generation.commit",
+            json!({"request_id":"concurrent-b","manifest_hash":manifest,"ts":TS}),
+        );
+        second_result = client.receive();
+    }
+
+    let results = [first_result, second_result];
+    let committed: Vec<_> = results
+        .iter()
+        .filter(|result| result.get("result").is_some())
+        .collect();
+    let conflicts: Vec<_> = results
+        .iter()
+        .filter(|result| result["error"]["code"] == "request_conflict")
+        .collect();
+    assert_eq!(committed.len(), 1, "{results:?}");
+    assert_eq!(conflicts.len(), 1, "{results:?}");
+    assert_eq!(committed[0]["result"]["generation"], 1);
+    let current = client.call("current", json!({}));
+    assert_eq!(current, committed[0]["result"]);
+    let audit = fixture.ok(&["audit"]);
+    assert_eq!(audit["current"], current);
+    assert_eq!(audit["log_seq"], before + 1);
+}
+
+#[test]
 fn process_ipc_checkpoint_archive_rollback_and_gc() {
     let mut fixture = Fixture::new();
     let mut client = fixture.connect();
@@ -247,8 +295,16 @@ fn process_ipc_checkpoint_archive_rollback_and_gc() {
         }),
     );
     assert_eq!(record["kind"], "test.payload");
+    let before_commit_seq = fixture.ok(&["audit"])["log_seq"].as_u64().unwrap();
     let first = client.commit("first", &first_hash);
     assert_eq!(client.commit("first", &first_hash), first);
+    let duplicate = client.response(
+        "generation.commit",
+        json!({"request_id":"blind-retry","manifest_hash":first_hash,"ts":TS}),
+    );
+    assert_eq!(duplicate["error"]["code"], "request_conflict");
+    assert_eq!(client.call("current", json!({})), first);
+    assert_eq!(fixture.ok(&["audit"])["log_seq"], before_commit_seq + 1);
     assert_eq!(client.call("current", json!({})), first);
     let status = client.call("request.status", json!({"request_id":"first"}));
     assert_eq!(status["status"], "committed");
@@ -283,7 +339,15 @@ fn process_ipc_checkpoint_archive_rollback_and_gc() {
     assert_eq!(fs::read(&checkpoint_path).unwrap(), checkpoint_bytes);
 
     let second_hash = client.manifest(b"second");
-    client.commit("second", &second_hash);
+    let second = client.commit("second", &second_hash);
+    assert_eq!(client.call("current", json!({})), second);
+    let fixed = client.call("manifest.get", json!({"hash": first_hash}));
+    let pinned_file = &fixed["roots"]["workspace"]["file.txt"]["sha256"];
+    assert_eq!(pinned_file, &sha256(b"first"));
+    assert_eq!(
+        client.call("object.get", json!({"hash": pinned_file}))["data"],
+        json!(b"first")
+    );
     assert_eq!(
         client.response(
             "generation.commit",
@@ -300,7 +364,7 @@ fn process_ipc_checkpoint_archive_rollback_and_gc() {
         "--archive",
         "good",
         "--ts",
-        TS,
+        "2026-11-19T00:00:01Z",
     ])["current"]
         .clone();
     assert_eq!(rolled["manifest_hash"], first_hash);
@@ -309,7 +373,7 @@ fn process_ipc_checkpoint_archive_rollback_and_gc() {
         client.call(
             "rollback",
             json!({
-                "request_id":"rollback", "archive":"good", "ts":TS
+                "request_id":"rollback", "archive":"good", "ts":"2026-11-19T00:00:01Z"
             })
         ),
         rolled
@@ -505,6 +569,10 @@ fn independent_process_crash_matrix_recovers_old_or_confirmed_generation() {
         let request = json!({"request_id":"matrix-request","manifest_hash":manifest,"ts":TS});
         client.send_only("generation.commit", request.clone());
         fixture.wait_for_marker(&marker);
+        let competing_recovery = fixture.command(&["recover"]);
+        assert_eq!(competing_recovery.status.code(), Some(1), "{point}");
+        let error: Value = serde_json::from_slice(&competing_recovery.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "tx_locked", "{point}");
         let mut child = fixture.child.take().unwrap();
         child.kill().unwrap();
         let _ = child.wait().unwrap();
@@ -519,15 +587,43 @@ fn independent_process_crash_matrix_recovers_old_or_confirmed_generation() {
         recovered.call("handshake", json!({"protocol":"molt-kernel/1"}));
         let current = recovered.call("current", json!({}));
         assert_eq!(current.is_object(), committed, "{point}");
+        assert_eq!(
+            fixture.ok(&["audit"])["log_seq"],
+            u64::from(committed),
+            "{point}"
+        );
+        let status_query = json!({"request_id": request["request_id"]});
+        let status = recovered.call("request.status", status_query.clone());
         if committed {
             assert_eq!(current["manifest_hash"], manifest, "{point}");
             assert_eq!(
-                recovered.call("generation.commit", request),
-                current,
+                status,
+                json!({"status":"committed", "result":current}),
+                "{point}"
+            );
+        } else {
+            assert_eq!(
+                status,
+                json!({"status":"not_found", "retry_with_same_request_id":true}),
                 "{point}"
             );
         }
-        fixture.ok(&["audit"]);
+        let result = recovered.call("generation.commit", request.clone());
+        assert_eq!(result["generation"], 1, "{point}");
+        assert_eq!(result["manifest_hash"], manifest, "{point}");
+        assert_eq!(
+            recovered.call("generation.commit", request),
+            result,
+            "{point}"
+        );
+        assert_eq!(
+            recovered.call("request.status", status_query),
+            json!({"status":"committed", "result":result}),
+            "{point}"
+        );
+        let audit = fixture.ok(&["audit"]);
+        assert_eq!(audit["log_seq"], 1, "{point}");
+        assert_eq!(audit["current"], result, "{point}");
         drop(recovered);
     }
 }

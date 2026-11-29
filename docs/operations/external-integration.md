@@ -15,7 +15,7 @@ TUI 同样只是调用方，应复用下述 CLI/UDS 契约；它不能成为绕�
 | `KernelClient(path, timeout)` | 建立 UDS 并握手 `molt-kernel/1`；handshake 返回 state_id，集成方应固定预期 state_id |
 | `upload_object` / `get_object` | 内容寻址不透明字节；分块上传，断开后可重新上传相同内容；不验证来源真实性 |
 | `create_manifest` / `get_manifest` | 不透明树；hash、大小、路径与 mode 校验；不含业务授权 |
-| `call("generation.commit", {request_id, manifest_hash, ts})` | 单写者持久事务；同 ID 同参数幂等，不同参数冲突 |
+| `call("generation.commit", {request_id, manifest_hash, ts})` | 单写者持久事务；同 ID 同参数幂等，不同参数冲突；已提交的同 manifest 与 ts 组合拒绝使用新 ID 重复提交 |
 | `request_status(id)` | 先恢复再审计，返回 committed/result 或 not_found/retry_with_same_request_id；可能写恢复状态 |
 | `current` / `inspect` / `call("audit")` | 当前指针、内部一致性与状态检查；不证明真实执行 |
 | 离线 checkpoint/recover/备份 | 用现有 CLI；先停止对应独立 state 的服务，checkpoint 不含对象备份 |
@@ -23,6 +23,7 @@ TUI 同样只是调用方，应复用下述 CLI/UDS 契约；它不能成为绕�
 服务只以同 UID peer 检查和文件/socket 权限约束本机访问，同 UID 不是不同业务用户的身份隔离。
 request ID、JSON-RPC id 和业务 ID 不同：JSON-RPC id 只关联一次连接中的响应；
 request ID 稳定关联一次 kernel 写入；业务 ID 由外部服务分配，kernel 不解释。
+同一已提交操作由 `(manifest_hash, ts)` 确定；在不同 request ID 下重复提交该组合属于 request conflict。
 
 | 错误 | 调用方动作 |
 | --- | --- |
