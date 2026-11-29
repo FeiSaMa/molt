@@ -26,6 +26,27 @@ def test_native_package_jobs_install_git_before_checkout() -> None:
         assert install_index < checkout_index
 
 
+def test_native_package_build_jobs_trust_checkout_directory() -> None:
+    workflow = (ROOT / ".github/workflows/native-packages.yml").read_text(
+        encoding="utf-8"
+    )
+
+    for job_name, next_job in (
+        ("build-deb-rpm", "build-arch"),
+        ("build-arch", "install-upgrade-remove"),
+    ):
+        job = workflow.split(f"  {job_name}:", maxsplit=1)[1].split(
+            f"  {next_job}:", maxsplit=1
+        )[0]
+        safe_directory_index = job.index(
+            'git config --global --add safe.directory "$GITHUB_WORKSPACE"'
+        )
+        build_step_index = job.index("- name: Build baseline and candidate packages")
+
+        if safe_directory_index > build_step_index:
+            assert safe_directory_index < job.index("git -C", build_step_index)
+
+
 def test_native_package_workflow_uses_head_version_for_candidate() -> None:
     workflow = (ROOT / ".github/workflows/native-packages.yml").read_text(
         encoding="utf-8"

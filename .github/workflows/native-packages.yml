@@ -38,6 +38,8 @@ jobs:
       - name: Install git for checkout
         run: dnf install -y git
       - uses: actions/checkout@v4
+      - name: Trust checkout directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Install build tools
         run: dnf install -y gcc gcc-c++ git make openssl-devel pkgconf-pkg-config python3-devel go tar gzip
       - uses: dtolnay/rust-toolchain@stable
