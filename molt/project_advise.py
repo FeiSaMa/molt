@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from molt.core.hash import canonical_json_bytes, sha256_bytes
+from molt.project_state import is_reserved_project_path
 from molt.version_files import open_directory, validate_paths
 
 FORMAT_POLICY = "molt.policy/1"
@@ -264,6 +265,8 @@ def _config_data(config_path: Path) -> dict:
         validate_paths(files)
     except ValueError:
         raise ValueError("invalid config files") from None
+    if any(is_reserved_project_path(path) for path in files):
+        raise ValueError("project-state is a reserved managed path")
     return data
 
 

@@ -1,0 +1,132 @@
+# Project state sidecar
+
+The project sidecar stores local decisions and draft file contents under
+`<workspace>/project-state/`, with `workspace` taken from `project.json`.
+These records are auxiliary evidence from the local operator. The hash chain
+can detect an inconsistent record or a partial line. Anyone with write access
+can rebuild the chain or remove a complete suffix. For a changed promotion,
+use the recorded ID with `molt version audit` to inspect the kernel-backed event.
+
+## Commands
+
+```text
+molt project --config PATH skip --reason TEXT [--reason-source TEXT]
+molt project --config PATH draft --reason TEXT [--reason-source TEXT]
+molt project --config PATH drafts
+molt project --config PATH why (--last | --id ID | --event EVENT)
+molt project --config PATH promote --id DRAFT_ID
+```
+
+- `skip` compares the current edit with the session baseline and records the
+  sorted paths that were added, modified, or deleted. An empty list is valid.
+- `draft` captures every present managed file from the current edit and
+  requires at least one. It records the session generation, head and branch.
+  Both commands require an existing edit session with no pending request.
+  They run with the kernel stopped and leave the session and edit tree intact.
+- `drafts` returns a JSON array in audit order, including drafts that have
+  been promoted. It verifies each listed draft's metadata.
+- `why` verifies the full audit chain and the draft metadata associated with
+  the selected record, when present. It returns `record` and the associated
+  `draft` metadata. `--event` searches recorded promotions. An unknown ID, an
+  unknown event, or invalid records yield exit 2. `drafts` and `why` work
+  without an edit session or a running kernel and do not read blob contents.
+- `promote` first requires every recorded draft path to appear in the current
+  `project.json` `files` list. If a path is missing, it returns exit 2 and
+  preserves the draft without committing or appending a promotion record.
+  It requires a running kernel and compares the recorded generation and
+  branch head with the current workspace status. A pending kernel request
+  returns exit 4 and requires recovery. A stale generation or branch head
+  returns exit 3 and leaves the draft available. The commit checks the same
+  generation and head again, uses the verified draft bytes and captured
+  reason, and requests activation. For unchanged content, the broker returns
+  the existing snapshot and generation with `changed: false` and a null
+  event. After promotion, start a fresh edit with `project begin`. If the
+  existing edit has unsaved changes, use `project begin --keep-old` to keep it.
+
+Each write command loads the current policy using
+[project advise policy discovery](project-advise.md). An invalid policy
+blocks the command. The draft keeps the policy summary at capture time and
+the promotion records the current summary. These commands record explicit
+operator decisions. Policy mode enforcement during `save`, a `save --advice`
+gate, kernel `ext`, tree indexing, garbage collection, and LLM decisions are
+outside this slice.
+
+## Storage and validation
+
+Keep the version workspace outside Git and separate from the edit and export
+directories. Project configuration rejects `project-state` and paths below
+it in the managed file list. Only the committed managed file contents enter
+exported trees. The sidecar and its `drafts/` and `blobs/` directories use
+mode `0700`. The audit, metadata and blobs use mode `0600`. Entries must be
+owned by the current user. Symlinks, hard-linked files, unexpected entries
+and incorrect file types or permissions are refused.
+
+Each `audit.jsonl` line is canonical JSON encoded as UTF-8 and terminated by
+LF. The first record has `prev: null`. Later records hold the lowercase
+hexadecimal SHA-256 of the entire preceding line, including its LF. Each
+record has format `molt.project-state/1`, a UUID ID prefixed with `skip-`,
+`draft-` or `promote-`, UTC `created_at`, workspace `provenance`,
+`policy` with source, `sha256:` digest and mode,
+`reason` with text and source, a path list `files`, and `prev`. The reason
+and source must each contain non-whitespace text and fit within 400
+characters. The source defaults to `local operator`. The sidecar stores the
+supplied reason and, for a draft, raw file bytes. Use reasons and managed
+files that are appropriate for local retention. The audit omits raw
+`project advise` task text.
+
+| Kind | Additional fields |
+| --- | --- |
+| `skipped` | `decision: "skip"` with changed paths in `files`. |
+| `draft` | `base` with `generation`, `head` and `branch`, and `draft_sha256` identifying the metadata bytes. |
+| `promoted` | `draft_id`, `base`, `snapshot`, `event`, resulting `generation`, and `changed`. The draft and its files remain in place. |
+
+`drafts/<id>.json` is canonical JSON with format `molt.project-draft/1`,
+the recorded base, policy, reason and provenance, and a `files` map from
+each path to its `sha256` and byte `size`. Metadata and blob digests are
+lowercase hex. `blobs/<sha>` contains the raw bytes, with identical content
+stored once. `promote` verifies the metadata digest, each referenced blob's
+digest and size, and the managed file size limits before submission.
+A successful promotion does not modify `project-session.json`.
+
+The Linux bundle's wheel and the source distribution both include the
+`molt/project_state.py` runtime module. The source distribution includes this
+document under `docs/operations/`. The Linux bundle ships a selected set of
+operations guides alongside its wheel. Sidecar data stays in the workspace.
+Bundle verification exercises the sidecar commands and reads the promoted
+snapshot using the installed wheel and bundled kernel.
+
+## Capacity and failure
+
+The limits are 10,000 audit records, 1,000 draft metadata files and 64 MiB
+across audit, metadata and blob files. Orphans count toward capacity. Each
+draft is also limited to 256 KiB per file and 2 MiB across its managed tree.
+Capacity checks run before writes and promotion reserves enough audit bytes
+for a changed commit before submitting it.
+
+The workspace path must name a private directory owned by the current user.
+Project commands open each path component without following symlinks.
+The nonblocking project session lock, session JSON, and sidecar operations
+use the same open workspace directory descriptor. The broker uses that
+directory for promotion status and the generation and branch-head CAS.
+New session JSON writes use a private temporary file, fsync it, rename it
+over the session file, and fsync the workspace directory.
+Blob and metadata writes fsync a private temporary file, rename it into
+place, and fsync the containing directory. Each audit append fsyncs the
+file and then the sidecar directory. Directory creation also syncs the
+parent directory. If a write or sync fails, the command returns an error.
+A complete audit line may remain visible after a sync error. A draft failure
+can leave unreferenced blobs or metadata. Abrupt shutdown can also leave a
+temporary file, which requires manual inspection before writes can resume.
+A partial audit line makes the chain unreadable. The kernel commit and the
+local promotion audit append have separate durability points. If a promotion reports an audit write
+failure after a kernel result, inspect broker status and history before
+attempting another operation. If the kernel reports an unresolved request,
+recover the original request before deciding how to proceed. Recovery of a
+lost promotion reply settles the broker request. The kernel history provides
+its receipt when the sidecar promotion record was never appended.
+
+There is no automatic cleanup. With project commands stopped, back up the
+sidecar as a whole, keeping its private permissions. Clear capacity by
+archiving the entire sidecar before starting a new one, or remove only
+verified orphans manually. Removing referenced metadata or modifying audit
+lines can break queries for prior records.

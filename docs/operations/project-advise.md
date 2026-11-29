@@ -2,6 +2,9 @@
 
 This document specifies the first implementation slice of [ADR-0027](../decisions/0027-project-mode-and-advise.md). It reads and validates policy and computes a deterministic `molt project advise` result. It is not a save gate. This slice does not enforce mode during save and does not implement skip/draft sidecars, promote, kernel extensions, tree indexes, garbage collection, or LLM decisions.
 
+See the [project state sidecar](project-state.md) for local `skip`, `draft`, and `promote` commands.
+The `project-state` path and its descendants are reserved and cannot appear in `project.json`'s `files` list.
+
 ## Policy
 
 The only convention-based policy location is `.molt/policy.json` at a repository root. Policy uses UTF-8 JSON with `format: "molt.policy/1"` and integer `version: 1`. Unknown policy fields are rejected at every object level. Policy, config, and diff-stat JSON reject duplicate keys, invalid UTF-8, and nesting that exceeds the parser limit. Input is limited to 64 KiB. The original policy text and all decoded JSON strings, including keys and nested values, are scanned for high-confidence credential patterns including PEM private keys, AWS access key IDs, GitHub tokens, Slack tokens, and `sk-` tokens. A hit reports only `policy contains a credential-like value`.

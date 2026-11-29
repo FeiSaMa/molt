@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -111,9 +112,15 @@ class VersionSandbox:
     """A broker for cooperating processes using one private version state."""
 
     def __init__(self, directory: Path):
-        self.directory = directory.resolve(strict=True)
-        info = self.directory.stat()
-        if not self.directory.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        pinned = re.fullmatch(r"/proc/self/fd/([0-9]+)", str(directory))
+        if pinned:
+            # The caller keeps this descriptor open for the lifetime of the broker.
+            self.directory = directory
+            info = os.fstat(int(pinned[1]))
+        else:
+            self.directory = directory.resolve(strict=True)
+            info = self.directory.stat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("sandbox directory must be private and owned by the caller")
         self.state = self.directory / "state"
         self.journal = self.directory / "broker.json"

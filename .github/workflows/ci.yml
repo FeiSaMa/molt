@@ -187,6 +187,11 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run pytest -q tests/test_project_advise.py
+      - name: Project state sidecar
+        env:
+          MOLT_KERNEL_BIN: target/debug/molt-kernel
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run pytest -q tests/test_project_state.py
       - name: TUI entrypoint contract (`molt` / `molt tui`)
         env:
           PYTHONDONTWRITEBYTECODE: "1"
