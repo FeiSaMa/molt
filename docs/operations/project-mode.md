@@ -11,7 +11,7 @@ evidence, proof of execution, or an authenticated declaration.
 molt project [--config PATH] mode show [--mode off|draft|auto|on]
 molt project [--config PATH] mode set MODE [--actor human|agent]
 molt project [--config PATH] mode clear [--actor human|agent]
-molt project --config PATH save --reason TEXT [--reason-source TEXT] [--mode off|draft|auto|on]
+molt project --config PATH save --reason TEXT [--reason-source TEXT] [--mode off|draft|auto|on] [--promote]
 ```
 
 `show` resolves in this order: its optional `--mode` override, a non-empty
@@ -26,8 +26,8 @@ override. Its routing is:
 | Resolved mode | `save` behavior |
 | --- | --- |
 | `off` | Returns exit 2 before kernel access or local pending recovery checks. Use `skip --reason` or explicitly pass `--mode on` to save. |
-| `draft` | Captures the current managed edit into the local draft sidecar without kernel access or session/generation updates. The returned draft includes `mode` and top-level `source` for the mode source. The reason source is in `reason.source`. Promote it later with `project promote`. |
-| `auto` or `on` | Checks local pending recovery before the advice gate, then uses the existing kernel commit and activation path. With `require_advice: true`, returns exit 2 and requests the not-yet-implemented `--advice` option, including when `--mode on` overrides `off`. |
+| `draft` | Captures the current managed edit into the local draft sidecar without kernel access or session/generation updates. The returned draft includes `mode` and top-level `source` for the mode source. The reason source is in `reason.source`. `--promote` first requires a running kernel, then promotes the newly captured draft and returns the promoted record with `mode` and `source`. |
+| `auto` or `on` | Checks local pending recovery before the advice gate, then uses the existing kernel commit and activation path. With `require_advice: true`, returns exit 2 and requests the not-yet-implemented `--advice` option, including when `--mode on` overrides `off`. `--promote` returns exit 2 with `--promote requires draft mode` before pending recovery or kernel work. |
 
 The built-in `auto` mode with `require_advice: false` preserves the existing
 save output and behavior. Explicit `--mode on` can override a resolved `off`
@@ -64,3 +64,7 @@ the same precedence and reports its source as `cli`, `env`, `mode-file`,
 active, and does not create a workspace, state directory, lock, or mode file.
 Existing `skip`, `draft`, `drafts`, `why`, and `promote` behavior remains
 available independently of the mode file.
+
+After a successful `begin`, an off mode produces a one-line advisory warning
+on stderr. It is best-effort, does not affect the begin result, and appears only
+when mode resolution succeeds and resolves to `off`.

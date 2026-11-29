@@ -42,8 +42,12 @@ molt project --config PATH promote --id DRAFT_ID
   generation and head again, uses the verified draft bytes and captured
   reason, and requests activation. For unchanged content, the broker returns
   the existing snapshot and generation with `changed: false` and a null
-  event. After promotion, start a fresh edit with `project begin`. If the
-  existing edit has unsaved changes, use `project begin --keep-old` to keep it.
+  event. After a direct `project promote`, start a fresh edit with
+  `project begin`. If the existing edit has unsaved changes, use
+  `project begin --keep-old` to keep it. `save --mode draft --promote` captures
+  a draft and invokes this same promote operation as a shortcut. On success,
+  it advances the current session to the promoted head and generation, so
+  editing can continue in that session.
 
 Each write command loads the current policy using
 [project advise policy discovery](project-advise.md). An invalid policy
@@ -89,7 +93,9 @@ each path to its `sha256` and byte `size`. Metadata and blob digests are
 lowercase hex. `blobs/<sha>` contains the raw bytes, with identical content
 stored once. `promote` verifies the metadata digest, each referenced blob's
 digest and size, and the managed file size limits before submission.
-A successful promotion does not modify `project-session.json`.
+Direct `project promote` does not modify `project-session.json`. The
+`save --mode draft --promote` shortcut updates its current session to the
+promoted head and generation.
 
 The Linux bundle's wheel and the source distribution both include the
 `molt/project_state.py` runtime module. The source distribution includes this

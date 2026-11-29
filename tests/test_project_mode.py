@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,13 @@ def _tree(root: Path) -> dict[Path, tuple[int, bytes | None]]:
         )
         for path in root.rglob("*")
     }
+
+
+def _project_process(config: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "molt", "project", "--config", str(config), *args],
+        capture_output=True, text=True, timeout=15,
+    )
 
 
 def test_show_defaults_without_state_session_or_kernel(tmp_path):
@@ -282,6 +291,211 @@ def test_save_mode_draft_works_without_kernel_then_promotes(tmp_path):
         promoted = _project(config, "promote", "--id", result["id"])
         assert promoted["changed"] is True
         assert _cli(workspace, "status")["generation"] == generation + 1
+
+
+@pytest.mark.parametrize("source", ["mode-file", "env", "policy"])
+def test_begin_off_mode_warns_after_success(tmp_path, monkeypatch, source):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    if source == "mode-file":
+        _project(config, "mode", "set", "off", "--actor", "human")
+    elif source == "env":
+        monkeypatch.setenv("MOLT_PROJECT_MODE", "off")
+    else:
+        _policy_file(config, {"format": "molt.policy/1", "version": 1, "mode": "off"})
+
+    with _server(kernel, workspace / "state"):
+        process = _project_process(config, "begin")
+
+    assert process.returncode == 0, process.stderr
+    assert json.loads(process.stdout)["generation"] == 0
+    assert "warning: project mode is off; save is blocked until mode changes or --mode on is used" in process.stderr
+    assert (workspace / "project-session.json").exists()
+
+
+@pytest.mark.parametrize("mode", ["auto", "draft"])
+def test_begin_non_off_mode_does_not_warn(tmp_path, monkeypatch, mode):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    monkeypatch.setenv("MOLT_PROJECT_MODE", mode)
+    with _server(kernel, workspace / "state"):
+        process = _project_process(config, "begin")
+    assert process.returncode == 0, process.stderr
+    assert json.loads(process.stdout)["generation"] == 0
+    assert process.stderr == ""
+    assert (workspace / "project-session.json").exists()
+
+
+def test_begin_corrupt_mode_file_is_best_effort_and_save_still_fails(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _project(config, "mode", "set", "off", "--actor", "human")
+    mode_path = _mode_path(workspace)
+    mode_path.write_text("not-json")
+    mode_path.chmod(0o600)
+    with _server(kernel, workspace / "state"):
+        process = _project_process(config, "begin")
+    assert process.returncode == 0, process.stderr
+    assert json.loads(process.stdout)["generation"] == 0
+    assert process.stderr == ""
+    assert (workspace / "project-session.json").exists()
+    error = _project(config, "save", "--reason", "blocked", expected=2)
+    assert "project-state is corrupt or unsafe" in error
+
+
+def test_save_draft_promote_records_both_events_and_updates_session(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"]) / "opencode.json"
+        edit.write_text("candidate")
+        result = _project(
+            config, "save", "--reason", "promoted draft", "--reason-source", "mode test",
+            "--mode", "draft", "--promote",
+        )
+
+        assert result["kind"] == "promoted"
+        assert result["draft_id"].startswith("draft-")
+        assert result["changed"] is True
+        assert result["generation"] == session["generation"] + 1
+        assert result["mode"] == "draft" and result["source"] == "cli"
+        assert any(draft["id"] == result["draft_id"] for draft in _project(config, "drafts"))
+        meta = json.loads(
+            (workspace / "project-state" / "drafts" / f"{result['draft_id']}.json").read_bytes()
+        )
+        saved_session = json.loads((workspace / "project-session.json").read_bytes())
+        assert saved_session["baseline"] == {
+            path: item["sha256"] for path, item in meta["files"].items()
+        }
+        promoted = _project(config, "why", "--event", result["event"])
+        draft = _project(config, "why", "--id", result["draft_id"])
+        assert promoted["record"]["kind"] == "promoted"
+        assert draft["record"]["kind"] == "draft"
+        assert promoted["record"]["policy"] == draft["record"]["policy"]
+        evidence = _cli(workspace, "audit", result["event"])["evidence"]
+        assert evidence["reason"] == {"text": "promoted draft", "source": "mode test"}
+        updated_session = json.loads((workspace / "project-session.json").read_bytes())
+        assert updated_session["head"] == result["snapshot"]
+        assert updated_session["generation"] == result["generation"]
+
+
+def test_save_draft_promote_requires_kernel_before_writing(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+    before_session = (workspace / "project-session.json").read_bytes()
+    state = workspace / "project-state"
+    before_state_exists = state.exists()
+    before_state = _tree(state)
+
+    process = _project_process(config, "save", "--reason", "promoted draft", "--mode", "draft", "--promote")
+    assert process.returncode != 0
+    assert process.stderr.strip()
+    assert (workspace / "project-session.json").read_bytes() == before_session
+    assert state.exists() is before_state_exists
+    assert _tree(state) == before_state
+
+
+def test_save_draft_promote_stale_session_retains_draft_without_promotion(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"]) / "opencode.json"
+        edit.write_text("advance workspace")
+        _project(config, "save", "--reason", "advance workspace", "--mode", "on")
+
+        session_path = workspace / "project-session.json"
+        stale_session = json.loads(session_path.read_bytes())
+        stale_session["generation"] = 0
+        stale_session["head"] = None
+        session_path.write_text(json.dumps(stale_session, sort_keys=True, separators=(",", ":")))
+        edit.write_text("candidate draft")
+        before_session = session_path.read_bytes()
+        before_drafts = _project(config, "drafts")
+
+        error = _project(
+            config, "save", "--reason", "stale promotion", "--mode", "draft", "--promote", expected=3,
+        )
+
+        assert "stale generation or branch head" in error
+        assert session_path.read_bytes() == before_session
+        drafts = _project(config, "drafts")
+        assert len(drafts) == len(before_drafts) + 1
+        draft_id = next(item["id"] for item in drafts if item not in before_drafts)
+        assert _project(config, "why", "--id", draft_id)["record"]["kind"] == "draft"
+        audit = [
+            json.loads(line)
+            for line in (workspace / "project-state" / "audit.jsonl").read_text().splitlines()
+        ]
+        assert all(record["kind"] != "promoted" for record in audit)
+
+
+@pytest.mark.parametrize("mode", ["auto", "on", "off"])
+def test_save_promote_rejects_non_draft_before_writes(tmp_path, mode):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        _project(config, "begin")
+        before_session = (workspace / "project-session.json").read_bytes()
+        before_state = _tree(workspace / "project-state")
+        process = _project_process(config, "save", "--reason", "blocked", "--mode", mode, "--promote")
+
+    assert process.returncode == 2
+    assert (workspace / "project-session.json").read_bytes() == before_session
+    assert _tree(workspace / "project-state") == before_state
+    if mode == "off":
+        assert "project mode is off" in process.stderr
+        assert "--promote requires draft mode" not in process.stderr
+    else:
+        assert "--promote requires draft mode" in process.stderr
+
+
+@pytest.mark.parametrize("mode", ["auto", "on", "off"])
+def test_save_promote_mode_rejection_precedes_pending_and_stopped_kernel(tmp_path, mode):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        _project(config, "begin")
+    session_path = workspace / "project-session.json"
+    session = json.loads(session_path.read_bytes())
+    session["pending"] = {"request_id": "pending-before-mode-check"}
+    session_path.write_text(json.dumps(session, sort_keys=True, separators=(",", ":")))
+
+    process = _project_process(
+        config, "save", "--reason", "blocked", "--mode", mode, "--promote",
+    )
+
+    assert process.returncode == 2
+    if mode == "off":
+        assert "project mode is off" in process.stderr
+        assert "--promote requires draft mode" not in process.stderr
+    else:
+        assert process.stderr.strip().endswith("--promote requires draft mode")
+
+
+def test_save_draft_promote_bypasses_advice_gate(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _policy_file(config, {
+        "format": "molt.policy/1", "version": 1, "mode": "draft", "require_advice": True,
+    })
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+        promoted = _project(config, "save", "--reason", "approved", "--promote")
+        assert promoted["kind"] == "promoted"
+        assert promoted["generation"] == 1
+
+        _policy_file(config, {
+            "format": "molt.policy/1", "version": 1, "mode": "auto", "require_advice": True,
+        })
+        rejected = _project_process(config, "save", "--reason", "blocked", "--promote")
+        assert rejected.returncode == 2
+        assert "--promote requires draft mode" in rejected.stderr
 
 
 @pytest.mark.parametrize("mode", ["auto", "on"])

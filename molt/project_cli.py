@@ -9,6 +9,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -57,6 +58,7 @@ def add_project_parser(commands) -> None:
     save.add_argument("--reason", required=True)
     save.add_argument("--reason-source", default="local operator")
     save.add_argument("--mode", choices=("off", "draft", "auto", "on"))
+    save.add_argument("--promote", action="store_true")
     for command, help_text in (
         ("skip", "记录本轮跳过快照的理由"),
         ("draft", "在本地保存受管文件草稿"),
@@ -261,13 +263,15 @@ class Project:
         changes = _changes(session["baseline"], _fingerprints(self._capture(session)))
         return self.project_state.skip(policy, reason, source, [change["path"] for change in changes])
 
-    def draft(self, session: dict, reason: str, source: str, policy_summary: dict | None = None) -> dict:
+    def draft(self, session: dict, reason: str, source: str, policy_summary: dict | None = None,
+              contents: dict[str, bytes] | None = None) -> dict:
         self._check_edit(session, keep_old=True)
         policy = policy_summary if policy_summary is not None else self._policy_summary()
         base = {key: session[key] for key in ("generation", "head", "branch")}
-        return self.project_state.draft(policy, reason, source, base, self._capture(session))
+        captured = self._capture(session) if contents is None else contents
+        return self.project_state.draft(policy, reason, source, base, captured)
 
-    def promote(self, draft_id: str) -> dict:
+    def promote(self, draft_id: str, policy_summary: dict | None = None) -> dict:
         def check_files(files: list[str]) -> None:
             if not set(files).issubset(self.files):
                 raise ValueError("project-state draft includes paths outside the current managed files")
@@ -278,7 +282,9 @@ class Project:
                 raise VersionConflict("stale generation or branch head; draft retained")
 
         return self.project_state.promote(
-            draft_id, self._policy_summary(), check_files=check_files, check_base=check_base,
+            draft_id,
+            policy_summary if policy_summary is not None else self._policy_summary(),
+            check_files=check_files, check_base=check_base,
             commit=self.box.commit_file_contents,
         )
 
@@ -308,13 +314,29 @@ class Project:
             "previous_edit": session["edit"] if session else None,
         }
 
-    def save(self, session: dict, reason: str, source: str, explicit_mode: str | None = None) -> dict:
+    def save(self, session: dict, reason: str, source: str, explicit_mode: str | None = None,
+             promote_draft: bool = False) -> dict:
         resolved, policy, policy_summary = self._resolve_mode(explicit_mode)
         if resolved["mode"] == "off":
             raise ValueError("project mode is off; use skip --reason or explicitly pass --mode on to save")
         if resolved["mode"] == "draft":
-            draft = self.draft(session, reason, source, policy_summary)
+            contents = None
+            if promote_draft:
+                self._status()
+                self._check_edit(session, keep_old=True)
+                contents = self._capture(session)
+            draft = self.draft(session, reason, source, policy_summary, contents)
+            if promote_draft:
+                promoted = self.promote(draft["id"], policy_summary)
+                self._settle(
+                    session,
+                    {"snapshot": promoted["snapshot"], "current": {"generation": promoted["generation"]}},
+                    _fingerprints(contents),
+                )
+                return {**promoted, "mode": resolved["mode"], "source": resolved["source"]}
             return {**draft, "mode": resolved["mode"], "source": resolved["source"]}
+        if promote_draft:
+            raise ValueError("--promote requires draft mode")
         if session.get("pending"):
             raise RecoveryRequired(f"请先恢复原请求 {session['pending']['request_id']}")
         if policy["require_advice"]:
@@ -366,7 +388,7 @@ class Project:
                 if session is None:
                     raise ValueError("请先运行 project begin")
                 if args.project_command == "save":
-                    return self.save(session, args.reason, args.reason_source, args.mode)
+                    return self.save(session, args.reason, args.reason_source, args.mode, args.promote)
                 if args.project_command == "skip":
                     return self.skip(session, args.reason, args.reason_source)
                 if args.project_command == "draft":
@@ -409,7 +431,17 @@ class Project:
                 self.project_state = ProjectState(workspace_fd, box.provenance)
                 try:
                     session = None if args.project_command in {"mode", "drafts", "why", "promote"} else self._load()
-                    return self.dispatch(args, session)
+                    result = self.dispatch(args, session)
+                    if args.project_command == "begin":
+                        try:
+                            if self._resolve_mode(None)[0]["mode"] == "off":
+                                print(
+                                    "warning: project mode is off; save is blocked until mode changes or --mode on is used",
+                                    file=sys.stderr,
+                                )
+                        except (ValueError, OSError):
+                            pass
+                    return result
                 finally:
                     del self.workspace_fd, self.box, self.project_state
 
