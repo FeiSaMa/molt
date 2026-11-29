@@ -28,9 +28,11 @@ Python 命令使用 `PYTHONDONTWRITEBYTECODE=1 uv run --python 3.12.13 python -m
 ```
 
 CLI 输出 JSON；参数或前置条件不满足返回 2，运行失败返回非零。
-`commit` 的同 ID、同 manifest、同时间重试返回原 generation；改变参数产生 `request_conflict`。
+`commit` 的幂等键是调用方提供的 request ID；原 ID、同 manifest、同时间重试返回原 generation，原 ID 改变参数产生 `request_conflict`。
+一旦该 manifest 和时间戳组合已经提交，任何新 ID 携带相同参数也产生 `request_conflict`，不创建新 generation。确需对相同 manifest 再创建一次 generation 时，必须使用代表新操作的新时间戳和新 request ID。
+`rollback` 走同一 `commit_locked` 路径，同样继承 `(manifest_hash, ts)` 去重规则。
 连接中断、超时或 I/O 错误可能发生在持久提交之后，CLI 报 `commit outcome unknown`，不会自动重试。
-先用原 ID 查询；`committed` 带原结果，`not_found` 带 `retry_with_same_request_id=true`。
+先用原 ID 查询；`committed` 带原结果，`not_found` 带 `retry_with_same_request_id=true`。这一规则同时由通用 CLI 和 kernel `generation.commit` 入口执行。
 查询不可用时继续保持结果未知，恢复服务后再查；不能换 ID 盲重试。
 `request-status` 的 kernel 实现会先执行持久事务恢复，因此它不是磁盘取证意义的零写入接口。
 

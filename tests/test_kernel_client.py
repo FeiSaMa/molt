@@ -255,6 +255,7 @@ def test_python_client_roundtrips_real_kernel_server(tmp_path: Path, monkeypatch
         with KernelClient(str(socket_path)) as client:
             assert client.current() == before_migration
 
+        (legacy / "migration-marker.json").write_text("synthetic migration")
         source_before_migration = state_roots(legacy)
         applied = mirror_state(legacy, str(socket_path), migration_id="initial-import")
         retried = mirror_state(legacy, str(socket_path), migration_id="initial-import")

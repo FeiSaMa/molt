@@ -193,12 +193,17 @@ def test_cli_lost_commit_response_requires_original_id(tmp_path, monkeypatch, ca
         assert main(command) == 1
         error = capsys.readouterr().err
         assert "outcome unknown" in error and "request-status 'lost-cli'" in error
+        blind_retry = ["commit", "--manifest", manifest, "--request-id", "new-cli-id", "--at", TS]
         monkeypatch.setattr(KernelClient, "call", original_call)
     with _server(binary, state) as socket:
         monkeypatch.setenv("MOLT_KERNEL_SOCKET", socket)
         assert main(["request-status", "lost-cli"]) == 0
         status = json.loads(capsys.readouterr().out)
         assert status["status"] == "committed" and status["result"]["generation"] == 1
+        assert main(blind_retry) == 1
+        assert "request_conflict" in capsys.readouterr().err
+        audit = _run(binary, "audit", "--state", state)
+        assert json.loads(audit.stdout)["log_seq"] == 1
         assert main(command) == 0
         assert json.loads(capsys.readouterr().out) == status["result"]
 
