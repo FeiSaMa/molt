@@ -8,6 +8,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_native_package_jobs_install_git_before_checkout() -> None:
+    workflow = (ROOT / ".github/workflows/native-packages.yml").read_text(
+        encoding="utf-8"
+    )
+
+    for job_name, next_job, install_command in (
+        ("build-deb-rpm", "build-arch", "dnf install -y git"),
+        ("build-arch", "install-upgrade-remove", "pacman -Syu --noconfirm --needed git"),
+    ):
+        job = workflow.split(f"  {job_name}:", maxsplit=1)[1].split(
+            f"  {next_job}:", maxsplit=1
+        )[0]
+        install_index = job.index(install_command)
+        checkout_index = job.index("uses: actions/checkout@v4")
+
+        assert install_index < checkout_index
+
+
 def test_native_package_workflow_uses_head_version_for_candidate() -> None:
     workflow = (ROOT / ".github/workflows/native-packages.yml").read_text(
         encoding="utf-8"
