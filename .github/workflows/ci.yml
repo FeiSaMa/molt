@@ -178,6 +178,10 @@ jobs:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run pytest -q tests/test_harness_conformance.py
+      - name: Project advise policy and rules
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run pytest -q tests/test_project_advise.py
       - name: TUI entrypoint contract (`molt` / `molt tui`)
         env:
           PYTHONDONTWRITEBYTECODE: "1"
