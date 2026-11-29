@@ -42,3 +42,12 @@ def test_native_package_build_installs_the_installed_readme() -> None:
     assert '"$stage/usr/share/doc/molt/README.md"' in build_script
     assert "install -m 0644" in build_script
     assert '"$repo_root/packaging/release/README.md" "$stage/usr/share/doc/molt/"' not in build_script
+
+
+def test_arch_package_prefers_installed_readme_with_release_fallback() -> None:
+    pkgbuild = (ROOT / "PKGBUILD").read_text(encoding="utf-8")
+
+    assert 'if [[ -f packaging/native/README.installed.md ]]' in pkgbuild
+    assert 'sed "s/@VERSION@/${pkgver}/g" packaging/native/README.installed.md' in pkgbuild
+    assert 'chmod 644 "$pkgdir/usr/share/doc/molt/README.md"' in pkgbuild
+    assert 'install -Dm644 packaging/release/README.md "$pkgdir/usr/share/doc/molt/README.md"' in pkgbuild

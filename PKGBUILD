@@ -25,12 +25,13 @@ build() {
 
 package() {
   cd "$srcdir/molt-${_commit}"
-  install -d "$pkgdir/usr/bin" "$pkgdir/usr/lib/systemd/user"
+  install -d "$pkgdir/usr/bin" "$pkgdir/usr/lib/systemd/user" \
+    "$pkgdir/usr/share/doc/molt"
   cat >"$pkgdir/usr/bin/molt" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
   export PYTHONPATH=/usr/lib/molt/molt-python.whl${PYTHONPATH:+:$PYTHONPATH}
-exec /usr/bin/python3 -c 'from molt.cli import main; main()' "$@"
+exec /usr/bin/python3 -c 'import sys; from molt.cli import main; sys.exit(main())' "$@"
 EOF
   chmod 755 "$pkgdir/usr/bin/molt"
   install -Dm755 target/release/molt-kernel "$pkgdir/usr/bin/molt-kernel"
@@ -49,12 +50,23 @@ ExecStartPost=/usr/bin/molt-kernel ping --socket %h/.local/share/molt/kernel/ker
 Restart=on-failure
 RestartSec=2
 UMask=0077
+TimeoutStopSec=10s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.local/share/molt/kernel
 
 [Install]
 WantedBy=default.target
 EOF
   chmod 644 "$pkgdir/usr/lib/systemd/user/molt-kernel.service"
-  install -Dm644 packaging/release/README.md "$pkgdir/usr/share/doc/molt/README.md"
+  if [[ -f packaging/native/README.installed.md ]]; then
+    sed "s/@VERSION@/${pkgver}/g" packaging/native/README.installed.md \
+      >"$pkgdir/usr/share/doc/molt/README.md"
+    chmod 644 "$pkgdir/usr/share/doc/molt/README.md"
+  else
+    install -Dm644 packaging/release/README.md "$pkgdir/usr/share/doc/molt/README.md"
+  fi
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/molt/LICENSE"
   install -Dm644 packaging/release/THIRD-PARTY-LICENSES.txt \
     "$pkgdir/usr/share/licenses/molt/THIRD-PARTY-LICENSES.txt"

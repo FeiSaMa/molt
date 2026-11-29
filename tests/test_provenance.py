@@ -21,6 +21,29 @@ def test_native_package_workflow_uses_head_version_for_candidate() -> None:
     assert "VERSION=" not in candidate_section
 
 
+def test_arch_package_workflow_uses_head_source_for_baseline_and_candidate() -> None:
+    workflow = (ROOT / ".github/workflows/native-packages.yml").read_text(
+        encoding="utf-8"
+    )
+    arch_section = workflow.split("  build-arch:", maxsplit=1)[1].split(
+        "  install-upgrade-remove:", maxsplit=1
+    )[0]
+
+    assert 'rev-parse HEAD' in arch_section
+    assert 'git -C "$GITHUB_WORKSPACE" archive' in arch_section
+    assert '--format=tar.gz' in arch_section
+    assert '--prefix="molt-$commit/"' in arch_section
+    assert '-o "$RUNNER_TEMP/molt-src.tar.gz"' in arch_section
+    assert 'sha256sum "$RUNNER_TEMP/molt-src.tar.gz"' in arch_section
+    assert 'chmod 0644 "$RUNNER_TEMP/molt-src.tar.gz"' in arch_section
+    assert 's/^_commit=.*/_commit=$commit/' in arch_section
+    assert 'file://$RUNNER_TEMP/molt-src.tar.gz' in arch_section
+    assert 's/^sha256sums=.*/sha256sums=' in arch_section
+    assert "pkgver='1.2.0rc9'" in arch_section
+    assert 'candidate_version="${app_version}+git${short_commit}"' in arch_section
+    assert "3e7d01b" not in arch_section
+
+
 def test_native_package_records_full_source_commit() -> None:
     build_script = (ROOT / "packaging/native/build-deb-rpm.sh").read_text(
         encoding="utf-8"
