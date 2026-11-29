@@ -1,5 +1,7 @@
 # ADR-0027：项目模式、策略与确定性建议层
 
+第一实现切片的实现规则与验收见 [project advise 契约](../operations/project-advise.md)。
+
 | 字段 | 内容 |
 | --- | --- |
 | 状态 | Draft（方向已确认，范围受限；实现前仍需按本 ADR 逐项验收） |

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from molt.project_advise import advise as project_advise
 from molt.project_cli import Project, opencode_arguments, run_opencode
 from molt.version_workers import LlamaWorker
 from molt.versioning import RecoveryRequired, VersionConflict, VersionSandbox
@@ -199,6 +200,16 @@ def cmd_version(args: argparse.Namespace) -> int:
         return 2
     try:
         if args.command == "project":
+            if args.project_command == "advise":
+                result = project_advise(
+                    task=args.task, task_class=args.task_class, changed=args.changed,
+                    diff_stat=args.diff_stat, request=args.request, branch=args.branch,
+                    mode=args.mode, config_path=args.config, policy_path=args.policy,
+                )
+                print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+                return 0
+            if args.config is None:
+                raise ValueError("project 子命令需要 --config")
             project = Project(args.config, _json_file(args.config))
             arguments = opencode_arguments(args.arguments) if args.project_command == "opencode" else None
             result = project.execute(args)
