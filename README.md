@@ -69,7 +69,7 @@ bash examples/project-workspace.sh .venv/bin/molt target/debug/molt-kernel
 ```
 
 See [contributing](CONTRIBUTING.md) for focused tests, checks, and review
-expectations.
+expectations and [AGENTS.md](AGENTS.md) for project rules.
 
 ## Project map
 
@@ -80,6 +80,8 @@ expectations.
 | [Project CLI guide](docs/operations/version-cli.md) | Workspace setup, saves, branches, pinned reads, and recovery |
 | [Kernel CLI](docs/operations/kernel-cli.md) | Kernel commands and transaction behavior |
 | [Contributing](CONTRIBUTING.md) | Development setup, validation, and pull requests |
+
+Operations · [Kernel service](docs/operations/molt-kernel-systemd.md) · [Synthetic versions](docs/operations/synthetic-versions.md) · [Backup and restore](docs/operations/v2-backup-restore.md) · [Legacy state archive](docs/operations/kernel-cli.md#旧状态归档)
 
 ## Current release status
 

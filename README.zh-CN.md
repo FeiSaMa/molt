@@ -58,7 +58,7 @@ cargo build --locked -p molt-kernel
 bash examples/project-workspace.sh .venv/bin/molt target/debug/molt-kernel
 ```
 
-[贡献指南](CONTRIBUTING.md)说明定向测试、完整检查和 Pull Request 要求。
+[贡献指南](CONTRIBUTING.md)说明定向测试、完整检查和 Pull Request 要求，[AGENTS.md](AGENTS.md)说明项目协作约定。
 
 ## 文档导航
 
@@ -69,6 +69,8 @@ bash examples/project-workspace.sh .venv/bin/molt target/debug/molt-kernel
 | [项目 CLI 手册](docs/operations/version-cli.md) | 工作区初始化、保存、分支、固定读取和恢复 |
 | [Kernel CLI](docs/operations/kernel-cli.md) | Kernel 命令与事务行为 |
 | [贡献指南](CONTRIBUTING.md) | 开发环境、验证和评审约定 |
+
+运维文档 · [内核服务](docs/operations/molt-kernel-systemd.md) · [合成版本](docs/operations/synthetic-versions.md) · [备份与恢复](docs/operations/v2-backup-restore.md) · [旧状态归档](docs/operations/kernel-cli.md#旧状态归档)
 
 ## 当前发行状态
 
