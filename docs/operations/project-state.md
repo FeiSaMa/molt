@@ -49,8 +49,9 @@ Each write command loads the current policy using
 [project advise policy discovery](project-advise.md). An invalid policy
 blocks the command. The draft keeps the policy summary at capture time and
 the promotion records the current summary. These commands record explicit
-operator decisions. Policy mode enforcement during `save`, a `save --advice`
-gate, kernel `ext`, tree indexing, garbage collection, and LLM decisions are
+operator decisions. `save` mode routing is specified in
+[project mode](project-mode.md). A `save --advice` implementation, advice
+binding, kernel `ext`, tree indexing, garbage collection, and LLM decisions are
 outside this slice.
 
 ## Storage and validation

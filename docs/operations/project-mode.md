@@ -11,6 +11,7 @@ evidence, proof of execution, or an authenticated declaration.
 molt project [--config PATH] mode show [--mode off|draft|auto|on]
 molt project [--config PATH] mode set MODE [--actor human|agent]
 molt project [--config PATH] mode clear [--actor human|agent]
+molt project --config PATH save --reason TEXT [--reason-source TEXT] [--mode off|draft|auto|on]
 ```
 
 `show` resolves in this order: its optional `--mode` override, a non-empty
@@ -18,6 +19,22 @@ molt project [--config PATH] mode clear [--actor human|agent]
 built-in `auto` default. It reports `mode`, `source`, and `policy_mode`.
 Invalid non-empty environment values, policy modes, or mode files return exit
 2. `show` does not create `project-state` or `mode.json`.
+
+`save` uses the same precedence, with its own `--mode` as the explicit
+override. Its routing is:
+
+| Resolved mode | `save` behavior |
+| --- | --- |
+| `off` | Returns exit 2 before kernel access or local pending recovery checks. Use `skip --reason` or explicitly pass `--mode on` to save. |
+| `draft` | Captures the current managed edit into the local draft sidecar without kernel access or session/generation updates. The returned draft includes `mode` and top-level `source` for the mode source. The reason source is in `reason.source`. Promote it later with `project promote`. |
+| `auto` or `on` | Checks local pending recovery before the advice gate, then uses the existing kernel commit and activation path. With `require_advice: true`, returns exit 2 and requests the not-yet-implemented `--advice` option, including when `--mode on` overrides `off`. |
+
+The built-in `auto` mode with `require_advice: false` preserves the existing
+save output and behavior. Explicit `--mode on` can override a resolved `off`
+without a dedicated `off_override` record. A successful commit still receives
+the normal kernel audit record.
+Invalid environment, mode-file, or policy inputs return exit 2 before save
+routes to draft or kernel commit, including when `--mode` is supplied.
 
 `set` writes a record containing exactly `format`, `mode`, `updated_at`, and
 `actor`. The format is `molt.project-mode/1`; JSON is canonical and
@@ -39,7 +56,7 @@ unknown fields, non-canonical JSON, and unsupported mode values are refused
 without returning file contents. The file counts against the sidecar capacity
 but is not part of the audit chain.
 
-Mode is currently stored and resolved only. It does not route `skip` or
-`draft`, gate `save`, or change `advise`. Binding mode to `advise` and `save`
-belongs to a later slice. Existing `skip`, `draft`, `drafts`, `why`, and
-`promote` behavior remains independent of this file.
+Mode routes `save` as described above. It does not change `skip`, direct
+`draft`, or `advise`. Advice binding and the `--advice` gate remain future
+work. Existing `skip`, `draft`, `drafts`, `why`, and `promote` behavior remains
+available independently of the mode file.

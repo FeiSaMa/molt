@@ -17,6 +17,17 @@ def _mode_path(workspace: Path) -> Path:
     return workspace / "project-state" / "mode.json"
 
 
+def _tree(root: Path) -> dict[Path, tuple[int, bytes | None]]:
+    if not root.exists():
+        return {}
+    return {
+        path.relative_to(root): (
+            stat.S_IMODE(path.lstat().st_mode), path.read_bytes() if path.is_file() else None,
+        )
+        for path in root.rglob("*")
+    }
+
+
 def test_show_defaults_without_state_session_or_kernel(tmp_path):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
@@ -123,6 +134,8 @@ def test_mode_commands_reject_corrupt_mode_file(tmp_path, damage):
         mode_path.write_text(json.dumps(record, sort_keys=True, separators=(",", ":")))
         if damage == "permissions":
             mode_path.chmod(0o644)
+        else:
+            mode_path.chmod(0o600)
 
     for args in (("show",), ("set", "draft"), ("clear", "--actor", "human")):
         error = _project(config, "mode", *args, expected=2)
@@ -197,3 +210,167 @@ def test_cli_mode_override_still_rejects_corrupt_mode_file_without_replacing_sta
     assert sorted(path.name for path in state.iterdir()) == state_entries
     assert mode_path.read_bytes() == mode_bytes
     assert sorted(path.name for path in workspace.iterdir() if path.is_dir()) == workspace_directories
+
+
+@pytest.mark.parametrize("source", ["mode-file", "env", "policy"])
+def test_save_mode_off_blocks_without_kernel_or_local_writes(tmp_path, monkeypatch, source):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"]) / "opencode.json"
+        edit.write_text("candidate")
+        before_edit = edit.read_bytes()
+        if source == "mode-file":
+            _project(config, "mode", "set", "off", "--actor", "human")
+        elif source == "env":
+            monkeypatch.setenv("MOLT_PROJECT_MODE", "off")
+        else:
+            _policy_file(config, {"format": "molt.policy/1", "version": 1, "mode": "off"})
+        before_session = (workspace / "project-session.json").read_bytes()
+        state = workspace / "project-state"
+        before_state = _tree(state)
+        before_trees = _tree(tmp_path / "edit")
+        before_exports = _tree(tmp_path / "export")
+        generation = _cli(workspace, "status")["generation"]
+
+    error = _project(config, "save", "--reason", "blocked", expected=2)
+    assert "skip --reason" in error and "--mode on" in error
+    assert (workspace / "project-session.json").read_bytes() == before_session
+    assert edit.read_bytes() == before_edit
+    assert _tree(tmp_path / "edit") == before_trees
+    assert _tree(state) == before_state
+    assert not (workspace / "project-state" / "audit.jsonl").exists()
+    assert _tree(tmp_path / "export") == before_exports
+    with _server(kernel, workspace / "state"):
+        assert _cli(workspace, "status")["generation"] == generation
+
+
+def test_save_mode_on_overrides_off_and_keeps_reason_and_gate(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _policy_file(config, {"format": "molt.policy/1", "version": 1, "mode": "off"})
+    with _server(kernel, workspace / "state"):
+        edit = Path(_project(config, "begin")["edit"]) / "opencode.json"
+        edit.write_text("candidate")
+        saved = _project(config, "save", "--reason", "approved", "--mode", "on")
+        assert saved["changed"] is True
+        assert _cli(workspace, "status")["generation"] == 1
+        assert _cli(workspace, "audit", saved["event"])["evidence"]["reason"]["text"] == "approved"
+
+
+def test_save_mode_draft_works_without_kernel_then_promotes(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"]) / "opencode.json"
+        edit.write_text("candidate")
+        before_session = (workspace / "project-session.json").read_bytes()
+        generation = _cli(workspace, "status")["generation"]
+
+    result = _project(config, "save", "--reason", "local draft", "--mode", "draft")
+    assert result["mode"] == "draft" and result["source"] == "cli"
+    assert result["id"].startswith("draft-")
+    assert _project(config, "drafts") == [{key: value for key, value in result.items() if key not in {"mode", "source"}}]
+    direct = _project(config, "draft", "--reason", "direct draft")
+    assert result["policy"] == direct["policy"]
+    assert (workspace / "project-session.json").read_bytes() == before_session
+    assert (workspace / "project-state" / "audit.jsonl").exists()
+    with _server(kernel, workspace / "state"):
+        assert _cli(workspace, "status")["generation"] == generation
+        promoted = _project(config, "promote", "--id", result["id"])
+        assert promoted["changed"] is True
+        assert _cli(workspace, "status")["generation"] == generation + 1
+
+
+@pytest.mark.parametrize("mode", ["auto", "on"])
+def test_save_auto_and_on_preserve_commit_behavior(tmp_path, mode):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        edit = Path(_project(config, "begin")["edit"]) / "opencode.json"
+        edit.write_text("candidate")
+        result = _project(config, "save", "--reason", "normal", "--mode", mode)
+        assert result["changed"] is True
+        assert _cli(workspace, "status")["generation"] == 1
+
+
+@pytest.mark.parametrize("mode", ["auto", "on"])
+def test_save_pending_recovery_precedes_advice_gate(tmp_path, mode):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _policy_file(config, {"format": "molt.policy/1", "version": 1, "require_advice": True})
+    with _server(kernel, workspace / "state"):
+        _project(config, "begin")
+    session_path = workspace / "project-session.json"
+    session = json.loads(session_path.read_text())
+    request_id = "original-request-42"
+    session["pending"] = {"request_id": request_id}
+    session_path.write_text(json.dumps(session, sort_keys=True, separators=(",", ":")))
+
+    error = _project(config, "save", "--reason", "recover", "--mode", mode, expected=4)
+    assert request_id in error
+    assert "needs --advice" not in error
+
+
+@pytest.mark.parametrize("mode", ["auto", "on"])
+def test_save_requires_advice_fails_closed_but_off_and_draft_route(tmp_path, mode):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _policy_file(config, {"format": "molt.policy/1", "version": 1, "require_advice": True})
+    with _server(kernel, workspace / "state"):
+        edit = Path(_project(config, "begin")["edit"]) / "opencode.json"
+        edit.write_text("candidate")
+    before_broker = (workspace / "broker.json").read_bytes()
+    before_session = (workspace / "project-session.json").read_bytes()
+    before_state = _tree(workspace / "project-state")
+    before_edit = _tree(Path(edit).parent)
+    error = _project(config, "save", "--reason", "blocked", "--mode", mode, expected=2)
+    assert "needs --advice" in error
+    assert (workspace / "broker.json").read_bytes() == before_broker
+    assert (workspace / "project-session.json").read_bytes() == before_session
+    assert _tree(workspace / "project-state") == before_state
+    assert _tree(Path(edit).parent) == before_edit
+    with _server(kernel, workspace / "state"):
+        draft = _project(config, "save", "--reason", "draft", "--mode", "draft")
+        assert draft["mode"] == "draft"
+        assert "--mode on" in _project(config, "save", "--reason", "off", "--mode", "off", expected=2)
+
+
+@pytest.mark.parametrize("invalid", ["env", "mode-file", "policy"])
+def test_save_rejects_invalid_mode_inputs_before_kernel_or_tree_changes(tmp_path, monkeypatch, invalid):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"]) / "opencode.json"
+        edit.write_text("candidate")
+        before_session = (workspace / "project-session.json").read_bytes()
+        if invalid == "env":
+            monkeypatch.setenv("MOLT_PROJECT_MODE", "invalid")
+        elif invalid == "mode-file":
+            state = workspace / "project-state"
+            state.mkdir(mode=0o700)
+            mode_path = state / "mode.json"
+            mode_path.write_text(json.dumps({
+                "format": "molt.project-mode/1", "mode": "invalid",
+                "updated_at": "2026-11-29T00:00:00+00:00", "actor": "agent",
+            }, sort_keys=True, separators=(",", ":")))
+            mode_path.chmod(0o600)
+        else:
+            _policy_file(config, {"format": "molt.policy/1", "version": 1, "mode": "invalid"})
+        before_trees = _tree(tmp_path / "edit")
+        before_exports = _tree(tmp_path / "export")
+        state = workspace / "project-state"
+        before_state = _tree(state)
+
+    error = _project(config, "save", "--reason", "blocked", "--mode", "on", expected=2)
+    expected_error = {
+        "env": "invalid MOLT_PROJECT_MODE", "mode-file": "corrupt or unsafe", "policy": "mode",
+    }[invalid]
+    assert expected_error in error and "candidate" not in error
+    assert (workspace / "project-session.json").read_bytes() == before_session
+    assert _tree(tmp_path / "edit") == before_trees
+    assert _tree(tmp_path / "export") == before_exports
+    assert _tree(state) == before_state
