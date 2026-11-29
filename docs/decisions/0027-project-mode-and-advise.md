@@ -28,7 +28,7 @@
 
 1. 先固定 M1 Workspace API/Reader 契约，明确 project 应用层可读取的 workspace、policy 和 Reader 输入边界。
 2. 第一实现切片只做 `.molt/policy.json` 的只读解析、校验，以及纯函数 `molt project advise`。
-3. 本 ADR 暂缓 mode 对 `save` 的强制拦截、skip/draft sidecar、promote、kernel `ext`、树索引与 GC，以及任何 LLM 决策。它们不属于第一实现切片，后续需有明确契约和单独验收安排。
+3. 第一实现切片不实现 mode 对 `save` 的路由、skip/draft sidecar、promote、kernel `ext`、树索引与 GC，以及任何 LLM 决策。这些后续切片须有明确契约和单独验收安排。Issue #42 的 save mode 路由见 [project mode 契约](../operations/project-mode.md)。
 
 ### Policy 归属与格式
 
@@ -40,7 +40,7 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 
 ### Mode、兼容与命令入口
 
-旧 `save` 的默认行为保持不变。只有调用方显式启用项目 mode 后，才按已解析策略产生建议或应用该 mode；默认 mode 与 `require_advice` 的设置不得改变旧调用行为。第一实现切片不让 mode 拦截 `save`。
+旧 `save` 的默认行为保持不变。第一实现切片不让 mode 拦截 `save`。后续 Issue #42 切片将本地 mode 路由接入 `save`，内置 `auto` 且 `require_advice: false` 时维持旧行为；`require_advice: true` 在 advice 尚未实现时 fail closed。具体路由及 `--mode` 覆盖规则见 [project mode 契约](../operations/project-mode.md)。
 
 `molt project advise` 可在不提供 `--config` 时运行。其他现有 project 子命令的配置参数和行为保持现状。`advise` 只读取必要的 policy 与调用方提供的输入，不调用 git，不连接 kernel，不创建目录或树，也不读取或 stat `--changed` 指定的文件。
 
@@ -58,7 +58,7 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 
 ### Advice 与保存边界
 
-第一实现切片的 `advise` 只产生建议，不是 `save` 的门禁。它不声称核验了文件内容，也不保证建议生成与之后的保存之间没有并发修改。
+`advise` 只产生建议，不提供建议与后续保存之间的内容绑定，也不保证建议生成与之后的保存之间没有并发修改。`require_advice` 在 `save` 的 advice 绑定能力完成前只会阻断 `auto`/`on` 保存。
 
 若后续要把 advice 升级为门禁，必须另行定义 advice 与 `save` 实际捕获内容及其摘要的绑定方式，并明确从 advice 计算到 `save` 捕获之间的并发修改边界。不能仅凭 policy、mode、branch 或路径仍一致，就声称得到原子文件快照保证。
 
@@ -83,7 +83,7 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 ## 非目标
 
 - 第一实现切片不自动执行 `begin`、`save` 或其他命令，也不把建议自动转成写操作。
-- 不实现 mode 对 `save` 的强制拦截、skip/draft sidecar、promote、kernel `ext`、树索引或 GC。
+- 第一实现切片不实现 mode 对 `save` 的路由、skip/draft sidecar、promote、kernel `ext`、树索引或 GC。后续各切片按各自契约验收。
 - 不实现 hook、TUI、多项目管理或任何 LLM 决策。
 - 不改 kernel 协议、`schemas/v1/**`、`docs/protocol.md` 或 `project.json` 四键。
 - 不修复 issue #38–#41，也不把 `advise` 描述为人工批准或权限机制。
@@ -117,16 +117,16 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 
 第一实现切片的验收至少覆盖以下方向，具体测试用例和输入输出契约在 M1 Workspace API/Reader 契约固定时落实。
 
-- 旧 `save` 调用及其默认行为不变，旧 workspace 不需要迁移；默认 mode 与 `require_advice` 不改变旧调用。
+- 旧 `save` 调用及其默认行为不变，旧 workspace 不需要迁移；内置 `auto` 且 `require_advice: false` 时仍走原提交路径。
 - `molt project advise` 可不带 `--config`，在只读输入下不写文件、不创建目录或树、不连接 kernel，也不读取或 stat 变更文件。
 - 同一规范化输入与 policy 得到相同 decision、理由顺序和稳定建议标识。
 - policy 无效、未知字段、超限、无效版本或无效值时明确失败，不泄漏敏感原文。
 - 拒绝绝对路径、`.`/`..`、反斜杠、控制字符、NUL 和 symlink；验证 Unicode NFC、大小写敏感及规范化后匹配。
 - 内置敏感路径、policy 自变更和契约路径规则不可由用户 policy 降级。
 - 试行阈值边界、缺失输入、confidence 低于 `0.6`、冲突优先级与 `ask` 输出均有确定性测试。
-- 不修改 `schemas/v1/**`、`docs/protocol.md`、`project.json` 四键、kernel 事务语义或旧 `save` 行为。
+- 不修改 `schemas/v1/**`、`docs/protocol.md`、`project.json` 四键或 kernel 事务语义；auto 且无需 advice 时保持旧 `save` 行为。
 - 不生成 sidecar、draft blob、树索引或 kernel `ext`；相关持久化能力须在未来单独设计与验收。
 
 ## 后续步骤
 
-先固定 M1 Workspace API/Reader 契约，再实现和验收只读 policy 解析与纯函数 `molt project advise`。mode 对 `save` 的强制拦截、sidecar、promote、kernel `ext`、树索引与 GC 均暂缓，不能用本文档验收替代其各自所需的契约、实现和运行时验收。
+先固定 M1 Workspace API/Reader 契约，再实现和验收只读 policy 解析与纯函数 `molt project advise`。后续 save mode 路由按 [project mode 契约](../operations/project-mode.md)验收；advice 绑定、kernel `ext`、树索引与 GC 仍需各自契约、实现与运行时验收。

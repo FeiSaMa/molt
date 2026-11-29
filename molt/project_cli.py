@@ -56,6 +56,7 @@ def add_project_parser(commands) -> None:
     save = actions.add_parser("save", help="以编辑时的 generation 和分支头提交")
     save.add_argument("--reason", required=True)
     save.add_argument("--reason-source", default="local operator")
+    save.add_argument("--mode", choices=("off", "draft", "auto", "on"))
     for command, help_text in (
         ("skip", "记录本轮跳过快照的理由"),
         ("draft", "在本地保存受管文件草稿"),
@@ -194,16 +195,17 @@ class Project:
             raise RecoveryRequired(f"请先恢复原请求 {status['pending_request']}")
         return status
 
-    def _policy_summary(self) -> dict:
-        policy, info, _ = project_advise.load_policy(
+    def _policy(self) -> tuple[dict, dict, Path | None]:
+        return project_advise.load_policy(
             Path.cwd(), self.config_path, None, config_data=self.config,
         )
+
+    def _policy_summary(self) -> dict:
+        policy, info, _ = self._policy()
         return {"source": info["source"], "sha256": info["sha256"], "mode": policy["mode"]}
 
     def _mode_policy(self) -> tuple[str, str]:
-        policy, info, _ = project_advise.load_policy(
-            Path.cwd(), self.config_path, None, config_data=self.config,
-        )
+        policy, info, _ = self._policy()
         source = "policy" if info["source"] == "file" else "default"
         return policy["mode"], source
 
@@ -228,12 +230,18 @@ class Project:
             mode, source = policy_mode, policy_source
         return {"mode": mode, "source": source, "policy_mode": policy_mode}
 
+    def _resolve_mode(self, explicit: str | None) -> tuple[dict, dict, dict]:
+        policy, info, _ = self._policy()
+        policy_source = "policy" if info["source"] == "file" else "default"
+        environment_mode = self._mode_environment()
+        mode_record = self.project_state.read_mode()
+        resolved = self._show_mode(explicit, mode_record, policy["mode"], policy_source, environment_mode)
+        summary = {"source": info["source"], "sha256": info["sha256"], "mode": policy["mode"]}
+        return resolved, policy, summary
+
     def mode(self, args: argparse.Namespace) -> dict:
         if args.mode_command == "show":
-            policy_mode, policy_source = self._mode_policy()
-            environment_mode = self._mode_environment()
-            mode_record = self.project_state.read_mode()
-            return self._show_mode(args.mode, mode_record, policy_mode, policy_source, environment_mode)
+            return self._resolve_mode(args.mode)[0]
         if args.mode_command == "set":
             actor = args.actor or "agent"
             if args.mode == "off" and actor != "human":
@@ -253,9 +261,9 @@ class Project:
         changes = _changes(session["baseline"], _fingerprints(self._capture(session)))
         return self.project_state.skip(policy, reason, source, [change["path"] for change in changes])
 
-    def draft(self, session: dict, reason: str, source: str) -> dict:
+    def draft(self, session: dict, reason: str, source: str, policy_summary: dict | None = None) -> dict:
         self._check_edit(session, keep_old=True)
-        policy = self._policy_summary()
+        policy = policy_summary if policy_summary is not None else self._policy_summary()
         base = {key: session[key] for key in ("generation", "head", "branch")}
         return self.project_state.draft(policy, reason, source, base, self._capture(session))
 
@@ -300,9 +308,17 @@ class Project:
             "previous_edit": session["edit"] if session else None,
         }
 
-    def save(self, session: dict, reason: str, source: str) -> dict:
+    def save(self, session: dict, reason: str, source: str, explicit_mode: str | None = None) -> dict:
+        resolved, policy, policy_summary = self._resolve_mode(explicit_mode)
+        if resolved["mode"] == "off":
+            raise ValueError("project mode is off; use skip --reason or explicitly pass --mode on to save")
+        if resolved["mode"] == "draft":
+            draft = self.draft(session, reason, source, policy_summary)
+            return {**draft, "mode": resolved["mode"], "source": resolved["source"]}
         if session.get("pending"):
             raise RecoveryRequired(f"请先恢复原请求 {session['pending']['request_id']}")
+        if policy["require_advice"]:
+            raise ValueError("project policy requires advice; save needs --advice")
         contents = self._capture(session)
         baseline = _fingerprints(contents)
         if not contents and session["head"] is None:
@@ -350,7 +366,7 @@ class Project:
                 if session is None:
                     raise ValueError("请先运行 project begin")
                 if args.project_command == "save":
-                    return self.save(session, args.reason, args.reason_source)
+                    return self.save(session, args.reason, args.reason_source, args.mode)
                 if args.project_command == "skip":
                     return self.skip(session, args.reason, args.reason_source)
                 if args.project_command == "draft":
