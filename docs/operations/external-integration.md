@@ -65,6 +65,8 @@ kernel commit 只证明这些字节被保存；业务系统查询是独立信任
 
 ## 运行与限制
 
+合成 Bash 与 Node CLI conformance kit 见 [harness conformance](harness-conformance.md)。
+
 先安装独立候选 wheel、启动测试 kernel（均见 [kernel-cli.md](kernel-cli.md)）。
 将示例复制到仓库外，用隔离环境的解释器执行，明确 socket 与原 request ID：
 
