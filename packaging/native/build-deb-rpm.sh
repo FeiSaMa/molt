@@ -28,6 +28,8 @@ sed "s|\${STAGE}|$stage|g; s|\${VERSION}|$version|g" \
   "$repo_root/packaging/native/nfpm.yaml" >"$config"
 mkdir -p "$stage/usr/bin" "$stage/usr/lib/molt" \
   "$stage/usr/lib/systemd/user" "$stage/usr/share/doc/molt" "$stage/usr/share/licenses/molt"
+git -C "$repo_root" rev-parse HEAD >"$stage/usr/share/doc/molt/SOURCE_COMMIT"
+chmod 0644 "$stage/usr/share/doc/molt/SOURCE_COMMIT"
 export PYTHONDONTWRITEBYTECODE=1
 uv lock --project "$repo_root" --check --python "${UV_PYTHON:-3.12.13}"
 uv build --python "${UV_PYTHON:-3.12.13}" --require-hashes \
