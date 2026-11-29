@@ -41,7 +41,9 @@ install -m 0755 "$repo_root/packaging/native/molt" "$stage/usr/bin/molt"
 install -m 0755 "$rust_target/molt-kernel" "$rust_target/molt-tui" "$stage/usr/bin/"
 install -m 0644 "$build_dir"/molt-*.whl "$stage/usr/lib/molt/molt-python.whl"
 install -m 0644 "$repo_root/packaging/native/molt-kernel.service" "$stage/usr/lib/systemd/user/"
-install -m 0644 "$repo_root/packaging/release/README.md" "$stage/usr/share/doc/molt/"
+sed "s|@VERSION@|$version|g" "$repo_root/packaging/native/README.installed.md" \
+  >"$build_dir/README.md"
+install -m 0644 "$build_dir/README.md" "$stage/usr/share/doc/molt/README.md"
 install -m 0644 "$repo_root/LICENSE" "$repo_root/packaging/release/THIRD-PARTY-LICENSES.txt" \
   "$stage/usr/share/licenses/molt/"
 uv run --no-project --python "${UV_PYTHON:-3.12.13}" python \
