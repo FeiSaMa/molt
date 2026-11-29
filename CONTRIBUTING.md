@@ -1,25 +1,30 @@
-# 贡献指南
+# Contributing to molt
 
-用户安装和快速开始见 [README](README.md)。模块职责与事务边界见 [架构](docs/architecture.md)。
+Start with the [README](README.md) for the product overview and the
+[project quickstart](docs/operations/project-quickstart.md) for a runnable,
+synthetic workflow. The [architecture guide](docs/architecture.md) describes
+component ownership and transaction boundaries.
 
-初次试用可先运行[双文件工作区示例](docs/operations/project-quickstart.md)。
-报告普通缺陷时，请附上版本或 commit SHA、运行环境、最小复现命令、退出码和脱敏输出。
-[问题反馈](https://github.com/FeiSaMa/molt/issues) · [安全报告](SECURITY.md)
+## Development setup
 
-## 开发环境
-
-在 Linux 上准备 uv 和 Rust，然后在仓库根目录运行：
+Linux is the supported development environment. Install Python 3.12.13, [uv](https://docs.astral.sh/uv/),
+and Rust with [rustup](https://rustup.rs/). From the repository root:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 uv sync --locked --python 3.12.13
 cargo build --locked -p molt-kernel
 ```
 
-开发时使用独立的临时状态目录和 Unix socket。通过 `MOLT_KERNEL_SOCKET` 指定测试实例，服务的启动、停止和恢复步骤见 [CLI 参考](docs/operations/kernel-cli.md)。
+The project quickstart runs against a temporary state directory and synthetic
+files. For service-level work, use a separate temporary state directory and
+Unix socket. Set `MOLT_KERNEL_SOCKET` to point the CLI at that kernel. See the
+[kernel CLI guide](docs/operations/kernel-cli.md) for startup and recovery.
 
-## 验证
+## Validate changes
 
-先运行受影响的测试。涉及状态事务、客户端或协议时，再运行对应的全量检查：
+Run the focused tests for the code you changed. For changes touching
+transactions, the client, protocol, or Rust kernel, run the relevant broader
+checks:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 uv run --locked --extra dev ruff check .
@@ -30,14 +35,43 @@ cargo fmt --all -- --check
 cargo clippy --locked -p molt-kernel --all-targets --features fault-injection -- -D warnings
 ```
 
-在临时状态上验证断线恢复时，记录原 request ID，分别检查提交前中断和提交后丢响应的结果。兼容修改须覆盖旧状态的只读审计与显式迁移。修改文档时按源码验证命令，修改安装包时从仓库外安装新包并执行对应操作。
+When testing interrupted transactions, verify recovery with the original
+request ID. Do not infer that an external business action happened exactly once
+from a successful local transaction. Compatibility changes should include
+appropriate checks against existing state. For package changes, follow the
+[build and validation guide](docs/operations/v2-release-checklist.md) and test
+the resulting package from outside the repository checkout.
 
-## 协议与评审
+## Boundaries to preserve
 
-冻结的 v1 schema 和 Python 类型定义用于解释历史记录。`docs/protocol.md` 由仓库内的 `python -m molt.schema docs` 生成。协议所有权见 [CODEOWNERS](.github/CODEOWNERS)，实现、权限和证据规则见 [AGENTS.md](AGENTS.md)。
+- The Rust kernel stores opaque objects and provides transactions. It does not
+  run agents, interpret business state, or hold business credentials.
+- Keep the single-writer model, durable commit point, idempotent request IDs,
+  and unknown-outcome recovery semantics.
+- Local rollback changes local managed state. It cannot cancel an external
+  action.
+- Hash chains provide local audit structure, not proof that execution was
+  truthful or tamper-proof.
+- Keep real credentials and sensitive source material out of the repository,
+  model inputs, and unnecessary evidence.
 
-提交信息使用中文 Conventional Commits。评审说明应写清用户可见行为、兼容影响、已执行的验证和未验证的场景。
+Read [AGENTS.md](AGENTS.md) and the relevant
+[architecture decision records](docs/decisions/) before changing these
+contracts. `docs/protocol.md` is generated from the schemas and Python types,
+so update its sources and regenerate it instead of editing it by hand.
 
-## 构建安装包
+## Issues and pull requests
 
-Linux x86_64 候选包的构建、隔离安装验证和制品核对步骤见 [构建与验证](docs/operations/v2-release-checklist.md)。
+For a bug report, include the version or commit SHA, environment, minimal
+reproduction command, exit code, expected and actual results, and sanitized
+output. Remove credentials, sensitive payloads, and real user state. Use the
+[security reporting instructions](SECURITY.md) for vulnerabilities.
+
+Pull requests should describe user-visible behavior, compatibility impact,
+checks run, and any untested cases. Use a Chinese Conventional Commit subject
+when creating commits, following the repository convention.
+
+## Build Linux packages
+
+The [build and validation guide](docs/operations/v2-release-checklist.md)
+covers candidate package creation, isolated installation, and artifact checks.

@@ -1,155 +1,89 @@
 # molt
 
-**Version your local AI agent workspace.**
+**Keep every agent run tied to the exact workspace it used.**
 
-molt lets you rerun a job with the same prompts, configuration, and tool
-definitions after those files have changed.
+Prompts, configuration, and tool definitions change over time. When a job reads
+the active files directly, it can be hard to reproduce what that job actually
+saw. molt versions those local files, records why a version changed, and lets a
+job read a pinned snapshot for its entire run.
 
 ![Molt terminal demo showing a version save, its transaction receipt, and the pinned configuration in Tree](docs/assets/molt-workspace-demo.gif)
 
-*Recorded with the previous v1.2.0rc9 terminal UI and a synthetic workspace. No model account is needed for this workflow.*
+*Synthetic workspace recorded with the v1.2.0rc9 terminal UI. No model account is needed.*
 
-[Workspace quickstart](docs/operations/project-quickstart.md) · [Independent trial record](docs/operations/independent-trial.md) · [Linux x86_64 prerelease](https://github.com/FeiSaMa/molt/releases/tag/v1.2.0rc10) · [简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [Project quickstart](docs/operations/project-quickstart.md) · [Releases](https://github.com/FeiSaMa/molt/releases) · [Wiki](https://github.com/FeiSaMa/molt/wiki)
 
-- **Save related files together.** Capture prompts, configs, and tool definitions in one snapshot.
-- **Pin a snapshot for each run.** Give a job a fixed copy of its inputs, even when the active version changes.
-- **Try changes on a branch.** Switch branches, merge changes, or roll back the active local version.
-- **See what changed and why.** Inspect version history, save receipts, and audit records.
-- **Recover after an interrupted save.** Look up the outcome using the original request ID.
+## What molt helps with
 
-## Try the Linux prerelease
+- Save prompts, configuration, and tool definitions as one versioned workspace.
+- Pin a snapshot when a job starts, so later edits do not change that job's inputs.
+- Branch, compare, merge, or roll back local workspace versions.
+- Inspect save receipts and audit records, then recover an interrupted request by its original request ID.
 
-[Download v1.2.0rc10](https://github.com/FeiSaMa/molt/releases/tag/v1.2.0rc10) · [Release notes](docs/releases/1.2.0rc10.md)
+molt manages local workspace state. It does not run your agent or make external
+business actions transactional. See [architecture and boundaries](docs/architecture.md).
 
-The single-user Linux x86_64 candidate (1.2.0rc10) ships a matched CLI, TUI and
-kernel as native deb, rpm and Arch packages. Download the package for your
-distribution and `SHA256SUMS`, then verify and install:
+## Try it
+
+The [Linux x86_64 v1.2.0rc10 prerelease](https://github.com/FeiSaMa/molt/releases/tag/v1.2.0rc10)
+provides deb, rpm, and Arch packages. It requires glibc 2.43+ and Python 3.11+.
+Packages are unsigned. Download your package and `SHA256SUMS` from the release,
+verify the package, then install it with your distribution's package manager:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-
-# Arch Linux
-sudo pacman -U ./molt-1.2.0rc10+git3e7d01b-1-x86_64.pkg.tar.zst
-# Debian / Ubuntu
-sudo apt install ./molt_*.deb
-# Fedora / RHEL
-sudo dnf install ./molt-*.rpm
 ```
 
-The rc10 packages are unsigned. The release declares glibc 2.43+ and Python
-3.11+; these are release and packaging-metadata requirements, not a re-test in
-this repository update. `molt tui --mock` runs Chat in offline mock mode.
-Settings, Diff and Approval also use mock data in this prerelease.
+Then use the command for your distribution:
 
-The v1.2.0rc9 tar.gz and its checksum remain available as the
-[previous portable archive](https://github.com/FeiSaMa/molt/releases/tag/v1.2.0rc9)
-([rc9 notes](docs/releases/1.2.0rc9.md)); it is not the current install path.
+| Distribution | Install command |
+| --- | --- |
+| Arch | `sudo pacman -U ./molt-1.2.0rc10+git3e7d01b-1-x86_64.pkg.tar.zst` |
+| Debian / Ubuntu | `sudo apt install ./molt_*.deb` |
+| Fedora / RHEL | `sudo dnf install ./molt-*.rpm` |
 
-To reproduce the recording, [start an isolated version workspace](docs/operations/version-cli.md#安装与首次运行)
-and follow the [terminal UI walkthrough](docs/operations/version-cli.md#终端界面).
+The release page lists the exact asset names and checksums.
 
-## Try a workspace from source
+For a no-account, synthetic walkthrough from source, follow the
+[project workspace quickstart](docs/operations/project-quickstart.md). It saves
+a prompt and config together, demonstrates pinned reads before and after a
+rollback, and shows the audit reason.
 
-On Linux, the [workspace quickstart](docs/operations/project-quickstart.md) runs a
-local example that saves a config and a prompt together, pins them for a job,
-rolls back the active snapshot, and reads the reason for the change. The example
-uses synthetic files and needs no model account.
+## Develop from source
 
-## Run from source
-
-The following steps start an isolated instance on Linux. You'll need
-[uv](https://docs.astral.sh/uv/) and [Rust](https://rustup.rs/).
-
-From the repository root:
+On Linux, install Bash, jq, [uv](https://docs.astral.sh/uv/), Rust via
+[rustup](https://rustup.rs/), and Python 3.12.13. Then clone the repository and
+build the Python environment and Rust kernel:
 
 ```bash
+git clone https://github.com/FeiSaMa/molt.git
+cd molt
 PYTHONDONTWRITEBYTECODE=1 uv sync --locked --python 3.12.13
 cargo build --locked -p molt-kernel
-molt_workspace=$(mktemp -d /tmp/molt-XXXXXX)
-target/debug/molt-kernel init --state "$molt_workspace/state"
-printf 'Socket: %s\n' "$molt_workspace/state/kernel.sock"
-target/debug/molt-kernel serve --state "$molt_workspace/state"
 ```
 
-Leave the service running. In another terminal, return to the same repository and
-set the socket path to the one printed above.
+Run the synthetic project example:
 
 ```bash
-export MOLT_KERNEL_SOCKET=/tmp/molt-XXXXXX/state/kernel.sock
-PYTHONDONTWRITEBYTECODE=1 uv run --locked molt inspect
-PYTHONDONTWRITEBYTECODE=1 uv run --locked molt current
-PYTHONDONTWRITEBYTECODE=1 uv run --locked molt audit
+bash examples/project-workspace.sh .venv/bin/molt target/debug/molt-kernel
 ```
 
-The [transaction example](docs/operations/external-integration.md) walks through
-upload, commit, and lookup. If the outcome of a commit is unknown, use
-`molt request-status` to look up the original request ID and reuse the same ID and
-parameters during recovery.
+See [contributing](CONTRIBUTING.md) for focused tests, checks, and review
+expectations.
 
-## Read a snapshot from your program
+## Project map
 
-After [starting an isolated project workspace](docs/operations/version-cli.md#项目级-cli),
-run `molt project --config project.json read-tree` once per job. Pass the
-returned `tree` to your program and retain `snapshot` alongside its output.
-For example, `cat "$tree/prompt.txt"` reads the prompt from that export.
-After a rollback, existing jobs can keep using their original exports.
-
-## OpenCode project snapshots
-
-Follow [installation and first run](docs/operations/version-cli.md#安装与首次运行)
-to unpack the bundle and start an isolated workspace. Stop at
-`test "$ready" = 1` and continue in the same Bash session.
-
-```bash
-mkdir -m 700 "$base/edit" "$base/exports"
-cat > "$base/project.json" <<'JSON'
-{"workspace":"w","edits":"edit","exports":"exports","files":["opencode.json"]}
-JSON
-p() { "$base/venv/bin/molt" project --config "$base/project.json" "$@"; }
-
-edit=$(p begin | jq -er '.edit')
-printf '%s\n' '{"model":"isolated/demo"}' > "$edit/opencode.json"
-initial=$(p save --reason 'Save the trial baseline' | jq -er '.snapshot')
-
-printf '%s\n' '{"model":"isolated/edited"}' > "$edit/opencode.json"
-p preview
-p save --reason 'Update the sample configuration' > "$base/edited.json"
-v audit "$(jq -er '.event' "$base/edited.json")"
-
-p rollback "$initial"
-tree=$(p read-tree | jq -er '.tree')
-cat "$tree/opencode.json"
-```
-
-The last command should print `{"model":"isolated/demo"}`. With OpenCode v2
-installed, run `p opencode -- debug config` to see the configuration a new job
-reads. The [project CLI guide](docs/operations/version-cli.md#项目级-cli) covers
-save conflicts, request recovery, and launch options.
-
-Use `molt version` for the underlying workspace and version commands. The
-[workspace guide](docs/operations/version-cli.md) covers branching, merging,
-pinned reads, and how an installed offline model can add a digest with
-references to the original evidence. The
-[source example](docs/operations/synthetic-versions.md) uses the same broker.
-
-## Usage and maintenance
-
-molt pairs a Python CLI with a Rust kernel that stores content-addressed objects
-and version history. The CLI talks to the kernel over a Unix socket.
-
-| Task | Documentation |
+| Start here | For |
 | --- | --- |
-| Query, commit, audit, and recover transactions | [CLI reference](docs/operations/kernel-cli.md) |
-| Build and install the Linux bundle or run a user service | [Linux packaging](docs/operations/v2-release-checklist.md) · [User service](docs/operations/molt-kernel-systemd.md) |
-| Back up, verify, and restore into a new directory | [Backup and restore](docs/operations/v2-backup-restore.md) |
-| Understand the kernel and client boundaries | [Architecture](docs/architecture.md) |
-| Build and verify candidate packages | [Contributing](CONTRIBUTING.md) |
+| [Project quickstart](docs/operations/project-quickstart.md) | A runnable local workflow with synthetic files |
+| [Architecture](docs/architecture.md) | Components, transaction boundary, and current limitations |
+| [Project CLI guide](docs/operations/version-cli.md) | Workspace setup, saves, branches, pinned reads, and recovery |
+| [Kernel CLI](docs/operations/kernel-cli.md) | Kernel commands and transaction behavior |
+| [Contributing](CONTRIBUTING.md) | Development setup, validation, and pull requests |
 
-Use the [matching archived release](docs/operations/kernel-cli.md#旧状态归档) on a separate copy of v1 data.
-Rollback changes local state. External operations keep their own transaction
-and recovery lifecycle.
+## Current release status
 
-## Development
-
-See [AGENTS.md](AGENTS.md) and [Contributing](CONTRIBUTING.md) for development
-and review conventions.
+v1.2.0rc10 is a prerelease for Linux x86_64. The TUI includes a working Chat
+path and a Versions path backed by the local workspace CLI. Other panels use
+mock data in this candidate. See the [release notes](docs/releases/1.2.0rc10.md)
+and [architecture status](docs/architecture.md) for the precise scope.
