@@ -178,6 +178,11 @@ jobs:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run pytest -q tests/test_harness_conformance.py
+      - name: OpenCode adapter wrapper (pinned tree)
+        env:
+          MOLT_KERNEL_BIN: target/debug/molt-kernel
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run pytest -q -rs tests/test_opencode_adapter.py
       - name: Project advise policy and rules
         env:
           PYTHONDONTWRITEBYTECODE: "1"
