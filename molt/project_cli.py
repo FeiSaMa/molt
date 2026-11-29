@@ -60,6 +60,7 @@ def add_project_parser(commands) -> None:
     save.add_argument("--reason-source", default="local operator")
     save.add_argument("--mode", choices=("off", "draft", "auto", "on"))
     save.add_argument("--promote", action="store_true")
+    save.add_argument("--advice")
     for command, help_text in (
         ("skip", "记录本轮跳过快照的理由"),
         ("draft", "在本地保存受管文件草稿"),
@@ -233,14 +234,18 @@ class Project:
             mode, source = policy_mode, policy_source
         return {"mode": mode, "source": source, "policy_mode": policy_mode}
 
-    def _resolve_mode(self, explicit: str | None) -> tuple[dict, dict, dict]:
+    def _resolve_mode(self, explicit: str | None) -> tuple[dict, dict, dict, dict]:
         policy, info, _ = self._policy()
         policy_source = "policy" if info["source"] == "file" else "default"
         environment_mode = self._mode_environment()
         mode_record = self.project_state.read_mode()
         resolved = self._show_mode(explicit, mode_record, policy["mode"], policy_source, environment_mode)
         summary = {"source": info["source"], "sha256": info["sha256"], "mode": policy["mode"]}
-        return resolved, policy, summary
+        identity = {
+            "source": info["source"], "sha256": info["sha256"],
+            "path": info["path"], "version": policy["version"],
+        }
+        return resolved, policy, summary, identity
 
     def mode(self, args: argparse.Namespace) -> dict:
         if args.mode_command == "show":
@@ -316,11 +321,13 @@ class Project:
         }
 
     def save(self, session: dict, reason: str, source: str, explicit_mode: str | None = None,
-             promote_draft: bool = False) -> dict:
-        resolved, policy, policy_summary = self._resolve_mode(explicit_mode)
+             promote_draft: bool = False, advice_path: str | None = None) -> dict:
+        resolved, policy, policy_summary, policy_identity = self._resolve_mode(explicit_mode)
         if resolved["mode"] == "off":
             raise ValueError("project mode is off; use skip --reason or explicitly pass --mode on to save")
         if resolved["mode"] == "draft":
+            if advice_path is not None:
+                raise ValueError("--advice is invalid in draft mode")
             contents = None
             if promote_draft:
                 self._status()
@@ -340,10 +347,19 @@ class Project:
             raise ValueError("--promote requires draft mode")
         if session.get("pending"):
             raise RecoveryRequired(f"请先恢复原请求 {session['pending']['request_id']}")
-        if policy["require_advice"]:
+        if policy["require_advice"] and advice_path is None:
             raise ValueError("project policy requires advice; save needs --advice")
         contents = self._capture(session)
         baseline = _fingerprints(contents)
+        if advice_path is not None:
+            advice = project_advise.load_advice(advice_path, Path.cwd())
+            changed = [item["path"] for item in _changes(session["baseline"], baseline)]
+            project_advise.validate_advice(
+                advice, policy_identity=policy_identity, rules_sha256=project_advise.rules_sha256(policy),
+                mode=resolved["mode"],
+                mode_source=resolved["source"], branch=session["branch"], changed=changed,
+                contents=contents,
+            )
         if not contents and session["head"] is None:
             if self._status()["generation"] != session["generation"]:
                 raise VersionConflict("stale generation; start a new edit")
@@ -389,7 +405,7 @@ class Project:
                 if session is None:
                     raise ValueError("请先运行 project begin")
                 if args.project_command == "save":
-                    return self.save(session, args.reason, args.reason_source, args.mode, args.promote)
+                    return self.save(session, args.reason, args.reason_source, args.mode, args.promote, args.advice)
                 if args.project_command == "skip":
                     return self.skip(session, args.reason, args.reason_source)
                 if args.project_command == "draft":

@@ -16,6 +16,7 @@ from typing import Any
 from molt.core.hash import canonical_json_bytes, sha256_bytes
 from molt.project_state import ProjectState, is_reserved_project_path
 from molt.version_files import open_directory, validate_paths
+from molt.versioning import VersionConflict
 
 FORMAT_POLICY = "molt.policy/1"
 FORMAT_ADVISE = "molt.advise/1"
@@ -233,6 +234,116 @@ def _safe_json(data: bytes, label: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a JSON object")
     return value
+
+
+def _stable_advice(result: dict, policy_sha256: str) -> dict:
+    stable = {
+        key: result[key]
+        for key in (
+            "format", "decision", "mode", "mode_source", "task_class", "files", "stats", "branch",
+            "confidence", "confidence_penalties", "reasons", "requires_human", "save_allowed", "guard", "managed",
+        )
+    }
+    stable["policy_sha256"] = policy_sha256
+    return stable
+
+
+def rules_sha256(policy: dict) -> str:
+    payload = {
+        "builtin": {"sensitive": BUILTIN_SENSITIVE, "contract": BUILTIN_CONTRACT},
+        "user": policy["files"],
+        "thresholds": policy["thresholds"],
+        "task_classes": policy["task_classes"],
+    }
+    return "sha256:" + sha256_bytes(canonical_json_bytes(payload))
+
+
+def load_advice(path: str, cwd: Path) -> dict:
+    try:
+        data = (sys.stdin.buffer.read(MAX_INPUT_BYTES + 1) if path == "-"
+                else _read_regular(_absolute_path(cwd / path), "advice"))
+        if len(data) > MAX_INPUT_BYTES:
+            raise ValueError("advice exceeds 64 KiB")
+        advice = _safe_json(data, "advice")
+        keys = {"format", "decision", "mode", "mode_source", "task_class", "files", "stats", "branch",
+                "confidence", "confidence_penalties", "reasons", "requires_human", "save_allowed", "guard",
+                "managed", "policy", "advice_id"}
+        if set(advice) != keys or advice.get("format") != FORMAT_ADVISE:
+            raise ValueError("invalid advice")
+        return advice
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        raise ValueError("invalid advice") from None
+
+
+def validate_advice(advice: dict, *, policy_identity: dict, rules_sha256: str, mode: str, mode_source: str, branch: str,
+                    changed: list[str], contents: dict[str, bytes]) -> None:
+    try:
+        if (not isinstance(advice, dict) or set(advice) != {
+                "format", "decision", "mode", "mode_source", "task_class", "files", "stats", "branch",
+                "confidence", "confidence_penalties", "reasons", "requires_human", "save_allowed", "guard",
+                "managed", "policy", "advice_id"}):
+            raise ValueError
+        policy = advice["policy"]
+        guard = advice["guard"]
+        if (
+            not isinstance(policy, dict) or set(policy) != {"source", "path", "version", "sha256"}
+            or not isinstance(guard, dict)
+            or set(guard) != {
+                "policy_sha256", "rules_sha256", "mode", "branch", "files_sha256", "manifest_sha256",
+            }
+        ):
+            raise ValueError
+        if (
+            policy["source"] not in {"builtin", "file"}
+            or not isinstance(policy["sha256"], str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", policy["sha256"])
+            or type(policy["version"]) is not int or policy["version"] != 1
+            or (policy["path"] is not None and (not isinstance(policy["path"], str) or not policy["path"]))
+        ):
+            raise ValueError
+        if advice["format"] != FORMAT_ADVISE:
+            raise ValueError
+        stable = _stable_advice(advice, policy["sha256"])
+        expected_id = "sha256:" + sha256_bytes(canonical_json_bytes(stable))
+        if advice["advice_id"] != expected_id:
+            raise ValueError
+        if (not isinstance(guard["rules_sha256"], str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", guard["rules_sha256"])
+                or guard["rules_sha256"] != rules_sha256):
+            raise VersionConflict("advice rules no longer match current policy")
+        if (guard["policy_sha256"] != policy["sha256"] or guard["mode"] != advice["mode"]
+                or guard["branch"] != advice["branch"]
+                or guard["files_sha256"] != "sha256:" + sha256_bytes(canonical_json_bytes(advice["files"]))
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", guard["manifest_sha256"])):
+            raise ValueError
+        if (policy["source"] != policy_identity["source"]
+                or policy["sha256"] != policy_identity["sha256"]
+                or policy["path"] != policy_identity["path"]
+                or policy["version"] != policy_identity["version"]
+                or advice["mode"] != mode or advice["mode_source"] != mode_source or advice["branch"] != branch):
+            raise VersionConflict("advice no longer matches current project state")
+        if advice["decision"] != "snapshot" or advice["save_allowed"] is not True or advice["requires_human"] is not False:
+            raise ValueError
+        files = advice["files"]
+        if (
+            not isinstance(files, list) or [normalize_path(path) for path in files] != files
+            or files != sorted(set(files))
+        ):
+            raise ValueError
+        managed = advice["managed"]
+        if not isinstance(managed, dict):
+            raise ValueError
+        changed_paths = [normalize_path(path) for path in changed]
+        if any(path not in files or managed.get(path) is not True for path in changed_paths):
+            raise ValueError
+        manifest = {"files": {path: "sha256:" + sha256_bytes(data) for path, data in contents.items()}}
+        actual_manifest = "sha256:" + sha256_bytes(canonical_json_bytes(manifest))
+        if guard["manifest_sha256"] != actual_manifest:
+            raise VersionConflict("advice content is stale")
+    except VersionConflict:
+        raise
+    except (KeyError, TypeError, UnicodeError, ValueError, RecursionError):
+        raise ValueError("invalid advice") from None
 
 
 def _relative_path(path: Path, cwd: Path) -> str:
@@ -508,10 +619,8 @@ def advise(*, task: str, task_class: str | None = None, changed: list[str] | Non
     decision = reasons[0]["decision"]
     requires_human = any(reason["requires_human"] for reason in reasons)
     save_allowed = decision in {"draft", "snapshot"} and not requires_human
-    rules_payload = {"builtin": {"sensitive": BUILTIN_SENSITIVE, "contract": BUILTIN_CONTRACT},
-                     "user": policy["files"], "thresholds": thresholds, "task_classes": policy["task_classes"]}
     guard = {"policy_sha256": policy_info["sha256"],
-             "rules_sha256": "sha256:" + sha256_bytes(canonical_json_bytes(rules_payload)),
+             "rules_sha256": rules_sha256(policy),
              "mode": effective_mode, "branch": branch_value,
              "files_sha256": "sha256:" + sha256_bytes(canonical_json_bytes(paths))}
     if manifest_sha256 is not None:
@@ -522,9 +631,6 @@ def advise(*, task: str, task_class: str | None = None, changed: list[str] | Non
               "confidence_penalties": penalties, "reasons": reasons,
               "requires_human": requires_human, "save_allowed": save_allowed, "guard": guard,
               "managed": managed, "policy": policy_info}
-    stable = {key: result[key] for key in ("format", "decision", "mode", "mode_source", "task_class", "files", "stats",
-                                           "branch", "confidence", "confidence_penalties", "reasons", "requires_human",
-                                           "save_allowed", "guard", "managed")}
-    stable["policy_sha256"] = policy_info["sha256"]
+    stable = _stable_advice(result, policy_info["sha256"])
     result["advice_id"] = "sha256:" + sha256_bytes(canonical_json_bytes(stable))
     return result

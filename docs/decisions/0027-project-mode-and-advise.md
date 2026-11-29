@@ -6,15 +6,15 @@
 
 | 字段 | 内容 |
 | --- | --- |
-| 状态 | Draft（方向已确认，范围受限；实现前仍需按本 ADR 逐项验收） |
+| 状态 | Draft（P1 本地核心已实现；剩余 kernel ext/树索引/GC/独立试用） |
 | 基线 | `main@977d363` |
 | 关联 | GitHub issue [#42](https://github.com/FeiSaMa/molt/issues/42) |
 
 ## 摘要
 
-本 ADR 为 `molt project` 定义项目级 policy 和确定性建议入口的受限设计方向。推进顺序是先固定 M1 Workspace API/Reader 契约，再开展第一实现切片。第一实现切片只包含只读 policy 解析与纯函数 `molt project advise`，不执行保存、提交或其他工作流动作。
+本 ADR 为 `molt project` 定义项目级 policy 和确定性建议入口的受限设计方向。推进顺序是先固定 M1 Workspace API/Reader 契约，再开展第一实现切片。历史首切片只包含只读 policy 解析与纯函数 `molt project advise`，不执行保存、提交或其他工作流动作。后续已实现 save mode 路由、sidecar、draft/promote 和 advice 绑定，具体见操作契约。
 
-策略属于 project 应用层，不改变 kernel 事务语义、不修改冻结的 v1 schema、不改变 `project.json` 现有四键，也不把建议或本地元数据声明为可信执行证明。建议是调用方参考信息，不是 `save` 门禁。
+策略属于 project 应用层，不改变 kernel 事务语义、不修改冻结的 v1 schema、不改变 `project.json` 现有四键，也不把建议或本地元数据声明为可信执行证明。`save --advice` 通过 manifest 将建议绑定到 save 捕获的受管文件内容，并检查策略、模式、模式来源和分支仍一致。
 
 ## 背景
 
@@ -27,8 +27,8 @@
 ### 顺序与范围
 
 1. 先固定 M1 Workspace API/Reader 契约，明确 project 应用层可读取的 workspace、policy 和 Reader 输入边界。
-2. 第一实现切片只做 `.molt/policy.json` 的只读解析、校验，以及纯函数 `molt project advise`。
-3. 第一实现切片不实现 mode 对 `save` 的路由、skip/draft sidecar、promote、kernel `ext`、树索引与 GC，以及任何 LLM 决策。这些后续切片须有明确契约和单独验收安排。Issue #42 的 save mode 路由见 [project mode 契约](../operations/project-mode.md)。
+2. 第一实现切片只做 `.molt/policy.json` 的只读解析、校验，以及纯函数 `molt project advise`。当前后续切片已实现 save mode 路由、sidecar、draft/promote 和 advice 绑定。
+3. 第一实现切片不实现 mode 对 `save` 的路由、skip/draft sidecar、promote、kernel `ext`、树索引与 GC，以及任何 LLM 决策。当前后续切片已实现 save 路由、sidecar 和 advice 绑定；kernel `ext`、树索引与 GC 仍未实现。Issue #42 的 save mode 路由见 [project mode 契约](../operations/project-mode.md)。
 
 ### Policy 归属与格式
 
@@ -40,7 +40,7 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 
 ### Mode、兼容与命令入口
 
-旧 `save` 的默认行为保持不变。第一实现切片不让 mode 拦截 `save`。后续 Issue #42 切片将本地 mode 路由接入 `save`，内置 `auto` 且 `require_advice: false` 时维持旧行为；`require_advice: true` 在 advice 尚未实现时 fail closed。具体路由及 `--mode` 覆盖规则见 [project mode 契约](../operations/project-mode.md)。
+旧 `save` 的默认行为保持不变。Issue #42 将本地 mode 路由和 advice manifest 绑定接入 `save`，内置 `auto` 且 `require_advice: false` 时维持旧提交路径；显式提供的 advice 始终校验，`require_advice: true` 在 `auto`/`on` 下要求 advice。具体路由及 `--mode` 覆盖规则见 [project mode 契约](../operations/project-mode.md)。
 
 `molt project advise` 可在不提供 `--config` 时运行。其他现有 project 子命令的配置参数和行为保持现状。`advise` 只读取必要的 policy 与调用方提供的输入，不调用 git，不连接 kernel，不创建目录或树，也不读取或 stat `--changed` 指定的文件。
 
@@ -58,9 +58,11 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 
 ### Advice 与保存边界
 
-`advise` 只产生建议，不提供建议与后续保存之间的内容绑定，也不保证建议生成与之后的保存之间没有并发修改。`require_advice` 在 `save` 的 advice 绑定能力完成前只会阻断 `auto`/`on` 保存。
+`save --advice` 校验 advice identity、决策、当前策略摘要、模式及来源、分支、changed-path managed 标记和 manifest。Manifest 对 save 捕获的全部现存受管文件计算 canonical JSON SHA-256，而不是只覆盖 advice 的 changed paths。`require_advice` 在 `auto`/`on` 下要求提供 advice；显式提供 advice 时始终执行校验。
 
-若后续要把 advice 升级为门禁，必须另行定义 advice 与 `save` 实际捕获内容及其摘要的绑定方式，并明确从 advice 计算到 `save` 捕获之间的并发修改边界。不能仅凭 policy、mode、branch 或路径仍一致，就声称得到原子文件快照保证。
+这是合作式工作流门禁，不是对抗性安全控制。`advice_id` 是普通内容哈希，只检查 advice 文件内容自洽，不证明 advice 由 `advise` 生成。能写 advice 文件的同一 OS 用户可以改写 decision 并重算 ID；直接调用 `version commit` 也可绕过 project 门禁。本设计不声称 tamper-proof。
+
+Advice 计算与 save 捕获不是一个原子文件系统快照。若 advice 生成后文件、policy、mode、mode source 或 branch 发生变化，save 校验失败；该绑定不声称消除校验与提交之间的并发修改窗口。此切片不写 kernel `ext`。
 
 ### 身份声明与人工批准
 
@@ -68,11 +70,11 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 
 ### 暂缓的 sidecar、draft 与树元数据
 
-本 ADR 不定义或承诺任何 sidecar 文件、格式或写入行为，不实现 `skip`/`draft` 记录、完整 draft blob、`why`、`drafts`、`promote`、树元数据、workspace 索引或 GC。
+“首版范围不定义 sidecar”描述的是历史首切片范围。该首切片不实现 `skip`/`draft` 记录、完整 draft blob、`why`、`drafts` 或 `promote`。后续 sidecar 切片已实现 `skip`、`draft`、`drafts`、`why` 和 `promote`。现行 sidecar 格式、容量、权限、原子写、并发、恢复与清理契约以 [project state 契约](../operations/project-state.md) 为准。
 
-若未来实现 sidecar，设计必须明确其位于 workspace 外，或明确将其排除于 Git、受管文件集合和导出树；并定义容量上限、文件权限、原子写、并发写入、崩溃恢复及清理规则。不得因当前 ADR 提及这些条件而推定 sidecar 格式已获承诺。
+sidecar 必须位于 workspace 外，或排除出 Git、受管文件集合和导出树。
 
-`read-tree` 只返回已提交快照，未 promote 的 draft 不包含在 `read-tree` 中。label/session 首版留在本地元数据，不写入 kernel `ext`。本 ADR 不设计该本地元数据的持久化格式。
+树元数据、workspace 索引和 GC 仍未实现。`read-tree` 只返回已提交快照，未 promote 的 draft 不包含在 `read-tree` 中。label/session 使用本地元数据，不写入 kernel `ext`。
 
 ### Agent、kernel 与既有边界
 
@@ -82,8 +84,8 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 
 ## 非目标
 
-- 第一实现切片不自动执行 `begin`、`save` 或其他命令，也不把建议自动转成写操作。
-- 第一实现切片不实现 mode 对 `save` 的路由、skip/draft sidecar、promote、kernel `ext`、树索引或 GC。后续各切片按各自契约验收。
+- 历史首切片不自动执行 `begin`、`save` 或其他命令，也不把建议自动转成写操作。后续已实现 save mode 路由、sidecar、draft/promote 和 advice 绑定，见操作契约。
+- 历史首切片不实现 mode 对 `save` 的路由、skip/draft sidecar 或 promote；这些后续能力已实现。kernel `ext`、树索引和 GC 仍未实现，按各自契约推进。
 - 不实现 hook、TUI、多项目管理或任何 LLM 决策。
 - 不改 kernel 协议、`schemas/v1/**`、`docs/protocol.md` 或 `project.json` 四键。
 - 不修复 issue #38–#41，也不把 `advise` 描述为人工批准或权限机制。
@@ -96,8 +98,8 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 | 只用文档约定小改动是否提交 | 没有机器可检查的建议规则，调用方难以复算策略结果。 |
 | policy 加确定性建议 | 输入与输出可复算，可在不连接 kernel 的情况下先验收解析和建议逻辑，符合本 ADR 的受限范围。 |
 | 由 LLM 或 hook 自动决定并执行 | 决策不可复现，且把建议与写入混为一体，不采纳。 |
-| 同时实现 mode 强制、sidecar 与 draft 路径 | 涉及写入、权限、恢复和事务边界，超出第一实现切片，暂缓。 |
-| 只增加 draft 与 snapshot 两种路径 | 无法表达关闭建议、要求人工判断和策略发现，且依赖本 ADR 暂缓的持久化与 promote 机制。 |
+| 同时实现 mode 强制、sidecar 与 draft 路径 | 当时因涉及写入、权限、恢复和事务边界，超出第一实现切片而暂缓；后续切片已实现 save mode 路由、sidecar 和 draft/promote。 |
+| 只增加 draft 与 snapshot 两种路径 | 该方案无法表达关闭建议、要求人工判断和策略发现，因此不采纳；持久化与 promote 已在后续切片实现。 |
 
 ## 原开放问题与裁决状态
 
@@ -105,13 +107,13 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 | --- | --- | --- |
 | Q14：policy 属于 project 应用层还是冻结 schema/契约域 | 已裁决 | policy 属于 project 应用层，不进入 `schemas/v1/**`，不改 `project.json` 四键或 kernel。 |
 | Q4：阈值是否合理 | 方向已裁决，细节待实现前确认 | `1/10`、`5/50/2`、`20/400` 与 confidence `0.6` 作为版本化试行参数，不是保证。第一实现切片前须固定各参数含义、边界和测试。 |
-| Q5/Q8：skip/advised 是否写 kernel 或本地记录 | 已裁决当前范围 | 第一实现切片不记录 skip/advised，不写 kernel；sidecar 暂缓。 |
-| Q10/Q11：未 promote draft 的 read-tree 语义及 label/session 是否进 `ext` | 已裁决方向 | `read-tree` 只读已提交快照；未 promote 的 draft 不包含其中。label/session 首版留在本地元数据，不写 kernel `ext`；本地元数据格式待未来实现前定义。 |
+| Q5/Q8：skip/advised 是否写 kernel 或本地记录 | 已裁决并实现 | skip/draft/promote 本地 sidecar 已由 PR #54 实现；kernel event 仍不写。 |
+| Q10/Q11：未 promote draft 的 read-tree 语义及 label/session 是否进 `ext` | 已裁决方向 | `read-tree` 只读已提交快照；未 promote 的 draft 不包含其中。label/session 首版留在本地元数据，不写 kernel `ext`；尚未实现的 kernel `ext` / 树元数据格式待未来实现前定义；本地 sidecar 格式以 [project state 契约](../operations/project-state.md) 为准。 |
 | Q9：`--config` 是否可选或增加顶层命令 | 已裁决 | `molt project advise` 可不需要 `--config`；其他 project 子命令保持现状，不增加顶层 `molt advise`。 |
 | `--actor human` 是否足以表示批准 | 已裁决 | 若保留，只是无认证效力的声明，脚本或 Agent 可传入，不能作为权限或人工批准。 |
 | 路径别名、大小写、symlink 与 traversal 如何处理 | 已裁决方向，测试细节待实现前确认 | 按本 ADR 的仓库相对 POSIX 路径规则规范化后匹配；具体拒绝矩阵纳入验收。 |
-| sidecar 容量、权限、原子性、并发、恢复与清理 | 暂缓 | 未来实现前逐项定义，并落实 workspace/Git/受管文件/导出树隔离规则；当前无 sidecar 格式承诺。 |
-| advice 如何与后续 `save` 保持一致 | 已裁决当前边界 | 第一实现仅建议，不门禁。未来若升级为门禁，须定义与 `save` 实际捕获内容/摘要的绑定和并发修改边界。 |
+| sidecar 容量、权限、原子性、并发、恢复与清理 | 已实现（PR #54） | 现行 sidecar 格式、容量、权限、原子写、并发、恢复与清理契约见 [project state 契约](../operations/project-state.md)；sidecar 与 workspace、Git、受管文件及导出树保持隔离。 |
+| advice 如何与后续 `save` 保持一致 | 已实现并明确边界 | manifest 将 advice 绑定到 save 捕获内容，实施合作式工作流门禁；内容哈希不证明生成来源，同 OS 用户可重算 advice ID，直接 `version commit` 可绕过，且不提供对抗性安全或 tamper-proof 保证。 |
 
 ## 验收方向
 
@@ -125,8 +127,8 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 - 内置敏感路径、policy 自变更和契约路径规则不可由用户 policy 降级。
 - 试行阈值边界、缺失输入、confidence 低于 `0.6`、冲突优先级与 `ask` 输出均有确定性测试。
 - 不修改 `schemas/v1/**`、`docs/protocol.md`、`project.json` 四键或 kernel 事务语义；auto 且无需 advice 时保持旧 `save` 行为。
-- 不生成 sidecar、draft blob、树索引或 kernel `ext`；相关持久化能力须在未来单独设计与验收。
+- sidecar 与 draft 已实现；仍不写 kernel `ext`、树索引或 GC。
 
 ## 后续步骤
 
-先固定 M1 Workspace API/Reader 契约，再实现和验收只读 policy 解析与纯函数 `molt project advise`。后续 save mode 路由按 [project mode 契约](../operations/project-mode.md)验收；advice 绑定、kernel `ext`、树索引与 GC 仍需各自契约、实现与运行时验收。
+只读 policy 解析、纯函数 `molt project advise`、save mode 路由、advice 绑定和 sidecar 已实现。剩余工作为 kernel `ext`、树索引与 GC 的独立契约、实现及运行时验收，以及独立试用。

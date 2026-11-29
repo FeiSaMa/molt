@@ -1,9 +1,9 @@
 # Project advise policy and rules
 
-This document specifies the first implementation slice of [ADR-0027](../decisions/0027-project-mode-and-advise.md). It reads and validates policy and computes a deterministic `molt project advise` result. It is not a save gate. This slice does not enforce mode during save and does not implement skip/draft sidecars, promote, kernel extensions, tree indexes, garbage collection, or LLM decisions.
+This document specifies the advice and save binding slices of [ADR-0027](../decisions/0027-project-mode-and-advise.md). It reads and validates policy, computes deterministic `molt project advise` results, and can bind auto/on saves to an advice decision and captured content manifest. This slice does not write kernel extensions, tree indexes, garbage collection, or LLM decisions.
 
 See the [project state sidecar](project-state.md) for local `skip`, `draft`, and `promote` commands.
-Local mode storage and resolution are specified in [project mode state](project-mode.md). `advise` uses that resolution for its `mode` and `mode_source` fields; it remains a read-only suggestion and is not a save gate.
+Local mode storage and resolution are specified in [project mode state](project-mode.md). `advise` uses that resolution for its `mode` and `mode_source` fields and remains read-only. `save --advice` is an optional gate. When `require_advice=true`, auto/on saves require `--advice`. Without `--advice`, advice does not participate in save when `require_advice=false`.
 The `project-state` path and its descendants are reserved and cannot appear in `project.json`'s `files` list.
 
 ## Policy
@@ -15,7 +15,7 @@ The only convention-based policy location is `.molt/policy.json` at a repository
 | `mode` | `off\|draft\|auto\|on`, `auto` | Default operating mode for advice |
 | `default_branch` | string, `main` | Non-empty, at most 120 characters, no controls |
 | `require_reason` | boolean, `true` | Parsed only in this slice |
-| `require_advice` | boolean, `false` | Parsed only in this slice |
+| `require_advice` | boolean, `false` | Requires `save --advice` in auto/on mode |
 | `files.ignore` | string array, `[]` | At most 64 normalized glob patterns |
 | `files.sensitive` | string array, `[]` | Appends to built-in sensitive patterns |
 | `files.contract` | string array, `[]` | Appends to built-in contract patterns |
@@ -105,7 +105,7 @@ With `fnmatch.fnmatchcase`, `*` can span `/`. The `**/sudoers*` pattern matches 
 
 Successful advice, including `decision: "ask"`, exits 0 and writes one JSON object to stdout. Invalid arguments, inputs, policy, or paths exit 2 and write `error: ...` to stderr. `--json` is accepted for CLI compatibility and has no effect because output is always JSON. Callers must inspect both the JSON result and stderr rather than relying only on the exit code. Advice does not guarantee file contents stayed unchanged between advice and a later save.
 
-The result uses `format: "molt.advise/1"` and includes `decision`, `mode`, `mode_source`, `task_class`, normalized `files`, `stats`, `branch`, confidence and penalties, ordered reasons, `requires_human`, `save_allowed`, `guard`, `managed`, `policy`, and `advice_id`. `mode_source` is one of `cli`, `env`, `mode-file`, `policy`, or `default`. `save_allowed` is true only for `draft` or `snapshot` when no human review is required. It is advice data and does not gate save.
+The result uses `format: "molt.advise/1"` and includes `decision`, `mode`, `mode_source`, `task_class`, normalized `files`, `stats`, `branch`, confidence and penalties, ordered reasons, `requires_human`, `save_allowed`, `guard`, `managed`, `policy`, and `advice_id`. `mode_source` is one of `cli`, `env`, `mode-file`, `policy`, or `default`. `save_allowed` is true only for `draft` or `snapshot` when no human review is required. `advise` is read-only. `save --advice` is an optional gate, required for auto/on when `require_advice=true`. Without `--advice`, advice does not participate in save when `require_advice=false`.
 
 The output object has this shape. Digest values below are illustrative.
 
@@ -171,4 +171,8 @@ Without `--config`, advice validates manifest paths with `normalize_path` only. 
 
 The manifest is a caller declaration. Advice does not inspect or stat the listed files. Its guard digest is `sha256:` plus the SHA-256 of canonical JSON bytes for `{"files": {<normalized path>: <original digest>, ...}}`, with object keys sorted. The manifest changes `guard.manifest_sha256` and therefore `advice_id`, while leaving R0–R12 decisions unchanged. Without `--manifest`, the guard and advice identity retain their existing shape and values.
 
-Advice remains read-only. The manifest is not stored, does not alter project state, and does not enable a save gate.
+`save --advice PATH|-` requires a complete `molt.advise/1` object, including a manifest digest. It validates its stable `advice_id`, policy and guard consistency, current policy source/hash/path/version, current-policy `rules_sha256`, resolved mode/source and session branch. `rules_sha256` is recomputed from the policy resolved for this save. Advice must decide `snapshot`, set `save_allowed` to true, set `requires_human` to false, and mark every changed managed path as managed. The `files` list must be normalized, sorted and unique. `--advice -` reads the complete input from stdin. Provide the whole object and end stdin, or save will continue holding the workspace lock while it waits for input.
+
+Save captures contents once. Its manifest digest covers every currently existing managed file in that capture, using canonical JSON for `{"files":{"<path>":"sha256:<file hash>"}}`. The digest must match `guard.manifest_sha256`. A content, policy, mode, mode-source or branch mismatch returns exit 3. Invalid structure, identity, decision, paths or managed coverage returns exit 2. Advice files reject symlinks and inputs over 64 KiB. A missing required `--advice` preserves the existing fail-closed exit 2 error. An explicitly supplied advice is always validated, even when `require_advice` is false.
+
+The binding is a cooperative workflow gate, not an adversarial security control. `advice_id` is an ordinary content hash that checks internal consistency and does not prove `advise` generated the file. The same OS user who can write the advice file can change its decision and recompute the ID. A direct `version commit` can bypass the project gate, and this design makes no tamper-proof claim. The binding does not provide an atomic filesystem snapshot spanning advice generation and save capture. This slice writes no kernel `ext` data. The manifest is not stored and does not alter project state.
