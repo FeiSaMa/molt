@@ -22,6 +22,8 @@ adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)
 ALICE = "synthetic-alice"
 BOB = "synthetic-bob"
+# ADR-0026: rolling back to the same manifest requires a new timestamp and request ID.
+ROLLBACK_TS = "2026-11-19T00:00:01Z"
 
 
 def intent(operation_id: str = "synthetic-reserve-1", **changes) -> dict:
@@ -242,7 +244,7 @@ def test_cancel_is_independent_business_operation(tmp_path: Path, kernel: str,
     with KernelClient(kernel) as raw:
         raw.call("archive", {"id": "synthetic-before-cancel"})
         raw.call("rollback", {"request_id": "synthetic-local-rollback",
-                              "archive": "synthetic-before-cancel", "ts": adapter.TS})
+                              "archive": "synthetic-before-cancel", "ts": ROLLBACK_TS})
     assert active_count(db) == 1
     cancel = intent("synthetic-cancel-1", action="cancel", business_ref=first["business_ref"])
     token = transport.confirm(ALICE, cancel)
