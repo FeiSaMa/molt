@@ -56,7 +56,11 @@ unknown fields, non-canonical JSON, and unsupported mode values are refused
 without returning file contents. The file counts against the sidecar capacity
 but is not part of the audit chain.
 
-Mode routes `save` as described above. It does not change `skip`, direct
-`draft`, or `advise`. Advice binding and the `--advice` gate remain future
-work. Existing `skip`, `draft`, `drafts`, `why`, and `promote` behavior remains
+`save` routes mode as described above. Mode does not change `skip` or direct
+`draft`; advice binding and the `--advice` gate remain future work. `advise` resolves mode with
+the same precedence and reports its source as `cli`, `env`, `mode-file`,
+`policy`, or `default` in `mode_source`. It reads `mode.json` only when
+`--config` is supplied, validates an existing file even when an override is
+active, and does not create a workspace, state directory, lock, or mode file.
+Existing `skip`, `draft`, `drafts`, `why`, and `promote` behavior remains
 available independently of the mode file.

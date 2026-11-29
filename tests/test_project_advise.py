@@ -5,6 +5,7 @@ import errno
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -12,10 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from molt import project_advise
+from molt import project_advise, project_state
 from molt.cli import main
 from molt.core.hash import canonical_json_bytes
 from molt.project_advise import DEFAULTS, FORMAT_POLICY, advise, validate_policy
+from molt.version_files import open_directory
 
 
 def _policy(**updates):
@@ -576,20 +578,225 @@ def test_snapshot_limits(tmp_path, files, lines, decision, rule):
     assert result["reasons"][0]["rule"] == rule
 
 
-@pytest.mark.parametrize("file_mode,cli_mode,mode,source", [
-    (None, None, "auto", "default"), ("draft", None, "draft", "policy"), ("draft", "on", "on", "cli"),
+@pytest.mark.parametrize("file_mode,sidecar_mode,env_mode,cli_mode,mode,source", [
+    (None, None, None, None, "auto", "default"),
+    ("draft", None, None, None, "draft", "policy"),
+    ("draft", "on", None, None, "on", "mode-file"),
+    ("draft", "on", "off", None, "off", "env"),
+    ("draft", "on", "off", "draft", "draft", "cli"),
 ])
-def test_cli_mode_source(tmp_path, monkeypatch, capsys, file_mode, cli_mode, mode, source):
+def test_cli_mode_source(tmp_path, monkeypatch, capsys, file_mode, sidecar_mode, env_mode,
+                         cli_mode, mode, source):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MOLT_PROJECT_MODE", raising=False)
+    config = tmp_path / "project.json"
+    config.write_text(json.dumps({"workspace": "workspace", "edits": "e", "exports": "x", "files": ["a"]}))
     if file_mode is not None:
         _write_policy(tmp_path / ".molt" / "policy.json", mode=file_mode)
-    args = ["advise", "--task", "x"]
+    if sidecar_mode is not None:
+        _write_mode(tmp_path / "workspace", sidecar_mode)
+    if env_mode is not None:
+        monkeypatch.setenv("MOLT_PROJECT_MODE", env_mode)
+    args = ["--config", str(config), "advise", "--task", "x"]
     if cli_mode is not None:
         args.extend(["--mode", cli_mode])
     code, output = _run_cli(args, capsys)
     assert code == 0 and not output.err
     result = json.loads(output.out)
     assert (result["mode"], result["mode_source"]) == (mode, source)
+
+
+def _write_mode(workspace: Path, mode: str) -> Path:
+    state = workspace / "project-state"
+    state.mkdir(parents=True, mode=0o700)
+    state.chmod(0o700)
+    path = state / "mode.json"
+    path.write_bytes(canonical_json_bytes({
+        "format": "molt.project-mode/1", "mode": mode,
+        "updated_at": "2026-11-29T00:00:00+00:00", "actor": "agent",
+    }))
+    path.chmod(0o600)
+    return path
+
+
+def test_mode_file_resolves_without_policy_and_overrides_policy(tmp_path, monkeypatch):
+    monkeypatch.delenv("MOLT_PROJECT_MODE", raising=False)
+    config = tmp_path / "project.json"
+    config.write_text(json.dumps({"workspace": "workspace", "edits": "e", "exports": "x", "files": ["a"]}))
+    _write_policy(tmp_path / ".molt" / "policy.json", mode="draft")
+    mode_path = _write_mode(tmp_path / "workspace", "on")
+    before = (stat.S_IMODE(mode_path.stat().st_mode), mode_path.read_bytes())
+
+    result = advise(task="x", cwd=tmp_path, config_path=config)
+    assert (result["mode"], result["mode_source"]) == ("on", "mode-file")
+    assert (stat.S_IMODE(mode_path.stat().st_mode), mode_path.read_bytes()) == before
+    assert not (tmp_path / "workspace" / "project-session.lock").exists()
+
+
+def test_advise_reads_mode_file_with_concurrent_temp_entry(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MOLT_PROJECT_MODE", raising=False)
+    config = tmp_path / "project.json"
+    config.write_text(json.dumps({"workspace": "workspace", "edits": "e", "exports": "x", "files": ["a"]}))
+    mode_path = _write_mode(tmp_path / "workspace", "draft")
+    (mode_path.parent / ".tmp-concurrent").touch(mode=0o600)
+
+    code, output = _run_cli(["--config", str(config), "advise", "--task", "x"], capsys)
+
+    assert code == 0 and not output.err
+    result = json.loads(output.out)
+    assert (result["mode"], result["mode_source"]) == ("draft", "mode-file")
+
+
+def test_empty_mode_environment_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOLT_PROJECT_MODE", "")
+    result = advise(task="x", cwd=tmp_path)
+    assert (result["mode"], result["mode_source"]) == ("auto", "default")
+
+
+def test_mode_file_is_ignored_without_config(tmp_path, monkeypatch):
+    monkeypatch.delenv("MOLT_PROJECT_MODE", raising=False)
+    state = tmp_path / "project-state"
+    state.mkdir(mode=0o700)
+    state.chmod(0o700)
+    mode_path = state / "mode.json"
+    mode_path.write_text("invalid", encoding="utf-8")
+    mode_path.chmod(0o600)
+
+    result = advise(task="x", cwd=tmp_path)
+
+    assert (result["mode"], result["mode_source"]) == ("auto", "default")
+    assert mode_path.read_text(encoding="utf-8") == "invalid"
+
+
+def test_invalid_mode_environment_fails_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MOLT_PROJECT_MODE", "invalid")
+    code, output = _run_cli(["advise", "--task", "x", "--mode", "on"], capsys)
+    assert code == 2 and not output.out
+    assert output.err == "error: invalid MOLT_PROJECT_MODE\n"
+
+
+@pytest.mark.parametrize("replacement", [False, True], ids=["unlink", "replace"])
+def test_read_mode_file_retries_unlink_race(tmp_path, monkeypatch, replacement):
+    workspace = tmp_path / "workspace"
+    mode_path = _write_mode(workspace, "draft")
+    original_stat = os.fstat
+    replacement_record = {
+        "format": "molt.project-mode/1", "mode": "on",
+        "updated_at": "2026-11-29T00:00:00+00:00", "actor": "agent",
+    }
+    raced = False
+
+    def race_before_mode_stat(fd):
+        nonlocal raced
+        if not raced and os.readlink(f"/proc/self/fd/{fd}") == str(mode_path):
+            raced = True
+            if replacement:
+                temporary = mode_path.with_name(".replacement-mode")
+                temporary.write_bytes(canonical_json_bytes(replacement_record))
+                temporary.chmod(0o600)
+                os.replace(temporary, mode_path)
+            else:
+                mode_path.unlink()
+        return original_stat(fd)
+
+    monkeypatch.setattr(project_state.os, "fstat", race_before_mode_stat)
+    with open_directory(workspace) as workspace_fd:
+        result = project_state.ProjectState(workspace_fd, "advise").read_mode_file()
+
+    assert raced
+    if replacement:
+        assert result == replacement_record
+    else:
+        assert result is None
+
+
+def test_advise_rejects_workspace_parent_traversal(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MOLT_PROJECT_MODE", raising=False)
+    workspace = tmp_path / "workspace"
+    _write_mode(workspace, "on")
+    config = tmp_path / "project.json"
+    config.write_text(json.dumps({
+        "workspace": "missing/../workspace", "edits": "e", "exports": "x", "files": ["a"],
+    }))
+
+    code, output = _run_cli(["--config", str(config), "advise", "--task", "x"], capsys)
+
+    assert code == 2 and not output.out
+    assert output.err == "error: project-state is corrupt or unsafe\n"
+    assert str(workspace) not in output.err
+    assert "molt.project-mode" not in output.err
+
+
+@pytest.mark.parametrize("damage", ["unknown-field", "invalid-mode", "permissions", "symlink"])
+@pytest.mark.parametrize("override", ["none", "cli", "env"])
+def test_invalid_mode_file_rejected_even_with_override(tmp_path, monkeypatch, capsys, damage, override):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MOLT_PROJECT_MODE", raising=False)
+    config = tmp_path / "project.json"
+    config.write_text(json.dumps({"workspace": "workspace", "edits": "e", "exports": "x", "files": ["a"]}))
+    workspace = tmp_path / "workspace"
+    if damage == "symlink":
+        workspace.mkdir()
+        (workspace / "project-state").symlink_to(tmp_path / "elsewhere")
+    else:
+        mode_path = _write_mode(workspace, "draft")
+        if damage == "unknown-field":
+            record = json.loads(mode_path.read_bytes())
+            record["extra"] = "private"
+            mode_path.write_bytes(canonical_json_bytes(record))
+            mode_path.chmod(0o600)
+        elif damage == "invalid-mode":
+            record = json.loads(mode_path.read_bytes())
+            record["mode"] = "invalid"
+            mode_path.write_bytes(canonical_json_bytes(record))
+            mode_path.chmod(0o600)
+        else:
+            mode_path.chmod(0o644)
+    args = ["--config", str(config), "advise", "--task", "x"]
+    if override == "cli":
+        args.extend(["--mode", "on"])
+    elif override == "env":
+        monkeypatch.setenv("MOLT_PROJECT_MODE", "on")
+    code, output = _run_cli(args, capsys)
+    assert code == 2 and not output.out
+    assert output.err == "error: project-state is corrupt or unsafe\n"
+    assert "private" not in output.err
+
+
+def test_missing_workspace_with_config_is_read_only(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MOLT_PROJECT_MODE", raising=False)
+    config = tmp_path / "project.json"
+    config.write_text(json.dumps({"workspace": "missing", "edits": "e", "exports": "x", "files": ["a"]}))
+    before = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+
+    code, output = _run_cli(["--config", str(config), "advise", "--task", "x"], capsys)
+
+    assert code == 0 and not output.err
+    result = json.loads(output.out)
+    assert (result["mode"], result["mode_source"]) == ("auto", "default")
+    assert not (tmp_path / "missing").exists()
+    assert before == sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+
+
+@pytest.mark.parametrize(("changed", "rule"), [(".molt/policy.json", "R2"), ("docs/decisions/0027.md", "R3")])
+def test_mode_file_off_changes_policy_and_contract_advice(tmp_path, monkeypatch, changed, rule):
+    monkeypatch.delenv("MOLT_PROJECT_MODE", raising=False)
+    config = tmp_path / "project.json"
+    config.write_text(json.dumps({"workspace": "workspace", "edits": "e", "exports": "x", "files": [changed]}))
+    _write_mode(tmp_path / "workspace", "off")
+
+    result = advise(task="x", changed=[changed], cwd=tmp_path, config_path=config,
+                    diff_stat=_stats(tmp_path, [(changed, 1, 0)]))
+
+    assert (result["mode"], result["mode_source"]) == ("off", "mode-file")
+    assert result["decision"] == "ask"
+    decisions = {reason["rule"]: reason["decision"] for reason in result["reasons"]}
+    assert decisions[rule] == "ask"
+    assert "R12" not in decisions
 
 
 @pytest.mark.parametrize("missing_key", [False, True], ids=["extra-key", "missing-key"])

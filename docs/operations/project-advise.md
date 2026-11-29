@@ -3,7 +3,7 @@
 This document specifies the first implementation slice of [ADR-0027](../decisions/0027-project-mode-and-advise.md). It reads and validates policy and computes a deterministic `molt project advise` result. It is not a save gate. This slice does not enforce mode during save and does not implement skip/draft sidecars, promote, kernel extensions, tree indexes, garbage collection, or LLM decisions.
 
 See the [project state sidecar](project-state.md) for local `skip`, `draft`, and `promote` commands.
-Local mode storage and resolution are specified in [project mode state](project-mode.md); mode is not yet bound to advise or save.
+Local mode storage and resolution are specified in [project mode state](project-mode.md). `advise` uses that resolution for its `mode` and `mode_source` fields; it remains a read-only suggestion and is not a save gate.
 The `project-state` path and its descendants are reserved and cannot appear in `project.json`'s `files` list.
 
 ## Policy
@@ -42,7 +42,9 @@ molt project [--config PATH] advise --task TEXT [--task-class CLASS] \
   [--branch BRANCH] [--policy PATH] [--mode off|draft|auto|on] [--json]
 ```
 
-`--task` must be non-empty, at most 2,000 characters, and contain no NUL. It does not affect the rules, output, or identifiers. `--changed` is repeatable and defaults to an empty list. Changed paths are normalized to NFC, sorted, and must be unique. They are never opened or statted. `--config` is optional for advise. A supplied config is read once and must contain exactly `workspace`, `edits`, `exports`, and `files`. The first three values are non-empty strings and `files` is a non-empty array validated using the same managed path rules as file capture. This rejects reserved `.git`, `.env`, and `.env.*` components regardless of case, duplicate entries, and file/directory prefix conflicts. Only `files` is used to derive managed status. Workspace/edit/export directories are not resolved or statted.
+`--task` must be non-empty, at most 2,000 characters, and contain no NUL. It does not affect the rules, output, or identifiers. `--changed` is repeatable and defaults to an empty list. Changed paths are normalized to NFC, sorted, and must be unique. They are never opened or statted. `--config` is optional for advise. A supplied config is read once and must contain exactly `workspace`, `edits`, `exports`, and `files`. The first three values are non-empty strings and `files` is a non-empty array validated using the same managed path rules as file capture. This rejects reserved `.git`, `.env`, and `.env.*` components regardless of case, duplicate entries, and file/directory prefix conflicts. Only `files` is used to derive managed status. Advise opens the configured workspace only to read `project-state/mode.json`; it does not resolve or stat the edits or exports directories. A missing workspace is treated as having no mode file.
+
+Mode precedence is `advise --mode` (`cli`), non-empty `MOLT_PROJECT_MODE` (`env`), `<workspace>/project-state/mode.json` (`mode-file`), policy `mode` (`policy`), then built-in `auto` (`default`). An empty environment value is ignored. Invalid non-empty environment values exit 2 with `invalid MOLT_PROJECT_MODE`. A mode file is considered only when `--config` is supplied. Existing mode files are read and validated even when CLI or environment overrides them. An unsafe or invalid mode file exits 2 with `project-state is corrupt or unsafe`, without returning its contents. Advice does not create the workspace, `project-state`, a mode file, a lock, or any other directory, and it does not connect to the kernel.
 
 Paths supplied with `--changed` and in diff-stat rows are relative to the repository root defined above. Changed paths, diff-stat row paths, and policy patterns reject absolute paths, empty components, `.` and `..`, backslashes, C0/C1 controls, DEL, and NUL. The characters `*`, `?`, and `[` are literal in changed paths and diff-stat rows. Glob matching applies to policy `files.*` patterns, including the built-ins, and is case-sensitive via `fnmatch.fnmatchcase`. Each pattern is matched against the full path. A pattern without `/` also matches the basename. A leading `**/` may match zero directory levels, so `**/systemd/**` matches `systemd/example.conf`, and `**/*.service` matches `deploy.service`.
 
@@ -56,7 +58,7 @@ Each row has exactly `path`, `added`, and `deleted`. Counts are non-negative int
 
 `files.ignore` excludes matching changed paths from the file and module counts and from R0, R7, and R9. R9 uses added and deleted lines from non-ignored changed paths. `changed_lines` sums added and deleted lines for all matching changed paths, including ignored paths, and feeds R5 and R8. Sensitive, policy-self, and contract rules inspect all changed paths.
 
-Advice reads only policy, optional config, and optional diff-stat input. It does not create `.molt`, write files, connect to the kernel, invoke git, or inspect changed files. `managed` maps each changed path to `true` or `false` when config is supplied and `null` otherwise. Missing config yields `stats.unknown` counts and no unmanaged confidence penalty.
+Advice reads only policy, optional config, optional diff-stat input, and `<workspace>/project-state/mode.json` when `--config` is supplied and the configured workspace exists. It does not read files passed via `--changed`, create directories, write files, connect to the kernel, or invoke git. `managed` maps each changed path to `true` or `false` when config is supplied and `null` otherwise. Missing config yields `stats.unknown` counts and no unmanaged confidence penalty.
 
 Unknown commit outcomes stay outside advice inputs and inference. Query or recover the outcome with the original request ID.
 
@@ -103,7 +105,7 @@ With `fnmatch.fnmatchcase`, `*` can span `/`. The `**/sudoers*` pattern matches 
 
 Successful advice, including `decision: "ask"`, exits 0 and writes one JSON object to stdout. Invalid arguments, inputs, policy, or paths exit 2 and write `error: ...` to stderr. `--json` is accepted for CLI compatibility and has no effect because output is always JSON. Callers must inspect both the JSON result and stderr rather than relying only on the exit code. Advice does not guarantee file contents stayed unchanged between advice and a later save.
 
-The result uses `format: "molt.advise/1"` and includes `decision`, `mode`, `mode_source`, `task_class`, normalized `files`, `stats`, `branch`, confidence and penalties, ordered reasons, `requires_human`, `save_allowed`, `guard`, `managed`, `policy`, and `advice_id`. `save_allowed` is true only for `draft` or `snapshot` when no human review is required. It is advice data and does not gate save.
+The result uses `format: "molt.advise/1"` and includes `decision`, `mode`, `mode_source`, `task_class`, normalized `files`, `stats`, `branch`, confidence and penalties, ordered reasons, `requires_human`, `save_allowed`, `guard`, `managed`, `policy`, and `advice_id`. `mode_source` is one of `cli`, `env`, `mode-file`, `policy`, or `default`. `save_allowed` is true only for `draft` or `snapshot` when no human review is required. It is advice data and does not gate save.
 
 The output object has this shape. Digest values below are illustrative.
 

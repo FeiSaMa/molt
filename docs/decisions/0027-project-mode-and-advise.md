@@ -36,7 +36,7 @@ policy 属于 project 应用层，唯一约定位置为仓库根目录 `.molt/po
 
 policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键 `workspace`、`edits`、`exports`、`files`。新格式不进入 `schemas/v1/**`，不修改生成协议文档，也不修改 kernel。
 
-第一实现切片采用只读解析。它不创建缺失目录、不写 policy、不连接 kernel，也不把凭据存入 policy。错误输出不得回显敏感原文。policy 发现路径与读取边界须在 M1 Workspace API/Reader 契约中固定。
+第一实现切片采用只读解析，`advise` 的 mode 按 CLI、环境、mode 文件、policy、内置默认值的优先级解析。提供 `--config` 时，读取该配置所指 workspace 下的 `project-state/mode.json`。它不创建缺失目录、不写 policy、不连接 kernel，也不把凭据存入 policy。错误输出不得回显敏感原文。policy 发现路径与读取边界须在 M1 Workspace API/Reader 契约中固定。
 
 ### Mode、兼容与命令入口
 
