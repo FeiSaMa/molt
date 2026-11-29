@@ -2,6 +2,7 @@
 
 第一实现切片的实现规则与验收见 [project advise 契约](../operations/project-advise.md)。
 后续本地记录与 promote 切片见 [project state 契约](../operations/project-state.md)。
+本地 mode 状态与解析切片见 [project mode 契约](../operations/project-mode.md)。
 
 | 字段 | 内容 |
 | --- | --- |

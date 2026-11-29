@@ -30,6 +30,15 @@ def add_project_parser(commands) -> None:
     project = commands.add_parser("project", help="编辑和保存受管项目，固定 OpenCode 作业版本")
     project.add_argument("--config", type=Path)
     actions = project.add_subparsers(dest="project_command", required=True)
+    mode = actions.add_parser("mode", help="查看或设置本地项目模式")
+    mode_actions = mode.add_subparsers(dest="mode_command", required=True)
+    show_mode = mode_actions.add_parser("show", help="解析当前项目模式")
+    show_mode.add_argument("--mode", choices=("off", "draft", "auto", "on"))
+    set_mode = mode_actions.add_parser("set", help="设置本地项目模式")
+    set_mode.add_argument("mode", choices=("off", "draft", "auto", "on"))
+    set_mode.add_argument("--actor", choices=("human", "agent"))
+    clear_mode = mode_actions.add_parser("clear", help="清除本地项目模式")
+    clear_mode.add_argument("--actor", choices=("human", "agent"))
     advise = actions.add_parser("advise", help="基于只读策略和变更统计生成确定性建议")
     advise.add_argument("--task", required=True)
     advise.add_argument("--task-class")
@@ -191,6 +200,53 @@ class Project:
         )
         return {"source": info["source"], "sha256": info["sha256"], "mode": policy["mode"]}
 
+    def _mode_policy(self) -> tuple[str, str]:
+        policy, info, _ = project_advise.load_policy(
+            Path.cwd(), self.config_path, None, config_data=self.config,
+        )
+        source = "policy" if info["source"] == "file" else "default"
+        return policy["mode"], source
+
+    @staticmethod
+    def _mode_environment() -> str | None:
+        value = os.environ.get("MOLT_PROJECT_MODE")
+        if value is None or value == "":
+            return None
+        if value not in ("off", "draft", "auto", "on"):
+            raise ValueError("invalid MOLT_PROJECT_MODE")
+        return value
+
+    def _show_mode(self, explicit: str | None, mode_record: dict | None,
+                   policy_mode: str, policy_source: str, environment_mode: str | None) -> dict:
+        if explicit is not None:
+            mode, source = explicit, "cli"
+        elif environment_mode is not None:
+            mode, source = environment_mode, "env"
+        elif mode_record is not None:
+            mode, source = mode_record["mode"], "mode-file"
+        else:
+            mode, source = policy_mode, policy_source
+        return {"mode": mode, "source": source, "policy_mode": policy_mode}
+
+    def mode(self, args: argparse.Namespace) -> dict:
+        if args.mode_command == "show":
+            policy_mode, policy_source = self._mode_policy()
+            environment_mode = self._mode_environment()
+            mode_record = self.project_state.read_mode()
+            return self._show_mode(args.mode, mode_record, policy_mode, policy_source, environment_mode)
+        if args.mode_command == "set":
+            actor = args.actor or "agent"
+            if args.mode == "off" and actor != "human":
+                raise ValueError("mode off requires --actor human")
+            return self.project_state.set_mode(args.mode, actor)
+        if args.actor != "human":
+            raise ValueError("mode clear requires --actor human")
+        policy_mode, policy_source = self._mode_policy()
+        environment_mode = self._mode_environment()
+        cleared = self.project_state.clear_mode()
+        resolved = self._show_mode(None, None, policy_mode, policy_source, environment_mode)
+        return {"cleared": cleared, **resolved}
+
     def skip(self, session: dict, reason: str, source: str) -> dict:
         self._check_edit(session, keep_old=True)
         policy = self._policy_summary()
@@ -286,6 +342,8 @@ class Project:
 
     def dispatch(self, args: argparse.Namespace, session: dict | None) -> dict | list[dict]:
         match args.project_command:
+            case "mode":
+                return self.mode(args)
             case "begin":
                 return self.begin(session, args.branch, keep_old=args.keep_old)
             case "preview" | "save" | "skip" | "draft":
@@ -334,7 +392,7 @@ class Project:
                 self.box = box
                 self.project_state = ProjectState(workspace_fd, box.provenance)
                 try:
-                    session = None if args.project_command in {"drafts", "why", "promote"} else self._load()
+                    session = None if args.project_command in {"mode", "drafts", "why", "promote"} else self._load()
                     return self.dispatch(args, session)
                 finally:
                     del self.workspace_fd, self.box, self.project_state

@@ -17,6 +17,9 @@ from molt.version_files import validate_paths, validate_sizes
 STATE_NAME = "project-state"
 RECORD_FORMAT = "molt.project-state/1"
 DRAFT_FORMAT = "molt.project-draft/1"
+MODE_FORMAT = "molt.project-mode/1"
+MODE_NAME = "mode.json"
+PROJECT_MODES = ("off", "draft", "auto", "on")
 MAX_RECORDS = 10_000
 MAX_DRAFTS = 1_000
 MAX_STATE_BYTES = 64 * 1024 * 1024
@@ -228,6 +231,11 @@ class ProjectState:
                 _check_entry(info)
                 sizes[child] = info.st_size
                 continue
+            if child == MODE_NAME:
+                info = os.stat(child, dir_fd=root_fd, follow_symlinks=False)
+                _check_entry(info)
+                sizes[child] = info.st_size
+                continue
             if child not in ("drafts", "blobs"):
                 raise ProjectStateCorrupt()
             with self._open_subdir(root_fd, child) as directory_fd:
@@ -242,6 +250,67 @@ class ProjectState:
                     _check_entry(info)
                     sizes[f"{child}/{name}"] = info.st_size
         return sizes
+
+    @staticmethod
+    def _validate_mode(record: dict) -> dict:
+        if (
+            not _keys(record, {"format", "mode", "updated_at", "actor"})
+            or record["format"] != MODE_FORMAT
+            or record["mode"] not in PROJECT_MODES
+            or not _utc(record["updated_at"])
+            or record["actor"] not in ("human", "agent")
+        ):
+            raise ProjectStateCorrupt()
+        return record
+
+    def _read_mode(self, root_fd: int, sizes: dict[str, int]) -> dict | None:
+        if MODE_NAME not in sizes:
+            return None
+        return self._validate_mode(_decode(_read_bytes(root_fd, MODE_NAME, MAX_JSON_BYTES)))
+
+    def read_mode(self) -> dict | None:
+        with self._open_root() as root_fd:
+            if root_fd is None:
+                return None
+            sizes = self._inventory(root_fd)
+            return self._read_mode(root_fd, sizes)
+
+    def set_mode(self, mode: str, actor: str) -> dict:
+        if mode not in PROJECT_MODES or actor not in ("human", "agent"):
+            raise ValueError("invalid project mode or actor")
+        with self._open_root(create=True) as root_fd:
+            ledger = self._load(root_fd)
+            self._read_mode(root_fd, ledger.sizes)
+            record = {
+                "format": MODE_FORMAT,
+                "mode": mode,
+                "updated_at": datetime.now(UTC).isoformat(),
+                "actor": actor,
+            }
+            raw = canonical_json_bytes(record)
+            previous_size = ledger.sizes.get(MODE_NAME, 0)
+            if sum(ledger.sizes.values()) - previous_size + len(raw) > MAX_STATE_BYTES:
+                raise ValueError("project-state capacity exceeded")
+            try:
+                self._write_private(root_fd, MODE_NAME, raw)
+                self._sync_dir(root_fd)
+            except OSError:
+                raise OSError("cannot write project mode") from None
+            return record
+
+    def clear_mode(self) -> bool:
+        with self._open_root() as root_fd:
+            if root_fd is None:
+                return False
+            ledger = self._load(root_fd)
+            if self._read_mode(root_fd, ledger.sizes) is None:
+                return False
+            try:
+                os.unlink(MODE_NAME, dir_fd=root_fd)
+                self._sync_dir(root_fd)
+            except OSError:
+                raise OSError("cannot clear project mode") from None
+            return True
 
     def _load(self, root_fd: int | None) -> _Ledger:
         try:

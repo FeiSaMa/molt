@@ -3,6 +3,7 @@
 This document specifies the first implementation slice of [ADR-0027](../decisions/0027-project-mode-and-advise.md). It reads and validates policy and computes a deterministic `molt project advise` result. It is not a save gate. This slice does not enforce mode during save and does not implement skip/draft sidecars, promote, kernel extensions, tree indexes, garbage collection, or LLM decisions.
 
 See the [project state sidecar](project-state.md) for local `skip`, `draft`, and `promote` commands.
+Local mode storage and resolution are specified in [project mode state](project-mode.md); mode is not yet bound to advise or save.
 The `project-state` path and its descendants are reserved and cannot appear in `project.json`'s `files` list.
 
 ## Policy
