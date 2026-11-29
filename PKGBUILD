@@ -63,10 +63,31 @@ EOF
   if [[ -f packaging/native/README.installed.md ]]; then
     sed "s/@VERSION@/${pkgver}/g" packaging/native/README.installed.md \
       >"$pkgdir/usr/share/doc/molt/README.md"
-    chmod 644 "$pkgdir/usr/share/doc/molt/README.md"
   else
-    install -Dm644 packaging/release/README.md "$pkgdir/usr/share/doc/molt/README.md"
+    cat >"$pkgdir/usr/share/doc/molt/README.md" <<'README'
+# molt installed package
+
+Package version: `@VERSION@`
+
+## Installed files
+
+- `/usr/bin/molt` and `/usr/bin/molt-kernel`
+- `/usr/lib/molt/molt-python.whl`
+- `/usr/lib/systemd/user/molt-kernel.service`
+
+## Initialize and inspect
+
+```sh
+molt-kernel init --state "$HOME/.local/share/molt/kernel"
+systemctl --user enable --now molt-kernel.service
+export MOLT_KERNEL_SOCKET="$HOME/.local/share/molt/kernel/kernel.sock"
+molt inspect
+molt audit
+```
+README
+    sed -i "s/@VERSION@/${pkgver}/g" "$pkgdir/usr/share/doc/molt/README.md"
   fi
+  chmod 644 "$pkgdir/usr/share/doc/molt/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/molt/LICENSE"
   install -Dm644 packaging/release/THIRD-PARTY-LICENSES.txt \
     "$pkgdir/usr/share/licenses/molt/THIRD-PARTY-LICENSES.txt"

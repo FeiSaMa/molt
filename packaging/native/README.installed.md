@@ -2,7 +2,7 @@
 
 Package version: `@VERSION@`
 
-This document describes the Debian and RPM package layout after installation.
+This document describes the files installed by the Debian, RPM, and Arch Linux packages.
 
 ## Installed files
 
