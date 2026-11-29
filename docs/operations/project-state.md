@@ -7,6 +7,8 @@ can detect an inconsistent record or a partial line. Anyone with write access
 can rebuild the chain or remove a complete suffix. For a changed promotion,
 use the recorded ID with `molt version audit` to inspect the kernel-backed event.
 
+Local mode storage and resolution are specified in the [project mode state](project-mode.md).
+
 ## Commands
 
 ```text
@@ -98,7 +100,7 @@ snapshot using the installed wheel and bundled kernel.
 ## Capacity and failure
 
 The limits are 10,000 audit records, 1,000 draft metadata files and 64 MiB
-across audit, metadata and blob files. Orphans count toward capacity. Each
+across audit, metadata, mode and blob files. Orphans count toward capacity. Each
 draft is also limited to 256 KiB per file and 2 MiB across its managed tree.
 Capacity checks run before writes and promotion reserves enough audit bytes
 for a changed commit before submitting it.
