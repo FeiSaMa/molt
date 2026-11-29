@@ -9,7 +9,7 @@ nfpm_bin=${2:?usage: build-deb-rpm.sh OUTPUT_DIR NFPM_BIN}
   echo "native packages currently support Linux x86_64 only" >&2
   exit 2
 }
-app_version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$repo_root/pyproject.toml" | head -1)
+app_version=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' "$repo_root/molt/__init__.py" | head -1)
 version=${VERSION:-$app_version+git$(git -C "$repo_root" rev-parse --short=7 HEAD)}
 [[ -n $version ]] || { echo "could not determine package version" >&2; exit 2; }
 mkdir -p "$out_dir"
@@ -28,6 +28,8 @@ sed "s|\${STAGE}|$stage|g; s|\${VERSION}|$version|g" \
   "$repo_root/packaging/native/nfpm.yaml" >"$config"
 mkdir -p "$stage/usr/bin" "$stage/usr/lib/molt" \
   "$stage/usr/lib/systemd/user" "$stage/usr/share/doc/molt" "$stage/usr/share/licenses/molt"
+git -C "$repo_root" rev-parse HEAD >"$stage/usr/share/doc/molt/SOURCE_COMMIT"
+chmod 0644 "$stage/usr/share/doc/molt/SOURCE_COMMIT"
 export PYTHONDONTWRITEBYTECODE=1
 uv lock --project "$repo_root" --check --python "${UV_PYTHON:-3.12.13}"
 uv build --python "${UV_PYTHON:-3.12.13}" --require-hashes \
@@ -41,7 +43,9 @@ install -m 0755 "$repo_root/packaging/native/molt" "$stage/usr/bin/molt"
 install -m 0755 "$rust_target/molt-kernel" "$rust_target/molt-tui" "$stage/usr/bin/"
 install -m 0644 "$build_dir"/molt-*.whl "$stage/usr/lib/molt/molt-python.whl"
 install -m 0644 "$repo_root/packaging/native/molt-kernel.service" "$stage/usr/lib/systemd/user/"
-install -m 0644 "$repo_root/packaging/release/README.md" "$stage/usr/share/doc/molt/"
+sed "s|@VERSION@|$version|g" "$repo_root/packaging/native/README.installed.md" \
+  >"$build_dir/README.md"
+install -m 0644 "$build_dir/README.md" "$stage/usr/share/doc/molt/README.md"
 install -m 0644 "$repo_root/LICENSE" "$repo_root/packaging/release/THIRD-PARTY-LICENSES.txt" \
   "$stage/usr/share/licenses/molt/"
 uv run --no-project --python "${UV_PYTHON:-3.12.13}" python \
