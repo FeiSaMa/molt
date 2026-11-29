@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import stat
 import subprocess
@@ -11,6 +12,9 @@ from test_kernel_transactions import _binary, _server
 from test_project_cli import _project, _setup
 from test_project_state import _policy_file
 from test_version_cli import _cli
+
+from molt.core.hash import canonical_json_bytes
+from molt.project_advise import _stable_advice
 
 pytestmark = pytest.mark.integration
 
@@ -35,6 +39,36 @@ def _project_process(config: Path, *args: str) -> subprocess.CompletedProcess:
         [sys.executable, "-m", "molt", "project", "--config", str(config), *args],
         capture_output=True, text=True, timeout=15,
     )
+
+
+def _refresh_advice_id(advice: dict) -> None:
+    stable = _stable_advice(advice, advice["policy"]["sha256"])
+    advice["advice_id"] = "sha256:" + hashlib.sha256(canonical_json_bytes(stable)).hexdigest()
+
+
+def _write_advice(config: Path, edit: Path, *, branch: str = "main", mode: str = "auto") -> Path:
+    files = {}
+    for path in sorted(edit.rglob("*")):
+        if path.is_file():
+            name = path.relative_to(edit).as_posix()
+            files[name] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest = edit.parent / "advice-manifest.json"
+    manifest.write_bytes(canonical_json_bytes({
+        "format": "molt.advice-manifest/1", "version": 1, "files": files,
+    }))
+    diff_stat = edit.parent / "advice-diff-stat.json"
+    diff_stat.write_bytes(canonical_json_bytes({
+        "files": [{"path": "opencode.json", "added": 1, "deleted": 0}],
+    }))
+    advice = edit.parent / "advice.json"
+    process = _project_process(
+        config, "advise", "--task", "save managed changes", "--task-class", "code", "--request", "snapshot",
+        "--changed", "opencode.json", "--diff-stat", str(diff_stat), "--manifest", str(manifest),
+        "--branch", branch, "--mode", mode,
+    )
+    assert process.returncode == 0, process.stderr
+    advice.write_text(process.stdout)
+    return advice
 
 
 def test_show_defaults_without_state_session_or_kernel(tmp_path):
@@ -588,3 +622,216 @@ def test_save_rejects_invalid_mode_inputs_before_kernel_or_tree_changes(tmp_path
     assert _tree(tmp_path / "edit") == before_trees
     assert _tree(tmp_path / "export") == before_exports
     assert _tree(state) == before_state
+
+
+@pytest.mark.parametrize("require_advice", [True, False])
+def test_save_accepts_manifest_bound_advice_and_rejects_stale_contents(tmp_path, require_advice):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _policy_file(config, {"format": "molt.policy/1", "version": 1, "require_advice": require_advice})
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"])
+        target = edit / "opencode.json"
+        target.write_text("candidate")
+        advice = _write_advice(config, edit)
+        saved = _project(config, "save", "--reason", "bound", "--mode", "auto", "--advice", advice)
+        assert saved["changed"] is True
+        assert _cli(workspace, "status")["generation"] == 1
+        audit = _cli(workspace, "audit", saved["event"])
+        assert audit["evidence"]["reason"] == {"text": "bound", "source": "local operator"}
+        assert "ext" not in audit["evidence"]
+
+        fresh = _project(config, "begin", "--keep-old")
+        edit = Path(fresh["edit"])
+        target = edit / "opencode.json"
+        target.write_text("candidate two")
+        advice = _write_advice(config, edit)
+        before_session = (workspace / "project-session.json").read_bytes()
+        before_state = _tree(workspace / "project-state")
+        target.write_text("changed after advice")
+        error = _project(config, "save", "--reason", "stale", "--mode", "auto", "--advice", advice, expected=3)
+        assert "advice content is stale" in error
+        assert (workspace / "project-session.json").read_bytes() == before_session
+        assert _tree(workspace / "project-state") == before_state
+        assert _cli(workspace, "status")["generation"] == 1
+
+
+@pytest.mark.parametrize("mismatch", ["policy", "mode", "branch"])
+def test_save_rejects_advice_for_changed_current_state(tmp_path, mismatch):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _policy_file(config, {"format": "molt.policy/1", "version": 1, "require_advice": True})
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"])
+        (edit / "opencode.json").write_text("candidate")
+        advice = _write_advice(config, edit, branch="other" if mismatch == "branch" else "main")
+        arguments = ["save", "--reason", "stale", "--mode", "auto", "--advice", advice]
+        if mismatch == "policy":
+            _policy_file(config, {"format": "molt.policy/1", "version": 1,
+                                  "require_advice": True, "reason": "policy changed"})
+        elif mismatch == "mode":
+            arguments[arguments.index("auto")] = "on"
+        before_session = (workspace / "project-session.json").read_bytes()
+        before_broker = (workspace / "broker.json").read_bytes()
+        error = _project(config, *arguments, expected=3)
+        assert "advice" in error
+        assert (workspace / "project-session.json").read_bytes() == before_session
+        assert (workspace / "broker.json").read_bytes() == before_broker
+        assert _cli(workspace, "status")["generation"] == 0
+
+
+@pytest.mark.parametrize("mutation", [
+    "id", "format", "decision", "human", "denied", "managed-null", "missing-file",
+    "guard-extra", "policy-version", "policy-extra",
+])
+@pytest.mark.parametrize("require_advice", [True, False])
+def test_save_rejects_invalid_advice_without_mutation(tmp_path, mutation, require_advice):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _policy_file(config, {"format": "molt.policy/1", "version": 1, "require_advice": require_advice})
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"])
+        (edit / "opencode.json").write_text("candidate")
+        advice_path = _write_advice(config, edit)
+        advice = json.loads(advice_path.read_text())
+        if mutation == "id":
+            advice["advice_id"] = "sha256:" + "0" * 64
+        elif mutation == "format":
+            advice["format"] = "wrong"
+        elif mutation == "decision":
+            advice["decision"] = "ask"
+        elif mutation == "human":
+            advice["requires_human"] = True
+        elif mutation == "denied":
+            advice["save_allowed"] = False
+        elif mutation == "managed-null":
+            advice["managed"]["opencode.json"] = None
+        elif mutation == "missing-file":
+            advice["files"] = []
+        elif mutation == "guard-extra":
+            advice["guard"]["unexpected"] = True
+        elif mutation == "policy-version":
+            advice["policy"]["version"] = 2
+        elif mutation == "policy-extra":
+            advice["policy"]["unexpected"] = True
+        if mutation in {
+            "decision", "human", "denied", "managed-null", "missing-file", "guard-extra",
+            "policy-version", "policy-extra",
+        }:
+            _refresh_advice_id(advice)
+        advice_path.write_bytes(canonical_json_bytes(advice))
+        before_session = (workspace / "project-session.json").read_bytes()
+        before_state = _tree(workspace / "project-state")
+        error = _project(config, "save", "--reason", "blocked", "--mode", "auto", "--advice", advice_path, expected=2)
+        assert "invalid advice" in error
+        assert (workspace / "project-session.json").read_bytes() == before_session
+        assert _tree(workspace / "project-state") == before_state
+        assert _cli(workspace, "status")["generation"] == 0
+
+
+def test_save_rejects_advice_for_different_policy_path(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _policy_file(config, {"format": "molt.policy/1", "version": 1, "require_advice": True})
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"])
+        (edit / "opencode.json").write_text("candidate")
+        advice_path = _write_advice(config, edit)
+        advice = json.loads(advice_path.read_text())
+        advice["policy"]["path"] = ".molt/other-policy.json"
+        _refresh_advice_id(advice)
+        advice_path.write_bytes(canonical_json_bytes(advice))
+
+        before_session = (workspace / "project-session.json").read_bytes()
+        before_state = _tree(workspace / "project-state")
+        before_broker = (workspace / "broker.json").read_bytes()
+        error = _project(config, "save", "--reason", "stale", "--mode", "auto", "--advice", advice_path, expected=3)
+        assert "advice" in error
+        assert (workspace / "project-session.json").read_bytes() == before_session
+        assert _tree(workspace / "project-state") == before_state
+        assert (workspace / "broker.json").read_bytes() == before_broker
+        assert _cli(workspace, "status")["generation"] == 0
+
+
+def test_save_rejects_changed_path_marked_unmanaged(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"])
+        (edit / "opencode.json").write_text("candidate")
+        advice_path = _write_advice(config, edit)
+        advice = json.loads(advice_path.read_text())
+        advice["managed"]["opencode.json"] = False
+        _refresh_advice_id(advice)
+        advice_path.write_bytes(canonical_json_bytes(advice))
+
+        before_session = (workspace / "project-session.json").read_bytes()
+        before_state = _tree(workspace / "project-state")
+        before_broker = (workspace / "broker.json").read_bytes()
+        error = _project(config, "save", "--reason", "blocked", "--mode", "auto", "--advice", advice_path, expected=2)
+        assert "invalid advice" in error
+        assert (workspace / "project-session.json").read_bytes() == before_session
+        assert _tree(workspace / "project-state") == before_state
+        assert (workspace / "broker.json").read_bytes() == before_broker
+        assert _cli(workspace, "status")["generation"] == 0
+
+
+def test_save_rejects_advice_with_stale_rules_digest_without_mutation(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"])
+        (edit / "opencode.json").write_text("candidate")
+        advice_path = _write_advice(config, edit)
+        advice = json.loads(advice_path.read_text())
+        advice["guard"]["rules_sha256"] = "sha256:" + "0" * 64
+        _refresh_advice_id(advice)
+        advice_path.write_bytes(canonical_json_bytes(advice))
+
+        before_session = (workspace / "project-session.json").read_bytes()
+        before_state = _tree(workspace / "project-state")
+        before_broker = (workspace / "broker.json").read_bytes()
+        error = _project(
+            config, "save", "--reason", "stale rules", "--mode", "auto", "--advice", advice_path, expected=3,
+        )
+        assert "rules" in error
+        assert (workspace / "project-session.json").read_bytes() == before_session
+        assert _tree(workspace / "project-state") == before_state
+        assert (workspace / "broker.json").read_bytes() == before_broker
+        assert _cli(workspace, "status")["generation"] == 0
+
+
+def test_save_advice_mode_precedence_and_file_safety(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        edit = Path(session["edit"])
+        (edit / "opencode.json").write_text("candidate")
+        advice = _write_advice(config, edit)
+        assert "draft mode" in _project(
+            config, "save", "--reason", "draft", "--mode", "draft", "--advice", advice, expected=2,
+        )
+        assert "project mode is off" in _project(
+            config, "save", "--reason", "off", "--mode", "off", "--advice", advice, expected=2,
+        )
+        assert "--promote requires draft mode" in _project(
+            config, "save", "--reason", "promote", "--mode", "auto", "--promote", "--advice", advice,
+            expected=2,
+        )
+        link = advice.with_name("advice-link.json")
+        link.symlink_to(advice)
+        assert "invalid advice" in _project(config, "save", "--reason", "link", "--advice", link, expected=2)
+        large = advice.with_name("large-advice.json")
+        large.write_bytes(b"x" * (64 * 1024 + 1))
+        assert "invalid advice" in _project(config, "save", "--reason", "large", "--advice", large, expected=2)
+        advice.write_bytes(b'{"format":"molt.advise/1","format":"molt.advise/1"}')
+        assert "invalid advice" in _project(
+            config, "save", "--reason", "duplicate", "--advice", advice, expected=2,
+        )

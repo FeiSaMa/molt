@@ -11,7 +11,7 @@ evidence, proof of execution, or an authenticated declaration.
 molt project [--config PATH] mode show [--mode off|draft|auto|on]
 molt project [--config PATH] mode set MODE [--actor human|agent]
 molt project [--config PATH] mode clear [--actor human|agent]
-molt project --config PATH save --reason TEXT [--reason-source TEXT] [--mode off|draft|auto|on] [--promote]
+molt project --config PATH save --reason TEXT [--reason-source TEXT] [--mode off|draft|auto|on] [--promote] [--advice PATH|-]
 ```
 
 `show` resolves in this order: its optional `--mode` override, a non-empty
@@ -23,11 +23,14 @@ Invalid non-empty environment values, policy modes, or mode files return exit
 `save` uses the same precedence, with its own `--mode` as the explicit
 override. Its routing is:
 
+The advice/save binding is a cooperative workflow gate, not an adversarial
+security control, as described in the [project advise contract](project-advise.md).
+
 | Resolved mode | `save` behavior |
 | --- | --- |
 | `off` | Returns exit 2 before kernel access or local pending recovery checks. Use `skip --reason` or explicitly pass `--mode on` to save. |
 | `draft` | Captures the current managed edit into the local draft sidecar without kernel access or session/generation updates. The returned draft includes `mode` and top-level `source` for the mode source. The reason source is in `reason.source`. `--promote` first requires a running kernel, then promotes the newly captured draft and returns the promoted record with `mode` and `source`. |
-| `auto` or `on` | Checks local pending recovery before the advice gate, then uses the existing kernel commit and activation path. With `require_advice: true`, returns exit 2 and requests the not-yet-implemented `--advice` option, including when `--mode on` overrides `off`. `--promote` returns exit 2 with `--promote requires draft mode` before pending recovery or kernel work. |
+| `auto` or `on` | Checks local pending recovery, requires `--advice` when `require_advice: true`, captures managed contents once, validates any supplied advice and its manifest binding, then uses the existing kernel commit and activation path. Advice policy, mode/source, branch or content mismatch returns exit 3. Invalid advice structure or decision returns exit 2. `--promote` returns exit 2 with `--promote requires draft mode` before pending recovery or advice validation. |
 
 The built-in `auto` mode with `require_advice: false` preserves the existing
 save output and behavior. Explicit `--mode on` can override a resolved `off`
@@ -56,8 +59,11 @@ unknown fields, non-canonical JSON, and unsupported mode values are refused
 without returning file contents. The file counts against the sidecar capacity
 but is not part of the audit chain.
 
-`save` routes mode as described above. Mode does not change `skip` or direct
-`draft`; advice binding and the `--advice` gate remain future work. `advise` resolves mode with
+`save --advice PATH|-` binds advice to the canonical digest of all currently
+existing managed files captured for that save, including files beyond the
+changed-path list. Advice generation and save capture are not an atomic
+filesystem snapshot. No advice metadata is written to kernel `ext`. Draft mode
+rejects `--advice`, while off mode keeps its existing off error. `advise` resolves mode with
 the same precedence and reports its source as `cli`, `env`, `mode-file`,
 `policy`, or `default` in `mode_source`. It reads `mode.json` only when
 `--config` is supplied, validates an existing file even when an override is
