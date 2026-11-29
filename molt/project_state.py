@@ -1,0 +1,534 @@
+"""Private local records for project decisions and captured drafts."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from molt.core.hash import canonical_json_bytes, is_sha256_hex, sha256_bytes
+from molt.version_files import validate_paths, validate_sizes
+
+STATE_NAME = "project-state"
+RECORD_FORMAT = "molt.project-state/1"
+DRAFT_FORMAT = "molt.project-draft/1"
+MAX_RECORDS = 10_000
+MAX_DRAFTS = 1_000
+MAX_STATE_BYTES = 64 * 1024 * 1024
+# A canonical record or metadata object fits within this with 64 managed paths.
+MAX_JSON_BYTES = 64 * 1024
+
+_COMMON = {"format", "kind", "id", "created_at", "provenance", "policy", "reason", "files", "prev"}
+_EXTRA = {
+    "skipped": {"decision"},
+    "draft": {"base", "draft_sha256"},
+    "promoted": {"draft_id", "base", "snapshot", "event", "generation", "changed"},
+}
+_ID_PREFIX = {"skipped": "skip", "draft": "draft", "promoted": "promote"}
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+_AUDIT = "audit.jsonl"
+
+
+class ProjectStateCorrupt(ValueError):
+    def __init__(self):
+        super().__init__("project-state is corrupt or unsafe")
+
+
+def is_reserved_project_path(path: str) -> bool:
+    return path.split("/", 1)[0] == STATE_NAME
+
+
+def _keys(value, keys: set[str]) -> bool:
+    return isinstance(value, dict) and value.keys() == keys
+
+
+def _short_text(value) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= 400
+
+
+def _digest(value) -> bool:
+    return isinstance(value, str) and is_sha256_hex(value)
+
+
+def _tagged_digest(value) -> bool:
+    return isinstance(value, str) and value.startswith("sha256:") and _digest(value[7:])
+
+
+def _id(value, prefix: str) -> bool:
+    return (
+        isinstance(value, str) and value.startswith(prefix + "-")
+        and _UUID.fullmatch(value[len(prefix) + 1:]) is not None
+    )
+
+
+def _policy(value) -> bool:
+    return (
+        _keys(value, {"source", "sha256", "mode"}) and value["source"] in ("builtin", "file")
+        and _tagged_digest(value["sha256"]) and value["mode"] in ("off", "draft", "auto", "on")
+    )
+
+
+def _reason(value) -> bool:
+    return _keys(value, {"text", "source"}) and all(_short_text(item) for item in value.values())
+
+
+def _base(value) -> bool:
+    return (
+        _keys(value, {"generation", "head", "branch"})
+        and type(value["generation"]) is int and value["generation"] >= 0
+        and isinstance(value["branch"], str) and _BRANCH.fullmatch(value["branch"]) is not None
+        and (
+            _digest(value["head"]) if value["generation"]
+            else value["head"] is None and value["branch"] == "main"
+        )
+    )
+
+
+def _utc(value) -> bool:
+    if not isinstance(value, str) or "T" not in value:
+        return False
+    try:
+        return datetime.fromisoformat(value).utcoffset() == timedelta(0)
+    except ValueError:
+        return False
+
+
+def _validate_paths(paths: list[str]) -> None:
+    try:
+        validate_paths(paths)
+    except ValueError:
+        raise ProjectStateCorrupt() from None
+    if any(is_reserved_project_path(path) for path in paths):
+        raise ProjectStateCorrupt()
+
+
+def _decode(raw: bytes) -> dict:
+    try:
+        value = json.loads(raw)
+        if isinstance(value, dict) and canonical_json_bytes(value) == raw:
+            return value
+    except (ValueError, RecursionError):
+        pass
+    raise ProjectStateCorrupt()
+
+
+def _check_entry(info: os.stat_result, *, directory: bool = False) -> None:
+    mode = stat.S_IMODE(info.st_mode)
+    if directory:
+        valid = stat.S_ISDIR(info.st_mode) and mode == 0o700
+    else:
+        valid = stat.S_ISREG(info.st_mode) and mode == 0o600 and info.st_nlink == 1
+    if not valid or info.st_uid != os.getuid():
+        raise ProjectStateCorrupt()
+
+
+def _open_file(directory_fd: int, name: str, flags: int = _READ_FLAGS) -> int:
+    fd = os.open(name, flags, dir_fd=directory_fd)
+    try:
+        _check_entry(os.fstat(fd))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _read_bytes(directory_fd: int, name: str, limit: int) -> bytes:
+    try:
+        with os.fdopen(_open_file(directory_fd, name), "rb") as handle:
+            data = handle.read(limit + 1)
+    except OSError:
+        raise ProjectStateCorrupt() from None
+    if len(data) > limit:
+        raise ProjectStateCorrupt()
+    return data
+
+
+@dataclass
+class _Ledger:
+    records: dict[str, dict]
+    prev: str | None
+    sizes: dict[str, int]
+
+    def check_capacity(self, growth: int, *, new_draft: bool = False) -> None:
+        if len(self.records) >= MAX_RECORDS or sum(self.sizes.values()) + growth > MAX_STATE_BYTES:
+            raise ValueError("project-state capacity exceeded")
+        if new_draft and sum(key.startswith("drafts/") for key in self.sizes) >= MAX_DRAFTS:
+            raise ValueError("project-state draft limit exceeded")
+
+
+class ProjectState:
+    """Called under the project's workspace session lock, including reads."""
+
+    def __init__(self, workspace_fd: int, provenance: str):
+        self.workspace_fd = workspace_fd
+        self.provenance = provenance
+
+    @staticmethod
+    def _sync_dir(fd: int) -> None:
+        os.fsync(fd)
+
+    def _sync_parent(self, fd: int) -> None:
+        try:
+            self._sync_dir(fd)
+        except OSError:
+            raise OSError("cannot sync project-state directory") from None
+
+    def _open_root(self, *, create: bool = False):
+        return self._open_subdir(self.workspace_fd, STATE_NAME, create=create, missing_ok=not create)
+
+    def _writable_root(self, root_fd: int | None, stack: ExitStack) -> int:
+        if root_fd is None:
+            return stack.enter_context(self._open_root(create=True))
+        # Retry the parent sync if an earlier operation only reached mkdir.
+        self._sync_parent(self.workspace_fd)
+        return root_fd
+
+    @contextmanager
+    def _open_subdir(self, parent_fd: int, name: str, *, create: bool = False, missing_ok: bool = False):
+        if create:
+            try:
+                os.mkdir(name, mode=0o700, dir_fd=parent_fd)
+            except FileExistsError:
+                pass
+            except OSError:
+                raise OSError("cannot create project-state directory") from None
+        try:
+            fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise ProjectStateCorrupt() from None
+            yield None
+            return
+        except OSError:
+            raise ProjectStateCorrupt() from None
+        try:
+            _check_entry(os.fstat(fd), directory=True)
+            # Cover a directory left present by a failed parent sync on a prior write.
+            if create:
+                self._sync_parent(parent_fd)
+            yield fd
+        finally:
+            os.close(fd)
+
+    def _inventory(self, root_fd: int | None) -> dict[str, int]:
+        if root_fd is None:
+            return {}
+        sizes = {}
+        for child in os.listdir(root_fd):
+            if child == _AUDIT:
+                info = os.stat(child, dir_fd=root_fd, follow_symlinks=False)
+                _check_entry(info)
+                sizes[child] = info.st_size
+                continue
+            if child not in ("drafts", "blobs"):
+                raise ProjectStateCorrupt()
+            with self._open_subdir(root_fd, child) as directory_fd:
+                for name in os.listdir(directory_fd):
+                    if child == "drafts":
+                        valid_name = name.endswith(".json") and _id(name[:-5], "draft")
+                    else:
+                        valid_name = _digest(name)
+                    if not valid_name:
+                        raise ProjectStateCorrupt()
+                    info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    _check_entry(info)
+                    sizes[f"{child}/{name}"] = info.st_size
+        return sizes
+
+    def _load(self, root_fd: int | None) -> _Ledger:
+        try:
+            sizes = self._inventory(root_fd)
+            ledger = _Ledger({}, None, sizes)
+            if root_fd is None or _AUDIT not in sizes:
+                return ledger
+            if sizes[_AUDIT] > MAX_STATE_BYTES:
+                raise ProjectStateCorrupt()
+            with os.fdopen(_open_file(root_fd, _AUDIT), "rb") as handle:
+                while line := handle.readline(MAX_JSON_BYTES + 1):
+                    if len(line) > MAX_JSON_BYTES or not line.endswith(b"\n"):
+                        raise ProjectStateCorrupt()
+                    if len(ledger.records) >= MAX_RECORDS:
+                        raise ProjectStateCorrupt()
+                    record = _decode(line[:-1])
+                    self._validate_record(record, ledger)
+                    ledger.records[record["id"]] = record
+                    ledger.prev = sha256_bytes(line)
+            return ledger
+        except OSError:
+            raise ProjectStateCorrupt() from None
+
+    def _validate_record(self, record: dict, ledger: _Ledger) -> None:
+        kind = record.get("kind")
+        if (
+            not isinstance(kind, str) or kind not in _EXTRA
+            or record.keys() != _COMMON | _EXTRA[kind] or record["format"] != RECORD_FORMAT
+            or not _id(record["id"], _ID_PREFIX[kind]) or record["id"] in ledger.records
+            or not _utc(record["created_at"]) or record["provenance"] != self.provenance
+            or not _policy(record["policy"]) or not _reason(record["reason"])
+            or record["prev"] != ledger.prev or not isinstance(record["files"], list)
+        ):
+            raise ProjectStateCorrupt()
+        _validate_paths(record["files"])
+        if kind == "skipped":
+            if record["decision"] != "skip":
+                raise ProjectStateCorrupt()
+            return
+        if not _base(record["base"]) or not record["files"]:
+            raise ProjectStateCorrupt()
+        if kind == "draft":
+            if not _digest(record["draft_sha256"]):
+                raise ProjectStateCorrupt()
+            return
+        self._validate_promotion(record, ledger)
+
+    def _validate_promotion(self, record: dict, ledger: _Ledger) -> None:
+        if not _id(record["draft_id"], "draft"):
+            raise ProjectStateCorrupt()
+        draft = ledger.records.get(record["draft_id"])
+        if (
+            draft is None or any(record[key] != draft[key] for key in ("base", "files", "reason"))
+            or type(record["changed"]) is not bool or type(record["generation"]) is not int
+            or not _digest(record["snapshot"])
+            or record["generation"] != draft["base"]["generation"] + record["changed"]
+        ):
+            raise ProjectStateCorrupt()
+        if record["changed"]:
+            if not _tagged_digest(record["event"]):
+                raise ProjectStateCorrupt()
+        elif record["event"] is not None or record["snapshot"] != draft["base"]["head"]:
+            raise ProjectStateCorrupt()
+
+    def _record(self, ledger: _Ledger, kind: str, policy: dict, reason: dict, files: list[str]) -> dict:
+        return {
+            "format": RECORD_FORMAT,
+            "kind": kind,
+            "id": f"{_ID_PREFIX[kind]}-{uuid4()}",
+            "created_at": datetime.now(UTC).isoformat(),
+            "provenance": self.provenance,
+            "policy": policy,
+            "reason": reason,
+            "files": files,
+            "prev": ledger.prev,
+        }
+
+    def _line(self, ledger: _Ledger, record: dict) -> bytes:
+        self._validate_record(record, ledger)
+        return canonical_json_bytes(record) + b"\n"
+
+    def _append(self, root_fd: int, ledger: _Ledger, line: bytes) -> None:
+        try:
+            flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+            new = _AUDIT not in ledger.sizes
+            if new:
+                fd = os.open(_AUDIT, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=root_fd)
+            else:
+                # Open the file promised by the validated chain without recreating it.
+                fd = _open_file(root_fd, _AUDIT, flags)
+            try:
+                if new:
+                    os.fchmod(fd, 0o600)
+                elif os.fstat(fd).st_size != ledger.sizes[_AUDIT]:
+                    raise ProjectStateCorrupt()
+                if os.write(fd, line) != len(line):
+                    raise OSError("short append")
+                os.fsync(fd)
+                self._sync_dir(root_fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            raise OSError("cannot write project-state audit") from None
+
+    def _write_private(self, directory_fd: int, name: str, data: bytes) -> None:
+        temporary = f".tmp-{uuid4()}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(temporary, flags, 0o600, dir_fd=directory_fd)
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+                if os.write(fd, data) != len(data):
+                    raise OSError("short write")
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.rename(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        except BaseException:
+            with suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=directory_fd)
+            raise
+        self._sync_dir(directory_fd)
+
+    @staticmethod
+    def _checked_reason(text: str, source: str) -> dict:
+        reason = {"text": text, "source": source}
+        if not _reason(reason):
+            raise ValueError("project-state reason and source must each contain 1 to 400 characters")
+        return reason
+
+    def skip(self, policy: dict, text: str, source: str, files: list[str]) -> dict:
+        reason = self._checked_reason(text, source)
+        with ExitStack() as stack:
+            root_fd = stack.enter_context(self._open_root())
+            ledger = self._load(root_fd)
+            record = self._record(ledger, "skipped", policy, reason, files) | {"decision": "skip"}
+            line = self._line(ledger, record)
+            ledger.check_capacity(len(line))
+            root_fd = self._writable_root(root_fd, stack)
+            self._append(root_fd, ledger, line)
+            return record
+
+    def draft(self, policy: dict, text: str, source: str, base: dict, contents: dict[str, bytes]) -> dict:
+        reason = self._checked_reason(text, source)
+        if not contents:
+            raise ValueError("project-state draft requires at least one managed file")
+        _validate_paths(list(contents))
+        validate_sizes([len(data) for data in contents.values()])
+        with ExitStack() as stack:
+            root_fd = stack.enter_context(self._open_root())
+            ledger = self._load(root_fd)
+            files, blobs = {}, {}
+            for path, data in contents.items():
+                digest = sha256_bytes(data)
+                files[path] = {"sha256": digest, "size": len(data)}
+                if f"blobs/{digest}" in ledger.sizes:
+                    with self._open_subdir(root_fd, "blobs") as blob_fd:
+                        existing = _read_bytes(blob_fd, digest, len(data))
+                    if existing != data:
+                        raise ProjectStateCorrupt()
+                else:
+                    blobs[digest] = data
+            meta = {
+                "format": DRAFT_FORMAT, "base": base, "policy": policy, "reason": reason,
+                "files": files, "provenance": self.provenance,
+            }
+            raw = canonical_json_bytes(meta)
+            record = self._record(ledger, "draft", policy, reason, sorted(files)) | {
+                "base": base, "draft_sha256": sha256_bytes(raw),
+            }
+            line = self._line(ledger, record)
+            name = f"{record['id']}.json"
+            if f"drafts/{name}" in ledger.sizes:
+                raise ProjectStateCorrupt()
+            ledger.check_capacity(len(line) + len(raw) + sum(map(len, blobs.values())), new_draft=True)
+            try:
+                root_fd = self._writable_root(root_fd, stack)
+                with (
+                    self._open_subdir(root_fd, "drafts", create=True) as drafts_fd,
+                    self._open_subdir(root_fd, "blobs", create=True) as blobs_fd,
+                ):
+                    for digest, data in blobs.items():
+                        self._write_private(blobs_fd, digest, data)
+                    # A previous write may have renamed a reused blob before its sync failed.
+                    if not blobs:
+                        self._sync_dir(blobs_fd)
+                    self._write_private(drafts_fd, name, raw)
+            except OSError:
+                raise OSError("cannot write project-state draft") from None
+            self._append(root_fd, ledger, line)
+            return record
+
+    def _read_meta(self, root_fd: int, record: dict) -> dict:
+        with self._open_subdir(root_fd, "drafts") as drafts_fd:
+            raw = _read_bytes(drafts_fd, f"{record['id']}.json", MAX_JSON_BYTES)
+        if sha256_bytes(raw) != record["draft_sha256"]:
+            raise ProjectStateCorrupt()
+        meta = _decode(raw)
+        if (
+            not _keys(meta, {"format", "base", "policy", "reason", "files", "provenance"})
+            or meta["format"] != DRAFT_FORMAT
+            or any(meta[key] != record[key] for key in ("base", "policy", "reason", "provenance"))
+            or not isinstance(meta["files"], dict) or sorted(meta["files"]) != sorted(record["files"])
+            or not _base(meta["base"])
+        ):
+            raise ProjectStateCorrupt()
+        sizes = []
+        for entry in meta["files"].values():
+            if not _keys(entry, {"sha256", "size"}) or not _digest(entry["sha256"]) or type(entry["size"]) is not int:
+                raise ProjectStateCorrupt()
+            sizes.append(entry["size"])
+        try:
+            validate_sizes(sizes)
+        except ValueError:
+            raise ProjectStateCorrupt() from None
+        return meta
+
+    @staticmethod
+    def _read_blob(blobs_fd: int, digest: str, size: int) -> bytes:
+        data = _read_bytes(blobs_fd, digest, size)
+        if len(data) != size or sha256_bytes(data) != digest:
+            raise ProjectStateCorrupt()
+        return data
+
+    def drafts(self) -> list[dict]:
+        with self._open_root() as root_fd:
+            records = [record for record in self._load(root_fd).records.values() if record["kind"] == "draft"]
+            for record in records:
+                self._read_meta(root_fd, record)
+            return records
+
+    def why(self, *, last: bool, record_id: str | None, event: str | None) -> dict:
+        with self._open_root() as root_fd:
+            records = self._load(root_fd).records
+            if last:
+                record = records[next(reversed(records))] if records else None
+            elif record_id is not None:
+                record = records.get(record_id)
+            else:
+                record = next(
+                    (item for item in records.values() if item["kind"] == "promoted" and item["event"] == event),
+                    None,
+                )
+            if record is None:
+                raise ValueError("project-state record not found")
+            result = {"record": record}
+            if record["kind"] == "draft":
+                result["draft"] = self._read_meta(root_fd, record)
+            elif record["kind"] == "promoted":
+                result["draft"] = self._read_meta(root_fd, records[record["draft_id"]])
+            return result
+
+    def promote(self, draft_id: str, policy: dict, *, check_files, check_base, commit) -> dict:
+        with self._open_root() as root_fd:
+            ledger = self._load(root_fd)
+            draft = ledger.records.get(draft_id)
+            if root_fd is None or draft is None or draft["kind"] != "draft":
+                raise ValueError("project-state draft not found")
+            check_files(draft["files"])
+            meta = self._read_meta(root_fd, draft)
+            base = meta["base"]
+            check_base(base)
+            contents = {}
+            with self._open_subdir(root_fd, "blobs") as blobs_fd:
+                for path, item in meta["files"].items():
+                    contents[path] = self._read_blob(blobs_fd, item["sha256"], item["size"])
+            reason = meta["reason"]
+            record = self._record(ledger, "promoted", policy, reason, draft["files"]) | {
+                "draft_id": draft_id, "base": base,
+            }
+            # Reserve enough for a changed commit before calling the kernel. A no-op
+            # has a shorter event field and leaves generation unchanged.
+            reserved = record | {
+                "snapshot": "0" * 64, "event": "sha256:" + "0" * 64,
+                "generation": base["generation"] + 1, "changed": True,
+            }
+            ledger.check_capacity(len(self._line(ledger, reserved)))
+            result = commit(
+                base["branch"], contents, expected=base["generation"], expected_head=base["head"],
+                activate=True, reason=reason["text"], source=reason["source"],
+            )
+            record |= {
+                "snapshot": result["snapshot"], "event": result["event"],
+                "generation": result["current"]["generation"], "changed": result["changed"],
+            }
+            try:
+                self._append(root_fd, ledger, self._line(ledger, record))
+            except (OSError, ProjectStateCorrupt):
+                raise RuntimeError("kernel result received but project-state promotion audit failed") from None
+            return record

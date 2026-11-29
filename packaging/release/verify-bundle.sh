@@ -40,8 +40,8 @@ for name in ("molt", "attic", "bench", "shells", "scenarios", "schemas", "tests"
     assert not (bundle / "share/molt" / name).exists(), name
 runtime = {
     "molt/__init__.py", "molt/__main__.py", "molt/cli.py", "molt/kernel_client.py",
-    "molt/project_advise.py",
-    "molt/project_cli.py", "molt/version_cli.py", "molt/version_files.py",
+    "molt/project_advise.py", "molt/project_cli.py", "molt/project_state.py",
+    "molt/version_cli.py", "molt/version_files.py",
     "molt/version_workers.py", "molt/versioning.py", "molt/core/__init__.py",
     "molt/core/errors.py", "molt/core/fsutil.py", "molt/core/hash.py",
     "molt/core/write_policy.py",
@@ -69,6 +69,7 @@ with tarfile.open(sys.argv[2], "r:gz") as archive:
     names = {item.name.split("/", 1)[1] for item in archive if item.isfile()}
     required_trial_files = {
         "docs/operations/project-quickstart.md",
+        "docs/operations/project-state.md",
         "docs/operations/independent-trial.md",
         "examples/project-reader.mjs",
         "examples/project-workspace.sh",
@@ -117,3 +118,34 @@ MOLT_KERNEL_BIN="$bundle/bin/molt-kernel" \
   "$work/test_project_cli.py::test_generic_reader_pins_three_files_and_audits_after_restore" \
   "$work/test_project_cli.py::test_project_recovers_lost_reply_with_release_kernel" \
   "$work/test_version_cli.py::test_managed_file_capture_and_merge"
+
+"$work/venv/bin/python" -I -B - "$bundle/bin/molt-kernel" "$test_state/sidecar" <<'PY'
+import sys
+from pathlib import Path
+
+# Only the copied test helpers are on this path. molt comes from the installed wheel.
+sys.path.insert(0, str(Path.cwd()))
+from test_kernel_transactions import _server
+from test_project_cli import _project, _setup
+
+kernel, root = map(Path, sys.argv[1:])
+root.mkdir(mode=0o700)
+workspace, config = _setup(root, kernel)
+with _server(kernel, workspace / "state"):
+    edit = Path(_project(config, "begin")["edit"])
+payload = b"installed sidecar draft"
+(edit / "opencode.json").write_bytes(payload)
+skipped = _project(config, "skip", "--reason", "defer installed edit")
+draft = _project(config, "draft", "--reason", "capture installed edit")
+assert skipped["files"] == draft["files"] == ["opencode.json"]
+assert _project(config, "drafts") == [draft]
+assert _project(config, "why", "--last")["record"] == draft
+with _server(kernel, workspace / "state"):
+    promoted = _project(config, "promote", "--id", draft["id"])
+    reader = _project(config, "read-tree")
+assert promoted["changed"] and promoted["generation"] == 1
+assert reader["snapshot"] == promoted["snapshot"]
+assert (Path(reader["tree"]) / "opencode.json").read_bytes() == payload
+assert _project(config, "why", "--event", promoted["event"])["record"] == promoted
+print("installed project state: skip, draft, promote and pinned read-tree passed")
+PY

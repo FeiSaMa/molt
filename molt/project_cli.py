@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import argparse
+import errno
+import fcntl
 import json
 import os
 import re
+import stat
 import tempfile
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from uuid import uuid4
 
-from molt.core.fsutil import atomic_write_bytes, exclusive_lock
+from molt import project_advise
+from molt.core.fsutil import _reject_read_only_state
 from molt.core.hash import canonical_json_bytes, sha256_bytes
-from molt.version_files import capture, publish_tree, validate_paths
+from molt.project_state import ProjectState, is_reserved_project_path
+from molt.version_files import capture, open_directory, publish_tree, validate_paths
 from molt.versioning import RecoveryRequired, VersionConflict, VersionSandbox
 
 WORKSPACE_READER_CONTRACT = "molt.workspace-reader/1"
+_SESSION = "project-session.json"
+_LOCK = "project-session.lock"
 
 
 def add_project_parser(commands) -> None:
@@ -38,6 +47,21 @@ def add_project_parser(commands) -> None:
     save = actions.add_parser("save", help="以编辑时的 generation 和分支头提交")
     save.add_argument("--reason", required=True)
     save.add_argument("--reason-source", default="local operator")
+    for command, help_text in (
+        ("skip", "记录本轮跳过快照的理由"),
+        ("draft", "在本地保存受管文件草稿"),
+    ):
+        action = actions.add_parser(command, help=help_text)
+        action.add_argument("--reason", required=True)
+        action.add_argument("--reason-source", default="local operator")
+    actions.add_parser("drafts", help="列出本地草稿")
+    why = actions.add_parser("why", help="查询本地项目记录")
+    selector = why.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--last", action="store_true")
+    selector.add_argument("--id")
+    selector.add_argument("--event")
+    promote = actions.add_parser("promote", help="按原基线提交本地草稿")
+    promote.add_argument("--id", required=True)
     actions.add_parser("recover", help="查询或恢复原 request ID")
     actions.add_parser("switch", help="激活指定分支头").add_argument("branch")
     actions.add_parser("rollback", help="回退活动快照").add_argument("snapshot")
@@ -61,6 +85,36 @@ def _changes(before: dict, after: dict) -> list[dict]:
     ]
 
 
+def _check_session_file(info: os.stat_result) -> None:
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError("项目会话文件和锁必须是当前用户拥有的普通文件")
+
+
+def _open_session_file(workspace_fd: int, name: str, flags: int) -> int:
+    try:
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=workspace_fd)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError("项目会话文件和锁必须保存在工作区内") from None
+        raise
+    try:
+        _check_session_file(os.fstat(fd))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+@contextmanager
+def _workspace_lock(workspace_fd: int):
+    fd = _open_session_file(workspace_fd, _LOCK, os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
 class Project:
     def __init__(self, config_path: Path, config: dict):
         if set(config) != {"workspace", "edits", "exports", "files"}:
@@ -69,32 +123,52 @@ class Project:
         for key in ("workspace", "edits", "exports"):
             if not isinstance(config[key], str) or not config[key]:
                 raise ValueError(f"{key} 必须是目录路径")
-            paths.append((config_path.absolute().parent / config[key]).resolve(strict=True))
+            path = config_path.absolute().parent / config[key]
+            paths.append(path if key == "workspace" else path.resolve(strict=True))
         for i, path in enumerate(paths):
             if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths[:i]):
                 raise ValueError("workspace、edits 和 exports 必须是互相独立的目录")
-        workspace, self.edits, self.exports = paths
-        self.box = VersionSandbox(workspace)
+        self.workspace, self.edits, self.exports = paths
         self.files = config["files"]
         if not isinstance(self.files, list) or not self.files:
             raise ValueError("files 必须是非空相对路径数组")
         validate_paths(self.files)
+        if any(is_reserved_project_path(path) for path in self.files):
+            raise ValueError("project-state is a reserved managed path")
+        self.config = config
+        self.config_path = config_path
         self.identity = sha256_bytes(canonical_json_bytes([str(self.edits), str(self.exports), sorted(self.files)]))
-        self.state = workspace / "project-session.json"
-        self.lock = workspace / "project-session.lock"
 
     def _load(self) -> dict | None:
-        if self.state.is_symlink() or self.lock.is_symlink():
-            raise ValueError("项目会话必须保存在工作区内")
-        if not self.state.exists():
+        try:
+            fd = _open_session_file(self.workspace_fd, _SESSION, os.O_RDONLY)
+        except FileNotFoundError:
             return None
-        session = json.loads(self.state.read_bytes())
+        with os.fdopen(fd, "rb") as handle:
+            session = json.load(handle)
         if session["project"] != self.identity:
             raise ValueError("项目配置与已有编辑会话不符，请恢复原配置")
         return session
 
     def _write(self, session: dict) -> None:
-        atomic_write_bytes(self.state, canonical_json_bytes(session))
+        workspace_fd = self.workspace_fd
+        temporary = f".{_SESSION}.tmp-{uuid4()}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(temporary, flags, 0o600, dir_fd=workspace_fd)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write(canonical_json_bytes(session))
+                handle.flush()
+                os.fsync(handle.fileno())
+            with suppress(FileNotFoundError):
+                _check_session_file(os.stat(_SESSION, dir_fd=workspace_fd, follow_symlinks=False))
+            os.rename(temporary, _SESSION, src_dir_fd=workspace_fd, dst_dir_fd=workspace_fd)
+        except BaseException:
+            with suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=workspace_fd)
+            raise
+        os.fsync(workspace_fd)
 
     def _capture(self, session: dict) -> dict[str, bytes]:
         return capture(Path(session["edit"]), self.files, allow_missing=True)
@@ -110,6 +184,39 @@ class Project:
         if status["pending_request"]:
             raise RecoveryRequired(f"请先恢复原请求 {status['pending_request']}")
         return status
+
+    def _policy_summary(self) -> dict:
+        policy, info, _ = project_advise.load_policy(
+            Path.cwd(), self.config_path, None, config_data=self.config,
+        )
+        return {"source": info["source"], "sha256": info["sha256"], "mode": policy["mode"]}
+
+    def skip(self, session: dict, reason: str, source: str) -> dict:
+        self._check_edit(session, keep_old=True)
+        policy = self._policy_summary()
+        changes = _changes(session["baseline"], _fingerprints(self._capture(session)))
+        return self.project_state.skip(policy, reason, source, [change["path"] for change in changes])
+
+    def draft(self, session: dict, reason: str, source: str) -> dict:
+        self._check_edit(session, keep_old=True)
+        policy = self._policy_summary()
+        base = {key: session[key] for key in ("generation", "head", "branch")}
+        return self.project_state.draft(policy, reason, source, base, self._capture(session))
+
+    def promote(self, draft_id: str) -> dict:
+        def check_files(files: list[str]) -> None:
+            if not set(files).issubset(self.files):
+                raise ValueError("project-state draft includes paths outside the current managed files")
+
+        def check_base(base: dict) -> None:
+            status = self._status()
+            if status["generation"] != base["generation"] or status["branches"].get(base["branch"]) != base["head"]:
+                raise VersionConflict("stale generation or branch head; draft retained")
+
+        return self.project_state.promote(
+            draft_id, self._policy_summary(), check_files=check_files, check_base=check_base,
+            commit=self.box.commit_file_contents,
+        )
 
     def begin(self, session: dict | None, branch: str, *, keep_old: bool) -> dict:
         self._check_edit(session, keep_old=keep_old)
@@ -177,20 +284,30 @@ class Project:
         self._settle(session, result, pending["baseline"])
         return {"request_id": request_id, "status": "committed", **result}
 
-    def dispatch(self, args: argparse.Namespace, session: dict | None) -> dict:
+    def dispatch(self, args: argparse.Namespace, session: dict | None) -> dict | list[dict]:
         match args.project_command:
             case "begin":
                 return self.begin(session, args.branch, keep_old=args.keep_old)
-            case "preview" | "save":
+            case "preview" | "save" | "skip" | "draft":
                 if session is None:
                     raise ValueError("请先运行 project begin")
                 if args.project_command == "save":
                     return self.save(session, args.reason, args.reason_source)
+                if args.project_command == "skip":
+                    return self.skip(session, args.reason, args.reason_source)
+                if args.project_command == "draft":
+                    return self.draft(session, args.reason, args.reason_source)
                 return {
                     "edit": session["edit"], "branch": session["branch"], "head": session["head"],
                     "generation": session["generation"], "pending": session.get("pending", {}).get("request_id"),
                     "changes": _changes(session["baseline"], _fingerprints(self._capture(session))),
                 }
+            case "drafts":
+                return self.project_state.drafts()
+            case "why":
+                return self.project_state.why(last=args.last, record_id=args.id, event=args.event)
+            case "promote":
+                return self.promote(args.id)
             case "recover":
                 return self.recover(session)
             case "switch" | "rollback":
@@ -208,11 +325,19 @@ class Project:
                 return self.box.export_tree(self.exports)
         raise AssertionError(f"unexpected project command {args.project_command}")
 
-    def execute(self, args: argparse.Namespace) -> dict:
-        if self.lock.is_symlink():
-            raise ValueError("项目会话锁必须保存在工作区内")
-        with exclusive_lock(self.lock):
-            return self.dispatch(args, self._load())
+    def execute(self, args: argparse.Namespace) -> dict | list[dict]:
+        with open_directory(self.workspace) as workspace_fd:
+            box = VersionSandbox(Path(f"/proc/self/fd/{workspace_fd}"))
+            _reject_read_only_state(box.directory)
+            with _workspace_lock(workspace_fd):
+                self.workspace_fd = workspace_fd
+                self.box = box
+                self.project_state = ProjectState(workspace_fd, box.provenance)
+                try:
+                    session = None if args.project_command in {"drafts", "why", "promote"} else self._load()
+                    return self.dispatch(args, session)
+                finally:
+                    del self.workspace_fd, self.box, self.project_state
 
 
 def opencode_arguments(arguments: list[str]) -> list[str]:
