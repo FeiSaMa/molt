@@ -14,6 +14,8 @@ from molt.core.hash import canonical_json_bytes, sha256_bytes
 from molt.version_files import capture, publish_tree, validate_paths
 from molt.versioning import RecoveryRequired, VersionConflict, VersionSandbox
 
+WORKSPACE_READER_CONTRACT = "molt.workspace-reader/1"
+
 
 def add_project_parser(commands) -> None:
     project = commands.add_parser("project", help="编辑和保存受管项目，固定 OpenCode 作业版本")
@@ -190,7 +192,9 @@ class Project:
                 if head is None:
                     raise ValueError(f"分支不存在：{args.branch}")
                 return self.box.switch(args.branch, expected=status["generation"], expected_head=head)
-            case "read-tree" | "opencode":
+            case "read-tree":
+                return {"contract": WORKSPACE_READER_CONTRACT, **self.box.export_tree(self.exports)}
+            case "opencode":
                 return self.box.export_tree(self.exports)
         raise AssertionError(f"unexpected project command {args.project_command}")
 

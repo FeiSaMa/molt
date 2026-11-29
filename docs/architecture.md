@@ -46,6 +46,7 @@ broker 将快照及其父节点、分支引用、活动快照和证据索引纳�
 ADR-0019 将 v1 语义审计与迁移留在对应的历史发行归档。kernel 仅处理不透明对象和事务。外部业务结果由外部系统确认。本地状态回退的效力止于受管状态。
 
 每个工作区由同一本机用户独占。程序可直接消费 `molt project read-tree` 返回的目录。
+固定快照的输出字段、路径校验和导出生命周期见 [Workspace Reader v1 契约](operations/workspace-reader-contract.md)。
 可选的 OpenCode 启动入口会为新作业设置临时 HOME 和 XDG 目录。需要限制网络或宿主文件访问时，
 使用单独的隔离启动器。
 

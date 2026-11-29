@@ -164,6 +164,13 @@ jobs:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run pytest -q tests/test_project_cli.py
+      - name: Check Node.js for Workspace Reader tests
+        run: node --version
+      - name: Workspace Reader v1 contract and Node conformance
+        env:
+          MOLT_KERNEL_BIN: target/debug/molt-kernel
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run pytest -q tests/test_workspace_reader_contract.py
       - name: TUI entrypoint contract (`molt` / `molt tui`)
         env:
           PYTHONDONTWRITEBYTECODE: "1"
