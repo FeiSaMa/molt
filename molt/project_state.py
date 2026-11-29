@@ -143,11 +143,13 @@ def _open_file(directory_fd: int, name: str, flags: int = _READ_FLAGS) -> int:
     return fd
 
 
-def _read_bytes(directory_fd: int, name: str, limit: int) -> bytes:
+def _read_bytes(directory_fd: int, name: str, limit: int, *, missing_ok: bool = False) -> bytes | None:
     try:
         with os.fdopen(_open_file(directory_fd, name), "rb") as handle:
             data = handle.read(limit + 1)
-    except OSError:
+    except OSError as exc:
+        if missing_ok and isinstance(exc, FileNotFoundError):
+            return None
         raise ProjectStateCorrupt() from None
     if len(data) > limit:
         raise ProjectStateCorrupt()
@@ -168,7 +170,7 @@ class _Ledger:
 
 
 class ProjectState:
-    """Called under the project's workspace session lock, including reads."""
+    """Requires the workspace session lock except for read_mode_file()."""
 
     def __init__(self, workspace_fd: int, provenance: str):
         self.workspace_fd = workspace_fd
@@ -274,6 +276,19 @@ class ProjectState:
                 return None
             sizes = self._inventory(root_fd)
             return self._read_mode(root_fd, sizes)
+
+    def read_mode_file(self) -> dict | None:
+        """Read the mode file without inspecting other state entries."""
+        with self._open_root() as root_fd:
+            if root_fd is None:
+                return None
+            try:
+                raw = _read_bytes(root_fd, MODE_NAME, MAX_JSON_BYTES, missing_ok=True)
+            except ProjectStateCorrupt:
+                raw = _read_bytes(root_fd, MODE_NAME, MAX_JSON_BYTES, missing_ok=True)
+            if raw is None:
+                return None
+            return self._validate_mode(_decode(raw))
 
     def set_mode(self, mode: str, actor: str) -> dict:
         if mode not in PROJECT_MODES or actor not in ("human", "agent"):

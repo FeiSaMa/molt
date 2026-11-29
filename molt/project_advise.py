@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from molt.core.hash import canonical_json_bytes, sha256_bytes
-from molt.project_state import is_reserved_project_path
+from molt.project_state import ProjectState, is_reserved_project_path
 from molt.version_files import open_directory, validate_paths
 
 FORMAT_POLICY = "molt.policy/1"
@@ -330,6 +330,41 @@ def _read_diffstat(path: str | None, cwd: Path) -> dict[str, tuple[int, int]] | 
     return stats
 
 
+def _read_project_mode(config: Path | None, config_data: dict | None) -> dict | None:
+    if config is None or config_data is None:
+        return None
+    workspace = config.parent / config_data["workspace"]
+    try:
+        with open_directory(workspace) as workspace_fd:
+            return ProjectState(workspace_fd, "advise").read_mode_file()
+    except FileNotFoundError:
+        if ".." in workspace.parts:
+            raise ValueError("project-state is corrupt or unsafe") from None
+        return None
+    except (OSError, ValueError):
+        raise ValueError("project-state is corrupt or unsafe") from None
+
+
+def _resolve_advice_mode(mode: str | None, policy: dict, policy_info: dict,
+                         config: Path | None, config_data: dict | None) -> tuple[str, str]:
+    environment_mode = os.environ.get("MOLT_PROJECT_MODE")
+    if environment_mode == "":
+        environment_mode = None
+    if environment_mode is not None and environment_mode not in {"off", "draft", "auto", "on"}:
+        raise ValueError("invalid MOLT_PROJECT_MODE")
+
+    mode_record = _read_project_mode(config, config_data)
+    if mode is not None:
+        if mode not in {"off", "draft", "auto", "on"}:
+            raise ValueError("invalid mode")
+        return mode, "cli"
+    if environment_mode is not None:
+        return environment_mode, "env"
+    if mode_record is not None:
+        return mode_record["mode"], "mode-file"
+    return policy["mode"], "policy" if policy_info["source"] == "file" else "default"
+
+
 def advise(*, task: str, task_class: str | None = None, changed: list[str] | None = None,
            diff_stat: str | None = None, request: str = "auto", branch: str | None = None,
            mode: str | None = None, cwd: Path | None = None, config_path: Path | None = None,
@@ -356,10 +391,7 @@ def advise(*, task: str, task_class: str | None = None, changed: list[str] | Non
             repo_root = repo_root.parent
     else:
         repo_root = cwd
-    effective_mode = mode or policy["mode"]
-    if effective_mode not in {"off", "draft", "auto", "on"}:
-        raise ValueError("invalid mode")
-    mode_source = "cli" if mode is not None else "policy" if policy_info["source"] == "file" else "default"
+    effective_mode, mode_source = _resolve_advice_mode(mode, policy, policy_info, config, config_data)
     branch_value = branch if branch is not None else policy["default_branch"]
     _valid_text(branch_value, 120, "branch", nonempty=True)
     managed_files = set(config_data["files"]) if config_data is not None else None
