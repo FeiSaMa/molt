@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from molt import __version__
 from molt.core.errors import MoltError
 from molt.kernel_client import KernelClient, KernelError
 from molt.project_cli import add_project_parser
@@ -64,6 +65,7 @@ def _run_tui(binary: str | None, tui_args: Sequence[str]) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="molt", description="状态事务、证据审计与恢复")
+    parser.add_argument("--version", action="version", version=f"molt {__version__}")
     parser.add_argument("--root", type=Path, default=None, help="doctor 协作检查的仓库根")
     parser.add_argument("--socket", default=None, help="kernel UDS；缺省 MOLT_KERNEL_SOCKET")
     sub = parser.add_subparsers(dest="command")

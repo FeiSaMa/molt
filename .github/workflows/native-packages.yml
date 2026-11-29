@@ -53,7 +53,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/packages/baseline" "$RUNNER_TEMP/packages/candidate"
           VERSION=1.2.0rc9 bash packaging/native/build-deb-rpm.sh \
             "$RUNNER_TEMP/packages/baseline" "$(go env GOPATH)/bin/nfpm"
-          VERSION=1.2.0rc10+git3e7d01b bash packaging/native/build-deb-rpm.sh \
+          bash packaging/native/build-deb-rpm.sh \
             "$RUNNER_TEMP/packages/candidate" "$(go env GOPATH)/bin/nfpm"
       - uses: actions/upload-artifact@v4
         with:
@@ -72,6 +72,18 @@ jobs:
         run: pacman -Syu --noconfirm --needed base-devel git rust uv python unzip
       - name: Build baseline and candidate packages
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          commit=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)
+          git -C "$GITHUB_WORKSPACE" archive \
+            --format=tar.gz \
+            --prefix="molt-$commit/" \
+            -o "$RUNNER_TEMP/molt-src.tar.gz" \
+            "$commit"
+          source_sha256=$(sha256sum "$RUNNER_TEMP/molt-src.tar.gz" | cut -d ' ' -f 1)
+          chmod 0644 "$RUNNER_TEMP/molt-src.tar.gz"
+          short_commit=$(git -C "$GITHUB_WORKSPACE" rev-parse --short=7 HEAD)
+          app_version=$(python -c 'import os, re; from pathlib import Path; text = Path(os.environ["GITHUB_WORKSPACE"], "molt/__init__.py").read_text(); print(re.search(r"^__version__\s*=\s*[\"\x27]([^\"\x27]+)", text, re.M).group(1))')
+          candidate_version="${app_version}+git${short_commit}"
           useradd --create-home builder
           install -d -o builder -g builder \
             "$RUNNER_TEMP/packages" \
@@ -81,6 +93,15 @@ jobs:
           cp PKGBUILD "$RUNNER_TEMP/arch-baseline/PKGBUILD"
           cp PKGBUILD "$RUNNER_TEMP/arch-candidate/PKGBUILD"
           sed -i "s/^pkgver=.*/pkgver='1.2.0rc9'/" "$RUNNER_TEMP/arch-baseline/PKGBUILD"
+          for package_dir in "$RUNNER_TEMP/arch-baseline" "$RUNNER_TEMP/arch-candidate"; do
+            sed -i \
+              -e "s/^_commit=.*/_commit=$commit/" \
+              -e "s|^source=.*|source=(\"molt-\${_commit}.tar.gz::file://$RUNNER_TEMP/molt-src.tar.gz\")|" \
+              -e "s/^sha256sums=.*/sha256sums=('$source_sha256')/" \
+              "$package_dir/PKGBUILD"
+          done
+          sed -i "s/^pkgver=.*/pkgver='$candidate_version'/" \
+            "$RUNNER_TEMP/arch-candidate/PKGBUILD"
           chown builder:builder \
             "$RUNNER_TEMP/arch-baseline/PKGBUILD" \
             "$RUNNER_TEMP/arch-candidate/PKGBUILD"

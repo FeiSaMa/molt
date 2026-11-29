@@ -7,7 +7,7 @@ if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
   echo "release bundle build currently supports Linux x86_64 only" >&2
   exit 2
 fi
-version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$repo_root/pyproject.toml" | head -1)
+version=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' "$repo_root/molt/__init__.py" | head -1)
 if [[ -z "$version" ]]; then
   echo "could not determine package version" >&2
   exit 2
