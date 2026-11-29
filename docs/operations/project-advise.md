@@ -38,7 +38,7 @@ R2 uses NFC-normalized comparison keys relative to the repository root. The root
 
 ```text
 molt project [--config PATH] advise --task TEXT [--task-class CLASS] \
-  [--changed PATH]... [--diff-stat PATH|-] [--request auto|snapshot] \
+  [--changed PATH]... [--diff-stat PATH|-] [--manifest PATH|-] [--request auto|snapshot] \
   [--branch BRANCH] [--policy PATH] [--mode off|draft|auto|on] [--json]
 ```
 
@@ -152,3 +152,23 @@ molt project advise --task "update a typo" --task-class docs \
 ```
 
 The result contains paths and deterministic counts, but never the task text or policy `reason`.
+
+The command also accepts an optional caller-supplied content manifest.
+
+```sh
+molt project advise --task "review inputs" --manifest advice-manifest.json
+```
+
+`--manifest PATH` resolves relative paths from the current working directory. `--manifest -` reads at most 64 KiB from stdin. The JSON object must contain exactly these three keys and no others.
+
+```json
+{"format":"molt.advice-manifest/1","version":1,"files":{"README.md":"sha256:<64 lowercase hex>"}}
+```
+
+`version` must be the integer `1`. `files` may contain at most 64 entries. Each path uses the same normalized relative POSIX path rules as other project advice inputs, and each digest must match `sha256:[0-9a-f]{64}`. With `--config`, every manifest path must be listed in the config's managed `files`.
+
+Without `--config`, advice validates manifest paths with `normalize_path` only. A later save binding requires the manifest path set to match the captured managed-file set exactly, so advice does not enforce save-specific path length or reserved-name restrictions.
+
+The manifest is a caller declaration. Advice does not inspect or stat the listed files. Its guard digest is `sha256:` plus the SHA-256 of canonical JSON bytes for `{"files": {<normalized path>: <original digest>, ...}}`, with object keys sorted. The manifest changes `guard.manifest_sha256` and therefore `advice_id`, while leaving R0–R12 decisions unchanged. Without `--manifest`, the guard and advice identity retain their existing shape and values.
+
+Advice remains read-only. The manifest is not stored, does not alter project state, and does not enable a save gate.

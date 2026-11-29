@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import builtins
 import errno
+import hashlib
 import io
 import json
 import os
@@ -54,6 +55,109 @@ def test_builtin_policy_is_read_only_and_advises_without_kernel(tmp_path, monkey
     after = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
     assert result["policy"]["source"] == "builtin"
     assert before == after and not (tmp_path / ".molt").exists()
+
+
+def test_advice_manifest_digest_is_optional_stable_and_changes_identity(tmp_path):
+    without = advise(task="x", changed=[], cwd=tmp_path)
+    repeated = advise(task="x", changed=[], cwd=tmp_path)
+    assert "manifest_sha256" not in without["guard"]
+    assert without["advice_id"] == repeated["advice_id"]
+
+    manifest = {"format": "molt.advice-manifest/1", "version": 1,
+                "files": {"missing.txt": "sha256:" + "a" * 64}}
+    path = tmp_path / "manifest.json"
+    path.write_bytes(canonical_json_bytes(manifest))
+    first = advise(task="x", changed=[], cwd=tmp_path, manifest="manifest.json")
+    assert first["advice_id"] != without["advice_id"]
+    second = advise(task="x", changed=[], cwd=tmp_path, manifest="manifest.json")
+    expected = "sha256:" + hashlib.sha256(canonical_json_bytes({"files": manifest["files"]})).hexdigest()
+    assert first["guard"]["manifest_sha256"] == expected
+    assert first["advice_id"] == second["advice_id"]
+    assert first["files"] == []
+
+    config = tmp_path / "project.json"
+    config.write_text(json.dumps({"workspace": "w", "edits": "e", "exports": "x", "files": ["missing.txt"]}))
+    assert advise(task="x", cwd=tmp_path, config_path=config, manifest="manifest.json")["guard"]["manifest_sha256"] == expected
+
+    changed_digest = {**manifest, "files": {"missing.txt": "sha256:" + "b" * 64}}
+    changed_path = tmp_path / "other.json"
+    changed_path.write_bytes(canonical_json_bytes(changed_digest))
+    changed = advise(task="x", cwd=tmp_path, manifest="other.json")
+    assert changed["advice_id"] != first["advice_id"]
+    changed_set = {**manifest, "files": {"other-missing.txt": manifest["files"]["missing.txt"]}}
+    changed_path.write_bytes(canonical_json_bytes(changed_set))
+    assert advise(task="x", cwd=tmp_path, manifest="other.json")["advice_id"] != first["advice_id"]
+
+
+def test_advice_manifest_rejects_isolated_surrogate_path(tmp_path, capsys):
+    path = tmp_path / "manifest.json"
+    path.write_bytes(
+        b'{"format":"molt.advice-manifest/1","version":1,'
+        b'"files":{"\\ud800":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}'
+    )
+
+    code, output = _run_cli(["advise", "--task", "x", "--manifest", str(path)], capsys)
+
+    assert code == 2 and not output.out
+    assert "error: invalid manifest" in output.err
+    assert "\\ud800" not in output.err and "\ud800" not in output.err
+
+
+@pytest.mark.parametrize("payload", [
+    {"format": "molt.advice-manifest/1", "version": 1, "files": {}, "extra": "secret-path"},
+    {"format": "wrong", "version": 1, "files": {}},
+    {"format": "molt.advice-manifest/1", "version": True, "files": {}},
+    {"format": "molt.advice-manifest/1", "version": 1, "files": []},
+    {"format": "molt.advice-manifest/1", "version": 1,
+     "files": {f"f{i}": "sha256:" + "a" * 64 for i in range(65)}},
+    {"format": "molt.advice-manifest/1", "version": 1,
+     "files": {"é": "sha256:" + "a" * 64, "e\u0301": "sha256:" + "b" * 64}},
+    *[{"format": "molt.advice-manifest/1", "version": 1, "files": {"secret-path": digest}}
+      for digest in ("sha256:" + "A" * 64, "a" * 64, "sha256:" + "a" * 63)],
+])
+def test_invalid_advice_manifest_errors_are_sanitized(tmp_path, capsys, payload):
+    path = tmp_path / "manifest.json"
+    path.write_bytes(canonical_json_bytes(payload))
+    code, output = _run_cli(["advise", "--task", "x", "--manifest", str(path)], capsys)
+    assert code == 2 and not output.out
+    assert "secret-path" not in output.err and "sha256" not in output.err
+
+
+def test_advice_manifest_managed_file_stdin_limits_and_conflict(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "project.json"
+    config.write_text(json.dumps({"workspace": "w", "edits": "e", "exports": "x", "files": ["managed"]}))
+    payload = {"format": "molt.advice-manifest/1", "version": 1,
+               "files": {"unmanaged-secret": "sha256:" + "a" * 64}}
+    path = tmp_path / "manifest.json"
+    path.write_bytes(canonical_json_bytes(payload))
+    code, output = _run_cli(["--config", str(config), "advise", "--task", "x", "--manifest", str(path)], capsys)
+    assert code == 2 and "unmanaged-secret" not in output.err
+
+    # A manifest may name absent files, while config membership is checked exactly.
+    valid = {**payload, "files": {"managed": "sha256:" + "a" * 64}}
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(canonical_json_bytes(valid))))
+    code, output = _run_cli(["advise", "--task", "x", "--manifest", "-"], capsys)
+    assert code == 0 and json.loads(output.out)["guard"]["manifest_sha256"]
+
+    path.write_bytes(b" " * (64 * 1024 + 1))
+    code, output = _run_cli(["advise", "--task", "x", "--manifest", str(path)], capsys)
+    assert code == 2 and " " * 20 not in output.err
+
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b" " * (64 * 1024 + 1))))
+    code, output = _run_cli(["advise", "--task", "x", "--manifest", "-"], capsys)
+    assert code == 2 and " " * 20 not in output.err
+
+    code, output = _run_cli(["advise", "--task", "x", "--manifest", "-", "--diff-stat", "-"], capsys)
+    assert code == 2 and "stdin" in output.err
+
+
+def test_advice_manifest_rejects_symlink(tmp_path, capsys):
+    source = tmp_path / "source.json"
+    source.write_bytes(canonical_json_bytes({"format": "molt.advice-manifest/1", "version": 1, "files": {}}))
+    link = tmp_path / "manifest.json"
+    link.symlink_to(source)
+    code, output = _run_cli(["advise", "--task", "x", "--manifest", str(link)], capsys)
+    assert code == 2 and not output.out
 
 
 def test_policy_discovery_precedence(tmp_path):
