@@ -35,6 +35,8 @@ jobs:
     runs-on: ubuntu-latest
     container: fedora:rawhide
     steps:
+      - name: Install git for checkout
+        run: dnf install -y git
       - uses: actions/checkout@v4
       - name: Install build tools
         run: dnf install -y gcc gcc-c++ git make openssl-devel pkgconf-pkg-config python3-devel go tar gzip
@@ -67,6 +69,8 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
+      - name: Install git for checkout
+        run: pacman -Syu --noconfirm --needed git
       - uses: actions/checkout@v4
       - name: Install build tools
         run: pacman -Syu --noconfirm --needed base-devel git rust uv python unzip
