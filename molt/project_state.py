@@ -31,8 +31,9 @@ _EXTRA = {
     "skipped": {"decision"},
     "draft": {"base", "draft_sha256"},
     "promoted": {"draft_id", "base", "snapshot", "event", "generation", "changed"},
+    "off_override": {"mode"},
 }
-_ID_PREFIX = {"skipped": "skip", "draft": "draft", "promoted": "promote"}
+_ID_PREFIX = {"skipped": "skip", "draft": "draft", "promoted": "promote", "off_override": "override"}
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -365,6 +366,10 @@ class ProjectState:
             if record["decision"] != "skip":
                 raise ProjectStateCorrupt()
             return
+        if kind == "off_override":
+            if record["mode"] != "on" or not record["files"]:
+                raise ProjectStateCorrupt()
+            return
         if not _base(record["base"]) or not record["files"]:
             raise ProjectStateCorrupt()
         if kind == "draft":
@@ -462,6 +467,24 @@ class ProjectState:
             root_fd = stack.enter_context(self._open_root())
             ledger = self._load(root_fd)
             record = self._record(ledger, "skipped", policy, reason, files) | {"decision": "skip"}
+            line = self._line(ledger, record)
+            ledger.check_capacity(len(line))
+            root_fd = self._writable_root(root_fd, stack)
+            self._append(root_fd, ledger, line)
+            return record
+
+    def off_override(self, policy: dict, text: str, source: str, files: list[str], mode: str) -> dict:
+        if mode != "on":
+            raise ValueError("project-state off override mode must be on")
+        reason = self._checked_reason(text, source)
+        files = sorted(files)
+        if not files:
+            raise ValueError("project-state off override requires at least one managed file")
+        _validate_paths(files)
+        with ExitStack() as stack:
+            root_fd = stack.enter_context(self._open_root())
+            ledger = self._load(root_fd)
+            record = self._record(ledger, "off_override", policy, reason, files) | {"mode": mode}
             line = self._line(ledger, record)
             ledger.check_capacity(len(line))
             root_fd = self._writable_root(root_fd, stack)

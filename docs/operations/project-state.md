@@ -72,7 +72,7 @@ Each `audit.jsonl` line is canonical JSON encoded as UTF-8 and terminated by
 LF. The first record has `prev: null`. Later records hold the lowercase
 hexadecimal SHA-256 of the entire preceding line, including its LF. Each
 record has format `molt.project-state/1`, a UUID ID prefixed with `skip-`,
-`draft-` or `promote-`, UTC `created_at`, workspace `provenance`,
+`draft-`, `promote-` or `override-`, UTC `created_at`, workspace `provenance`,
 `policy` with source, `sha256:` digest and mode,
 `reason` with text and source, a path list `files`, and `prev`. The reason
 and source must each contain non-whitespace text and fit within 400
@@ -86,6 +86,15 @@ files that are appropriate for local retention. The audit omits raw
 | `skipped` | `decision: "skip"` with changed paths in `files`. |
 | `draft` | `base` with `generation`, `head` and `branch`, and `draft_sha256` identifying the metadata bytes. |
 | `promoted` | `draft_id`, `base`, `snapshot`, `event`, resulting `generation`, and `changed`. The draft and its files remain in place. |
+| `off_override` | `mode: "on"` with the changed managed paths in `files`. Recorded by `save --mode on` when it overrides a resolved `off`. |
+
+An `off_override` record is appended only after a changed `save --mode on`
+kernel commit succeeds and the session is settled. It uses the save's
+`--reason` and `--reason-source`, the current three-key policy summary, and the
+sorted changed managed paths. It requires `mode: "on"` and at least one changed
+path; the record layer sorts the path list before writing. It adds no base,
+draft metadata, or kernel `ext`. A local `draft` or an unchanged save writes no
+override record.
 
 `drafts/<id>.json` is canonical JSON with format `molt.project-draft/1`,
 the recorded base, policy, reason and provenance, and a `files` map from
@@ -129,7 +138,10 @@ temporary file, which requires manual inspection before writes can resume.
 A partial audit line makes the chain unreadable. The kernel commit and the
 local promotion audit append have separate durability points. If a promotion reports an audit write
 failure after a kernel result, inspect broker status and history before
-attempting another operation. If the kernel reports an unresolved request,
+attempting another operation. An `off_override` append has the same boundary:
+if `save --mode on` reports a local audit failure after the kernel commit,
+the snapshot and session may already be advanced, so inspect broker status
+and history before retrying. If the kernel reports an unresolved request,
 recover the original request before deciding how to proceed. Recovery of a
 lost promotion reply settles the broker request. The kernel history provides
 its receipt when the sidecar promotion record was never appended.

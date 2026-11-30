@@ -40,7 +40,7 @@ policy 与 `project.json` 分离。`project.json` 继续严格接受现有四键
 
 ### Mode、兼容与命令入口
 
-旧 `save` 的默认行为保持不变。Issue #42 将本地 mode 路由和 advice manifest 绑定接入 `save`，内置 `auto` 且 `require_advice: false` 时维持旧提交路径；显式提供的 advice 始终校验，`require_advice: true` 在 `auto`/`on` 下要求 advice。具体路由及 `--mode` 覆盖规则见 [project mode 契约](../operations/project-mode.md)。
+旧 `save` 的默认行为保持不变。Issue #42 将本地 mode 路由和 advice manifest 绑定接入 `save`，内置 `auto` 且 `require_advice: false` 时维持旧提交路径；显式提供的 advice 始终校验，`require_advice: true` 在 `auto`/`on` 下要求 advice。resolved `off` 仅允许显式 `--mode on` 提交覆盖，`--mode auto` 不能绕过，`--mode draft` 不带 `--promote` 时仍只写本地草稿，`--mode draft --promote` 同样被 `off` 阻断；成功覆盖 off 的提交在 kernel 提交与 session settle 后追加本地 `off_override` 记录。具体路由及 `--mode` 覆盖规则见 [project mode 契约](../operations/project-mode.md)，记录格式见 [project state 契约](../operations/project-state.md)。
 
 `molt project advise` 可在不提供 `--config` 时运行。其他现有 project 子命令的配置参数和行为保持现状。`advise` 只读取必要的 policy 与调用方提供的输入，不调用 git，不连接 kernel，不创建目录或树，也不读取或 stat `--changed` 指定的文件。
 
@@ -70,7 +70,7 @@ Advice 计算与 save 捕获不是一个原子文件系统快照。若 advice �
 
 ### 暂缓的 sidecar、draft 与树元数据
 
-“首版范围不定义 sidecar”描述的是历史首切片范围。该首切片不实现 `skip`/`draft` 记录、完整 draft blob、`why`、`drafts` 或 `promote`。后续 sidecar 切片已实现 `skip`、`draft`、`drafts`、`why` 和 `promote`。现行 sidecar 格式、容量、权限、原子写、并发、恢复与清理契约以 [project state 契约](../operations/project-state.md) 为准。
+“首版范围不定义 sidecar”描述的是历史首切片范围。该首切片不实现 `skip`/`draft` 记录、完整 draft blob、`why`、`drafts` 或 `promote`。后续 sidecar 切片已实现 `skip`、`draft`、`drafts`、`why`、`promote` 和 `off_override` 记录。现行 sidecar 格式、容量、权限、原子写、并发、恢复与清理契约以 [project state 契约](../operations/project-state.md) 为准。
 
 sidecar 必须位于 workspace 外，或排除出 Git、受管文件集合和导出树。
 
@@ -107,7 +107,7 @@ sidecar 必须位于 workspace 外，或排除出 Git、受管文件集合和导
 | --- | --- | --- |
 | Q14：policy 属于 project 应用层还是冻结 schema/契约域 | 已裁决 | policy 属于 project 应用层，不进入 `schemas/v1/**`，不改 `project.json` 四键或 kernel。 |
 | Q4：阈值是否合理 | 方向已裁决，细节待实现前确认 | `1/10`、`5/50/2`、`20/400` 与 confidence `0.6` 作为版本化试行参数，不是保证。第一实现切片前须固定各参数含义、边界和测试。 |
-| Q5/Q8：skip/advised 是否写 kernel 或本地记录 | 已裁决并实现 | skip/draft/promote 本地 sidecar 已由 PR #54 实现；kernel event 仍不写。 |
+| Q5/Q8：skip/advised 是否写 kernel 或本地记录 | 已裁决并实现 | skip/draft/promote 本地 sidecar 已由 PR #54 实现，off 覆盖留痕由 `off_override` 记录实现；kernel event 仍不写。 |
 | Q10/Q11：未 promote draft 的 read-tree 语义及 label/session 是否进 `ext` | 已裁决方向 | `read-tree` 只读已提交快照；未 promote 的 draft 不包含其中。label/session 首版留在本地元数据，不写 kernel `ext`；尚未实现的 kernel `ext` / 树元数据格式待未来实现前定义；本地 sidecar 格式以 [project state 契约](../operations/project-state.md) 为准。 |
 | Q9：`--config` 是否可选或增加顶层命令 | 已裁决 | `molt project advise` 可不需要 `--config`；其他 project 子命令保持现状，不增加顶层 `molt advise`。 |
 | `--actor human` 是否足以表示批准 | 已裁决 | 若保留，只是无认证效力的声明，脚本或 Agent 可传入，不能作为权限或人工批准。 |

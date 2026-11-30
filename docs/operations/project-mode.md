@@ -28,14 +28,22 @@ security control, as described in the [project advise contract](project-advise.m
 
 | Resolved mode | `save` behavior |
 | --- | --- |
-| `off` | Returns exit 2 before kernel access or local pending recovery checks. Use `skip --reason` or explicitly pass `--mode on` to save. |
-| `draft` | Captures the current managed edit into the local draft sidecar without kernel access or session/generation updates. The returned draft includes `mode` and top-level `source` for the mode source. The reason source is in `reason.source`. `--promote` first requires a running kernel, then promotes the newly captured draft and returns the promoted record with `mode` and `source`. |
+| `off` | Returns exit 2 before kernel access or local pending recovery checks. `--mode auto` cannot override `off`. `--mode draft` without `--promote` still captures a local draft without kernel access; `--mode draft --promote` is also blocked by `off` because it would commit through the draft branch. Only an explicit `--mode on` may commit, and a successful changed commit appends a local `off_override` record. Use `skip --reason` for a non-committing decision. |
+| `draft` | Without `--promote`, captures the current managed edit into the local draft sidecar without kernel access or session/generation updates. The returned draft includes `mode` and top-level `source` for the mode source. The reason source is in `reason.source`. `--promote` first requires a running kernel, then promotes the newly captured draft and returns the promoted record with `mode` and `source`. |
 | `auto` or `on` | Checks local pending recovery, requires `--advice` when `require_advice: true`, captures managed contents once, validates any supplied advice and its manifest binding, then uses the existing kernel commit and activation path. Advice policy, mode/source, branch or content mismatch returns exit 3. Invalid advice structure or decision returns exit 2. `--promote` returns exit 2 with `--promote requires draft mode` before pending recovery or advice validation. |
 
 The built-in `auto` mode with `require_advice: false` preserves the existing
-save output and behavior. Explicit `--mode on` can override a resolved `off`
-without a dedicated `off_override` record. A successful commit still receives
-the normal kernel audit record.
+save output and behavior. An explicit `--mode on` can override a resolved
+`off`; after a changed kernel commit and session settle, `save` appends an
+`off_override` record to the local sidecar with the save reason, policy
+summary, and changed managed paths. A `--mode auto` override cannot bypass
+`off` and returns the same exit 2 error. An unchanged no-op save writes no
+override record. The kernel commit still receives the normal kernel audit
+record, and no kernel `ext` is written. If the local override append fails
+after the kernel commit, `save` reports the error instead of silently
+dropping the record. Direct `project promote --id` remains an independent
+command: it is not subject to the `save` mode gate, so an already captured
+local draft can still be promoted explicitly even while `off` is resolved.
 Invalid environment, mode-file, or policy inputs return exit 2 before save
 routes to draft or kernel commit, including when `--mode` is supplied.
 
@@ -63,7 +71,8 @@ but is not part of the audit chain.
 existing managed files captured for that save, including files beyond the
 changed-path list. Advice generation and save capture are not an atomic
 filesystem snapshot. No advice metadata is written to kernel `ext`. Draft mode
-rejects `--advice`, while off mode keeps its existing off error. `advise` resolves mode with
+rejects `--advice`, while off mode returns its off error unless `--mode on`
+explicitly overrides it. `advise` resolves mode with
 the same precedence and reports its source as `cli`, `env`, `mode-file`,
 `policy`, or `default` in `mode_source`. It reads `mode.json` only when
 `--config` is supplied, validates an existing file even when an override is
