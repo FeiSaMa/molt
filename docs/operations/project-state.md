@@ -17,6 +17,9 @@ molt project --config PATH draft --reason TEXT [--reason-source TEXT]
 molt project --config PATH drafts
 molt project --config PATH why (--last | --id ID | --event EVENT)
 molt project --config PATH promote --id DRAFT_ID
+molt project --config PATH begin [--branch BRANCH] [--keep-old] [--label TEXT] [--task TEXT] [--session TEXT]
+molt project --config PATH read-tree [--label TEXT] [--task TEXT] [--session TEXT]
+molt project --config PATH trees [--label TEXT] [--role begin|read-tree]
 ```
 
 - `skip` compares the current edit with the session baseline and records the
@@ -55,8 +58,9 @@ blocks the command. The draft keeps the policy summary at capture time and
 the promotion records the current summary. These commands record explicit
 operator decisions. `save` mode routing is specified in
 [project mode](project-mode.md). A `save --advice` implementation, advice
-binding, kernel `ext`, tree indexing, garbage collection, and LLM decisions are
-outside this slice.
+binding, kernel `ext`, tree garbage collection, and LLM decisions are outside
+this slice. Tree metadata and indexing cover `begin` and `read-tree` only; the
+`opencode` tree is unchanged.
 
 ## Storage and validation
 
@@ -64,7 +68,8 @@ Keep the version workspace outside Git and separate from the edit and export
 directories. Project configuration rejects `project-state` and paths below
 it in the managed file list. Only the committed managed file contents enter
 exported trees. The sidecar and its `drafts/` and `blobs/` directories use
-mode `0700`. The audit, metadata and blobs use mode `0600`. Entries must be
+mode `0700`. The audit, tree index, draft metadata and blobs use mode `0600`;
+tree slot `meta.json` also uses mode `0600`. Entries must be
 owned by the current user. Symlinks, hard-linked files, unexpected entries
 and incorrect file types or permissions are refused.
 
@@ -113,10 +118,77 @@ operations guides alongside its wheel. Sidecar data stays in the workspace.
 Bundle verification exercises the sidecar commands and reads the promoted
 snapshot using the installed wheel and bundled kernel.
 
+## Tree metadata and index
+
+`begin` and `read-tree` also record local tree metadata. Directory names stay
+random (`molt-tree-<random>`); `--label`, `--task` and `--session` never enter a
+path. After the command succeeds, `meta.json` is written to the exported slot
+(`Path(tree).parent`) and one line is appended to
+`<workspace>/project-state/trees.jsonl`. The command's stdout shape and exit
+code are unchanged. `opencode` trees are not indexed.
+
+`meta.json` is canonical JSON with format `molt.tree-meta/1`, mode `0600`,
+written through a private temporary file and atomically replaced relative to
+the open slot directory, then synced. The slot must be owned by the current
+user and have mode `0700`. An existing `meta.json` must be a regular file
+owned by the current user with mode `0600` and a single link.
+It holds:
+
+| Field | Value |
+| --- | --- |
+| `role` | `begin` or `read-tree`. |
+| `snapshot` | `sha256:` digest of the pinned snapshot, or null when `begin` had no head. |
+| `generation` | Non-negative workspace generation observed by the command. `read-tree` uses the same kernel read for the snapshot and generation. |
+| `branch` | Requested branch for `begin`; null for `read-tree`. |
+| `label` | Caller label of at most 80 characters without control characters, or null. |
+| `task_sha256` | `sha256:` digest of the original UTF-8 `--task` text, including any leading or trailing whitespace, or null if omitted. The raw task text is never stored. |
+| `session` | Caller session text of at most 120 characters without control characters, or null. |
+| `created_at` | UTC ISO 8601 timestamp. |
+| `writer` | Workspace provenance (`synthetic` or `local`). |
+| `pinned` | Always `false`. |
+| `retention_until` | Always null. |
+
+Each `trees.jsonl` line is canonical JSON with format `molt.tree-index/1` and
+the same fields, plus absolute `tree` and `meta` paths. The file uses mode
+`0600` in the `0700` sidecar, is append-only, and is not part of the audit hash
+chain. Writers and readers acquire `flock` on `trees.jsonl` without waiting.
+An append holds an exclusive lock through the write, file and sidecar directory
+sync, and any rollback. If the first append fails after creating the index, the
+writer attempts to remove the new file before closing its descriptor. If a later
+append fails after obtaining the original length, the writer attempts to truncate
+the index back to that length and sync it again. The writer attempts rollback and
+descriptor close even after an interruption. The original error takes precedence
+over any cleanup error. An append is silently skipped if the lock is busy or if
+it would exceed 10,000 index lines or the shared 64 MiB sidecar limit. The slot
+metadata remains.
+
+Metadata and index writes are best effort. `--label`, `--task` and `--session`
+must be valid UTF-8 text. An explicit `--task` value must contain at least one
+non-whitespace character. The command exits 2 on invalid values before writing
+anything.
+If `meta.json` or the index append fails, `begin` and `read-tree` still succeed
+and return their normal output. The index is skipped when metadata cannot
+be written. If the `read-tree` export itself fails, the command fails without
+writing metadata or appending an index record.
+
+`trees` reads the index without loading the project session, creating the
+workspace session lock, or connecting to the kernel. It returns the records in
+file order, each with `missing: true` when the absolute `tree` path no longer
+exists, including when the configured edit or export root is missing. It applies
+optional exact `--label` and `--role` filters. `trees` uses a shared lock and
+leaves files untouched. If a writer holds the index lock, `trees` immediately
+reports `project tree index is busy` and exits 3. A missing `trees.jsonl` returns
+an empty array. A bad line, bad schema, or unsafe index file yields
+`ProjectStateCorrupt` and exit 2. `trees.jsonl` may
+exist without `audit.jsonl`; sidecar inventory, mode, draft and audit
+operations accept its presence. There is no garbage collection, deduplication,
+or deletion for exported trees.
+
 ## Capacity and failure
 
-The limits are 10,000 audit records, 1,000 draft metadata files and 64 MiB
-across audit, metadata, mode and blob files. Orphans count toward capacity. Each
+The limits are 10,000 audit records, 1,000 draft metadata files, 10,000 tree
+index lines and 64 MiB across audit, tree index, metadata, mode and blob files.
+Orphans count toward capacity. Each
 draft is also limited to 256 KiB per file and 2 MiB across its managed tree.
 Capacity checks run before writes and promotion reserves enough audit bytes
 for a changed commit before submitting it.

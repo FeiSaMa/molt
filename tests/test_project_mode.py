@@ -782,7 +782,7 @@ def test_save_rejects_invalid_mode_inputs_before_kernel_or_tree_changes(tmp_path
             monkeypatch.setenv("MOLT_PROJECT_MODE", "invalid")
         elif invalid == "mode-file":
             state = workspace / "project-state"
-            state.mkdir(mode=0o700)
+            state.mkdir(mode=0o700, exist_ok=True)
             mode_path = state / "mode.json"
             mode_path.write_text(json.dumps({
                 "format": "molt.project-mode/1", "mode": "invalid",

@@ -11,14 +11,24 @@ import re
 import stat
 import sys
 import tempfile
-from contextlib import contextmanager, suppress
+import unicodedata
+from contextlib import contextmanager, nullcontext, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from molt import project_advise
 from molt.core.fsutil import _reject_read_only_state
-from molt.core.hash import canonical_json_bytes, sha256_bytes
-from molt.project_state import ProjectState, is_reserved_project_path
+from molt.core.hash import canonical_json_bytes, sha256_bytes, sha256_text
+from molt.project_state import (
+    TREE_INDEX_FORMAT,
+    TREE_META_FORMAT,
+    ProjectState,
+    ProjectStateCorrupt,
+    is_reserved_project_path,
+    validate_tree_index,
+    validate_tree_meta,
+)
 from molt.version_files import capture, open_directory, publish_tree, validate_paths
 from molt.versioning import RecoveryRequired, VersionConflict, VersionSandbox
 
@@ -54,6 +64,9 @@ def add_project_parser(commands) -> None:
     begin = actions.add_parser("begin", help="从分支头创建新的编辑目录")
     begin.add_argument("--branch", default="main")
     begin.add_argument("--keep-old", action="store_true", help="保留旧编辑目录及其改动并开始新一轮")
+    begin.add_argument("--label")
+    begin.add_argument("--task")
+    begin.add_argument("--session")
     actions.add_parser("preview", help="列出相对于编辑基线的路径变更")
     save = actions.add_parser("save", help="以编辑时的 generation 和分支头提交")
     save.add_argument("--reason", required=True)
@@ -79,7 +92,13 @@ def add_project_parser(commands) -> None:
     actions.add_parser("recover", help="查询或恢复原 request ID")
     actions.add_parser("switch", help="激活指定分支头").add_argument("branch")
     actions.add_parser("rollback", help="回退活动快照").add_argument("snapshot")
-    actions.add_parser("read-tree", help="固定活动快照并输出其只读目录")
+    read_tree = actions.add_parser("read-tree", help="固定活动快照并输出其只读目录")
+    read_tree.add_argument("--label")
+    read_tree.add_argument("--task")
+    read_tree.add_argument("--session")
+    trees = actions.add_parser("trees", help="列出本地树元数据索引")
+    trees.add_argument("--label")
+    trees.add_argument("--role", choices=("begin", "read-tree"))
     opencode = actions.add_parser("opencode", help="在固定目录运行前台 OpenCode 作业")
     opencode.add_argument("arguments", nargs=argparse.REMAINDER)
 
@@ -130,7 +149,7 @@ def _workspace_lock(workspace_fd: int):
 
 
 class Project:
-    def __init__(self, config_path: Path, config: dict):
+    def __init__(self, config_path: Path, config: dict, *, allow_missing_roots: bool = False):
         if set(config) != {"workspace", "edits", "exports", "files"}:
             raise ValueError("项目配置需要 workspace、edits、exports 和 files")
         paths = []
@@ -138,7 +157,7 @@ class Project:
             if not isinstance(config[key], str) or not config[key]:
                 raise ValueError(f"{key} 必须是目录路径")
             path = config_path.absolute().parent / config[key]
-            paths.append(path if key == "workspace" else path.resolve(strict=True))
+            paths.append(path if key == "workspace" else path.resolve(strict=not allow_missing_roots))
         for i, path in enumerate(paths):
             if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths[:i]):
                 raise ValueError("workspace、edits 和 exports 必须是互相独立的目录")
@@ -302,7 +321,111 @@ class Project:
             commit=self.box.commit_file_contents,
         )
 
-    def begin(self, session: dict | None, branch: str, *, keep_old: bool) -> dict:
+    @staticmethod
+    def _tree_fields(label: str | None, task: str | None, session_id: str | None) -> dict:
+        for name, value, limit in (
+            ("--label", label, 80), ("--session", session_id, 120),
+        ):
+            if value is not None and (
+                not isinstance(value, str) or len(value) > limit
+                or any(unicodedata.category(char) == "Cc" for char in value)
+            ):
+                raise ValueError(f"{name} 必须不超过 {limit} 个字符且不含控制字符")
+        if task is not None and (not isinstance(task, str) or not task.strip()):
+            raise ValueError("--task 不能为空")
+        for name, value in (("--label", label), ("--session", session_id), ("--task", task)):
+            if value is not None:
+                try:
+                    value.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise ValueError(f"{name} 必须是有效的 UTF-8 文本") from None
+        return {
+            "label": label,
+            "task_sha256": None if task is None else "sha256:" + sha256_text(task),
+            "session": session_id,
+        }
+
+    def _tree_metadata(self, role: str, tree: str, *, snapshot: str | None, generation: int,
+                       branch: str | None, label: str | None, task_sha256: str | None,
+                       session: str | None) -> tuple[dict, dict]:
+        meta_path = Path(tree).absolute().parent / "meta.json"
+        if snapshot is not None and not snapshot.startswith("sha256:"):
+            snapshot = "sha256:" + snapshot
+        meta = {
+            "format": TREE_META_FORMAT, "role": role, "snapshot": snapshot,
+            "generation": generation, "branch": branch, "label": label,
+            "task_sha256": task_sha256, "session": session,
+            "created_at": datetime.now(UTC).isoformat(), "writer": self.box.provenance,
+            "pinned": False, "retention_until": None,
+        }
+        index = {
+            **meta, "format": TREE_INDEX_FORMAT,
+            "tree": str(Path(tree).absolute()), "meta": str(meta_path),
+        }
+        validate_tree_meta(meta)
+        validate_tree_index(index)
+        return meta, index
+
+    @staticmethod
+    def _write_tree_meta(path: Path, record: dict) -> None:
+        data = memoryview(canonical_json_bytes(record))
+        temporary = f".meta-{uuid4()}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with open_directory(path.parent) as directory_fd:
+            info = os.fstat(directory_fd)
+            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                raise OSError("tree slot must be owned by the current user with mode 0700")
+            fd = os.open(temporary, flags, 0o600, dir_fd=directory_fd)
+            try:
+                try:
+                    os.fchmod(fd, 0o600)
+                    while data:
+                        written = os.write(fd, data)
+                        if not written:
+                            raise OSError("cannot write tree metadata")
+                        data = data[written:]
+                    os.fsync(fd)
+                except BaseException:
+                    with suppress(BaseException):
+                        os.close(fd)
+                    raise
+                else:
+                    os.close(fd)
+                try:
+                    info = os.stat(path.name, dir_fd=directory_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    if (
+                        not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600
+                    ):
+                        raise OSError("unsafe tree metadata target")
+                os.replace(temporary, path.name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                os.fsync(directory_fd)
+            except BaseException:
+                with suppress(OSError):
+                    os.unlink(temporary, dir_fd=directory_fd)
+                raise
+
+    def _record_tree(self, role: str, tree: str, *, snapshot: str | None, generation: int,
+                     branch: str | None, label: str | None, task_sha256: str | None,
+                     session: str | None) -> None:
+        """Best-effort tree metadata and index write; never blocks the command."""
+        try:
+            meta, index = self._tree_metadata(
+                role, tree, snapshot=snapshot, generation=generation, branch=branch,
+                label=label, task_sha256=task_sha256, session=session,
+            )
+            self._write_tree_meta(Path(index["meta"]), meta)
+        except (OSError, ProjectStateCorrupt):
+            return
+        try:
+            self.project_state.append_tree(index)
+        except (OSError, ProjectStateCorrupt):
+            pass
+
+    def begin(self, session: dict | None, branch: str, *, keep_old: bool, tree_fields: dict) -> dict:
         self._check_edit(session, keep_old=keep_old)
         status = self._status()
         head = status["branches"].get(branch)
@@ -323,6 +446,10 @@ class Project:
             "generation": status["generation"], "baseline": baseline,
         }
         self._write(current)
+        self._record_tree(
+            "begin", tree, snapshot=head, generation=status["generation"],
+            branch=branch, **tree_fields,
+        )
         return {
             "edit": tree, "branch": branch, "head": head, "generation": status["generation"],
             "previous_edit": session["edit"] if session else None,
@@ -415,12 +542,19 @@ class Project:
         self._settle(session, result, pending["baseline"])
         return {"request_id": request_id, "status": "committed", **result}
 
-    def dispatch(self, args: argparse.Namespace, session: dict | None) -> dict | list[dict]:
+    def dispatch(self, args: argparse.Namespace, session: dict | None, *, tree_fields: dict) -> dict | list[dict]:
         match args.project_command:
             case "mode":
                 return self.mode(args)
             case "begin":
-                return self.begin(session, args.branch, keep_old=args.keep_old)
+                return self.begin(session, args.branch, keep_old=args.keep_old, tree_fields=tree_fields)
+            case "trees":
+                records = self.project_state.trees()
+                if args.label is not None:
+                    records = [record for record in records if record["label"] == args.label]
+                if args.role is not None:
+                    records = [record for record in records if record["role"] == args.role]
+                return [{**record, "missing": not Path(record["tree"]).exists()} for record in records]
             case "preview" | "save" | "skip" | "draft":
                 if session is None:
                     raise ValueError("请先运行 project begin")
@@ -453,7 +587,12 @@ class Project:
                     raise ValueError(f"分支不存在：{args.branch}")
                 return self.box.switch(args.branch, expected=status["generation"], expected_head=head)
             case "read-tree":
-                return {"contract": WORKSPACE_READER_CONTRACT, **self.box.export_tree(self.exports)}
+                result = self.box.export_tree_with_generation(self.exports)
+                self._record_tree(
+                    "read-tree", result["tree"], snapshot=result["snapshot"],
+                    generation=result["generation"], branch=None, **tree_fields,
+                )
+                return {"contract": WORKSPACE_READER_CONTRACT, "snapshot": result["snapshot"], "tree": result["tree"]}
             case "opencode":
                 return self.box.export_tree(self.exports)
         raise AssertionError(f"unexpected project command {args.project_command}")
@@ -462,13 +601,20 @@ class Project:
         with open_directory(self.workspace) as workspace_fd:
             box = VersionSandbox(Path(f"/proc/self/fd/{workspace_fd}"))
             _reject_read_only_state(box.directory)
-            with _workspace_lock(workspace_fd):
+            tree_fields = {}
+            if args.project_command in {"begin", "read-tree"}:
+                tree_fields = self._tree_fields(args.label, args.task, args.session)
+            # trees takes only the shared lock on an existing tree index.
+            lock = nullcontext() if args.project_command == "trees" else _workspace_lock(workspace_fd)
+            with lock:
                 self.workspace_fd = workspace_fd
                 self.box = box
                 self.project_state = ProjectState(workspace_fd, box.provenance)
                 try:
-                    session = None if args.project_command in {"mode", "drafts", "why", "promote"} else self._load()
-                    result = self.dispatch(args, session)
+                    session = None if args.project_command in {
+                        "mode", "drafts", "why", "promote", "trees",
+                    } else self._load()
+                    result = self.dispatch(args, session, tree_fields=tree_fields)
                     if args.project_command == "begin":
                         try:
                             if self._resolve_mode(None)[0]["mode"] == "off":

@@ -211,7 +211,9 @@ def cmd_version(args: argparse.Namespace) -> int:
                 return 0
             if args.config is None:
                 raise ValueError("project 子命令需要 --config")
-            project = Project(args.config, _json_file(args.config))
+            project = Project(
+                args.config, _json_file(args.config), allow_missing_roots=args.project_command == "trees",
+            )
             arguments = opencode_arguments(args.arguments) if args.project_command == "opencode" else None
             result = project.execute(args)
             if arguments is not None:

@@ -433,10 +433,23 @@ class VersionSandbox:
 
     def export_tree(self, parent: Path, *, snapshot: str | None = None, writable: bool = False) -> dict:
         """Read one committed selector, then materialize only that immutable snapshot."""
+        return self._export_tree(parent, snapshot=snapshot, writable=writable)[0]
+
+    def export_tree_with_generation(
+        self, parent: Path, *, snapshot: str | None = None, writable: bool = False,
+    ) -> dict:
+        """Export a snapshot and include the generation of the selector used to read it."""
+        result, generation = self._export_tree(parent, snapshot=snapshot, writable=writable)
+        return {**result, "generation": generation}
+
+    def _export_tree(
+        self, parent: Path, *, snapshot: str | None = None, writable: bool = False,
+    ) -> tuple[dict, int]:
         if parent.absolute().is_relative_to(self.directory):
             raise ValueError("export parent must be outside the version workspace")
         with self._session() as (client, _):
             current = client.current()
+            generation = current["generation"] if current else 0
             files, index = self._index(client, current)
             snapshot = index["active"] if snapshot is None else snapshot
             if snapshot not in index["snapshots"]:
@@ -450,7 +463,8 @@ class VersionSandbox:
                 if len(data) != entry["size"] or f"sha256:{sha256_bytes(data)}" != entry["sha256"]:
                     raise ValueError(f"managed content identity mismatch: {path}")
                 contents[path] = data
-        return {"snapshot": snapshot, "tree": str(publish_tree(parent, contents, writable=writable))}
+        tree = publish_tree(parent, contents, writable=writable)
+        return {"snapshot": snapshot, "tree": str(tree)}, generation
 
     def create_branch(self, branch: str, snapshot: str, *, expected: Expected) -> dict:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", branch):

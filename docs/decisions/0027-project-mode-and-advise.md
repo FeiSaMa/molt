@@ -6,7 +6,7 @@
 
 | 字段 | 内容 |
 | --- | --- |
-| 状态 | Draft（P1 本地核心已实现；剩余 kernel ext/树索引/GC/独立试用） |
+| 状态 | Draft（P1 本地核心已实现；树元数据/索引已实现；剩余 kernel ext/GC/独立试用） |
 | 基线 | `main@977d363` |
 | 关联 | GitHub issue [#42](https://github.com/FeiSaMa/molt/issues/42) |
 
@@ -28,7 +28,7 @@
 
 1. 先固定 M1 Workspace API/Reader 契约，明确 project 应用层可读取的 workspace、policy 和 Reader 输入边界。
 2. 第一实现切片只做 `.molt/policy.json` 的只读解析、校验，以及纯函数 `molt project advise`。当前后续切片已实现 save mode 路由、sidecar、draft/promote 和 advice 绑定。
-3. 第一实现切片不实现 mode 对 `save` 的路由、skip/draft sidecar、promote、kernel `ext`、树索引与 GC，以及任何 LLM 决策。当前后续切片已实现 save 路由、sidecar 和 advice 绑定；kernel `ext`、树索引与 GC 仍未实现。Issue #42 的 save mode 路由见 [project mode 契约](../operations/project-mode.md)。
+3. 第一实现切片不实现 mode 对 `save` 的路由、skip/draft sidecar、promote、kernel `ext`、树索引与 GC，以及任何 LLM 决策。当前后续切片已实现 save 路由、sidecar、advice 绑定，以及 `begin`/`read-tree` 的树元数据与本地索引；kernel `ext` 与 GC 仍未实现。Issue #42 的 save mode 路由见 [project mode 契约](../operations/project-mode.md)，树元数据与索引格式见 [project state 契约](../operations/project-state.md)。
 
 ### Policy 归属与格式
 
@@ -68,13 +68,13 @@ Advice 计算与 save 捕获不是一个原子文件系统快照。若 advice �
 
 若接口保留 `--actor human`，它只是一项无认证效力的调用者声明，不能证明发生了人工批准，也不能作为权限条件。脚本或 Agent 可以传入该值，因此该参数不能阻止自动化调用。需要人工批准或权限控制时，必须另行设计可验证机制，本 ADR 不提供该机制。
 
-### 暂缓的 sidecar、draft 与树元数据
+### sidecar、draft 与树元数据
 
 “首版范围不定义 sidecar”描述的是历史首切片范围。该首切片不实现 `skip`/`draft` 记录、完整 draft blob、`why`、`drafts` 或 `promote`。后续 sidecar 切片已实现 `skip`、`draft`、`drafts`、`why`、`promote` 和 `off_override` 记录。现行 sidecar 格式、容量、权限、原子写、并发、恢复与清理契约以 [project state 契约](../operations/project-state.md) 为准。
 
 sidecar 必须位于 workspace 外，或排除出 Git、受管文件集合和导出树。
 
-树元数据、workspace 索引和 GC 仍未实现。`read-tree` 只返回已提交快照，未 promote 的 draft 不包含在 `read-tree` 中。label/session 使用本地元数据，不写入 kernel `ext`。
+`begin` 和 `read-tree` 已实现本地树元数据与追加式索引：`meta.json` 写入导出槽，`trees.jsonl` 写入 sidecar，`molt project trees` 只读查询。目录名仍为 `molt-tree-<random>`，label/task/session 不进入目录名，task 只保存摘要，也不写入 kernel `ext`。GC、去重与删除仍未实现。`read-tree` 只返回已提交快照，未 promote 的 draft 不包含在 `read-tree` 中。
 
 ### Agent、kernel 与既有边界
 
@@ -85,7 +85,7 @@ sidecar 必须位于 workspace 外，或排除出 Git、受管文件集合和导
 ## 非目标
 
 - 历史首切片不自动执行 `begin`、`save` 或其他命令，也不把建议自动转成写操作。后续已实现 save mode 路由、sidecar、draft/promote 和 advice 绑定，见操作契约。
-- 历史首切片不实现 mode 对 `save` 的路由、skip/draft sidecar 或 promote；这些后续能力已实现。kernel `ext`、树索引和 GC 仍未实现，按各自契约推进。
+- 历史首切片不实现 mode 对 `save` 的路由、skip/draft sidecar 或 promote；这些后续能力已实现。`begin`/`read-tree` 的树元数据与索引也已实现；kernel `ext` 和 GC 仍未实现，按各自契约推进。
 - 不实现 hook、TUI、多项目管理或任何 LLM 决策。
 - 不改 kernel 协议、`schemas/v1/**`、`docs/protocol.md` 或 `project.json` 四键。
 - 不修复 issue #38–#41，也不把 `advise` 描述为人工批准或权限机制。
@@ -108,7 +108,7 @@ sidecar 必须位于 workspace 外，或排除出 Git、受管文件集合和导
 | Q14：policy 属于 project 应用层还是冻结 schema/契约域 | 已裁决 | policy 属于 project 应用层，不进入 `schemas/v1/**`，不改 `project.json` 四键或 kernel。 |
 | Q4：阈值是否合理 | 方向已裁决，细节待实现前确认 | `1/10`、`5/50/2`、`20/400` 与 confidence `0.6` 作为版本化试行参数，不是保证。第一实现切片前须固定各参数含义、边界和测试。 |
 | Q5/Q8：skip/advised 是否写 kernel 或本地记录 | 已裁决并实现 | skip/draft/promote 本地 sidecar 已由 PR #54 实现，off 覆盖留痕由 `off_override` 记录实现；kernel event 仍不写。 |
-| Q10/Q11：未 promote draft 的 read-tree 语义及 label/session 是否进 `ext` | 已裁决方向 | `read-tree` 只读已提交快照；未 promote 的 draft 不包含其中。label/session 首版留在本地元数据，不写 kernel `ext`；尚未实现的 kernel `ext` / 树元数据格式待未来实现前定义；本地 sidecar 格式以 [project state 契约](../operations/project-state.md) 为准。 |
+| Q10/Q11：未 promote draft 的 read-tree 语义及 label/session 是否进 `ext` | 已裁决并部分实现 | `read-tree` 只读已提交快照；未 promote 的 draft 不包含其中。`begin`/`read-tree` 的 label/session/task 摘要已写入本地树元数据与索引，不写 kernel `ext`；本地格式以 [project state 契约](../operations/project-state.md) 为准，kernel `ext` 仍未实现。 |
 | Q9：`--config` 是否可选或增加顶层命令 | 已裁决 | `molt project advise` 可不需要 `--config`；其他 project 子命令保持现状，不增加顶层 `molt advise`。 |
 | `--actor human` 是否足以表示批准 | 已裁决 | 若保留，只是无认证效力的声明，脚本或 Agent 可传入，不能作为权限或人工批准。 |
 | 路径别名、大小写、symlink 与 traversal 如何处理 | 已裁决方向，测试细节待实现前确认 | 按本 ADR 的仓库相对 POSIX 路径规则规范化后匹配；具体拒绝矩阵纳入验收。 |
@@ -127,8 +127,8 @@ sidecar 必须位于 workspace 外，或排除出 Git、受管文件集合和导
 - 内置敏感路径、policy 自变更和契约路径规则不可由用户 policy 降级。
 - 试行阈值边界、缺失输入、confidence 低于 `0.6`、冲突优先级与 `ask` 输出均有确定性测试。
 - 不修改 `schemas/v1/**`、`docs/protocol.md`、`project.json` 四键或 kernel 事务语义；auto 且无需 advice 时保持旧 `save` 行为。
-- sidecar 与 draft 已实现；仍不写 kernel `ext`、树索引或 GC。
+- sidecar、draft、树元数据与本地索引已实现；仍不写 kernel `ext`，也不实现 GC。
 
 ## 后续步骤
 
-只读 policy 解析、纯函数 `molt project advise`、save mode 路由、advice 绑定和 sidecar 已实现。剩余工作为 kernel `ext`、树索引与 GC 的独立契约、实现及运行时验收，以及独立试用。
+只读 policy 解析、纯函数 `molt project advise`、save mode 路由、advice 绑定、sidecar，以及 `begin`/`read-tree` 的树元数据与索引已实现。剩余工作为 kernel `ext` 与 GC 的独立契约、实现及运行时验收，以及独立试用。
