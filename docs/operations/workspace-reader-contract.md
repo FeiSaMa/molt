@@ -87,7 +87,7 @@ Reader 的 `lstat`、`realpath` 和逐级路径检查用于发现读取时已存
 
 v1 保持已记录字段的语义。新增字段必须文档化，Reader 必须忽略未知键。破坏性变更使用新的 contract ID。v1 暂不承诺 Windows、跨机器共享、稳定的 writer API 或内部目录布局。
 
-本轮非目标包括 policy/advise、sidecar、promote、kernel `ext`、树索引/GC、LLM 决策和新的写路径。
+本轮契约的非目标包括 policy/advise、sidecar、promote、kernel `ext`、LLM 决策和新的写路径；树索引已由 #42 后续切片实现，GC、去重与删除仍不在本契约范围。
 
 ## 验收清单
 

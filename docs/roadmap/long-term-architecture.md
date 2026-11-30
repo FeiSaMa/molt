@@ -212,7 +212,7 @@ ADR-0020 规定的是 v3 的**实现分层**：入口、TUI、agent、broker、k
 以下仅为执行排序，按既有 Phase/M 的进入条件与任务授权推进；不重命名、不改变完成条件。
 
 1. **Project Governance 收口。** 明确 `mode`、`advise`、`save` 的证据边界及 `off` 的实际约束范围。树元数据与 `trees` 索引已合并，继续保持 best-effort 写入并说明适用边界。
-2. **Tree Lifecycle。** 先定义元数据、索引与导出树的一致性要求及 GC 安全语义，再实现删除。10k 行是树索引上限，64 MiB 是 sidecar 共享容量上限。导出树的保留与回收规则需另行定义。
+2. **Tree Lifecycle。** 先定义元数据、索引与导出树的一致性要求及 GC 安全语义，再实现删除。10k 行是树索引上限，64 MiB 是 sidecar 共享容量上限。导出树的保留与回收规则需另行定义。[Tree Lifecycle 提案](../research/tree-lifecycle.md)
 3. **External Harness Conformance。** 验证固定快照读取、提交、冲突处理，以及按原 request ID 查询或恢复未知结果。OpenCode 与 Codex 分别实测后，再抽象共用接口。
 4. **Independent Trial。** 优先取得非实现者按公开材料完成接入的原始反馈（Issue #34）。合成示例只作为其自身运行环境的证据。
 5. **Run Contract（M4）**。先固定 Run 与确定 Snapshot 的绑定语义，确保活动指针变化时绑定不漂移、首条绑定可独立复核。字段、编码、存储与 API 仍由 M4 正式裁决。
