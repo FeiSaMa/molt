@@ -19,7 +19,8 @@ molt project --config PATH why (--last | --id ID | --event EVENT)
 molt project --config PATH promote --id DRAFT_ID
 molt project --config PATH begin [--branch BRANCH] [--keep-old] [--label TEXT] [--task TEXT] [--session TEXT]
 molt project --config PATH read-tree [--label TEXT] [--task TEXT] [--session TEXT]
-molt project --config PATH trees [--label TEXT] [--role begin|read-tree]
+molt project --config PATH opencode [--label TEXT] [--task TEXT] [--session TEXT] -- run ...
+molt project --config PATH trees [--label TEXT] [--role begin|read-tree|opencode]
 ```
 
 - `skip` compares the current edit with the session baseline and records the
@@ -59,8 +60,7 @@ the promotion records the current summary. These commands record explicit
 operator decisions. `save` mode routing is specified in
 [project mode](project-mode.md). A `save --advice` implementation, advice
 binding, kernel `ext`, tree garbage collection, and LLM decisions are outside
-this slice. Tree metadata and indexing cover `begin` and `read-tree` only; the
-`opencode` tree is unchanged.
+this slice. Tree metadata and indexing cover `begin`, `read-tree`, and `opencode`.
 
 ## Storage and validation
 
@@ -120,12 +120,13 @@ snapshot using the installed wheel and bundled kernel.
 
 ## Tree metadata and index
 
-`begin` and `read-tree` also record local tree metadata. Directory names stay
+`begin`, `read-tree`, and `opencode` also record local tree metadata. Directory names stay
 random (`molt-tree-<random>`); `--label`, `--task` and `--session` never enter a
-path. After the command succeeds, `meta.json` is written to the exported slot
+path. After the tree is created, `meta.json` is written to its slot
 (`Path(tree).parent`) and one line is appended to
-`<workspace>/project-state/trees.jsonl`. The command's stdout shape and exit
-code are unchanged. `opencode` trees are not indexed.
+`<workspace>/project-state/trees.jsonl`. `opencode` records the export before
+handing control to OpenCode. Its launch message still contains `snapshot` and
+`tree`. The project-level `--session` is a metadata field and goes before `--`.
 
 `meta.json` is canonical JSON with format `molt.tree-meta/1`, mode `0600`,
 written through a private temporary file and atomically replaced relative to
@@ -136,10 +137,10 @@ It holds:
 
 | Field | Value |
 | --- | --- |
-| `role` | `begin` or `read-tree`. |
+| `role` | `begin`, `read-tree`, or `opencode`. |
 | `snapshot` | `sha256:` digest of the pinned snapshot, or null when `begin` had no head. |
-| `generation` | Non-negative workspace generation observed by the command. `read-tree` uses the same kernel read for the snapshot and generation. |
-| `branch` | Requested branch for `begin`; null for `read-tree`. |
+| `generation` | Non-negative workspace generation observed by the command. `read-tree` and `opencode` use the same kernel read for the snapshot and generation. |
+| `branch` | Non-null requested branch for `begin`. Null for `read-tree` and `opencode`. |
 | `label` | Caller label of at most 80 characters without control characters, or null. |
 | `task_sha256` | `sha256:` digest of the original UTF-8 `--task` text, including any leading or trailing whitespace, or null if omitted. The raw task text is never stored. |
 | `session` | Caller session text of at most 120 characters without control characters, or null. |
@@ -166,10 +167,11 @@ Metadata and index writes are best effort. `--label`, `--task` and `--session`
 must be valid UTF-8 text. An explicit `--task` value must contain at least one
 non-whitespace character. The command exits 2 on invalid values before writing
 anything.
-If `meta.json` or the index append fails, `begin` and `read-tree` still succeed
-and return their normal output. The index is skipped when metadata cannot
-be written. If the `read-tree` export itself fails, the command fails without
-writing metadata or appending an index record.
+If `meta.json` or the index append fails, `begin` and `read-tree` return their
+normal output and `opencode` proceeds to launch. The index is skipped when
+metadata cannot be written. An invalid OpenCode invocation rejected by the CLI
+or a failed `read-tree` or `opencode` export exits before writing metadata or
+appending an index record.
 
 `trees` reads the index without loading the project session, creating the
 workspace session lock, or connecting to the kernel. It returns the records in
