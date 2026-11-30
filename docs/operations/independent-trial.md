@@ -4,6 +4,14 @@
 
 先按[工作区快速开始](project-quickstart.md)选择源码或 Linux 安装包路径，运行双文件示例。示例会打印 `Demo directory`，目录中保留每步的 JSON 回执、固定读取结果和审计结果。再按快速开始的 Node.js reader 示例或[项目级 CLI 手册](version-cli.md#项目级-cli)，用自己的程序和可共享的测试文件复现固定读取。记录命令、输出和接入时遇到的问题。
 
+## 目标试用者
+
+优先邀请已经遇到实际工作流问题的开发者，关注他们的接入体验，避免以泛用户覆盖或 Star 数量为目标。
+
+- **Agent Workflow Builder** 优先，指使用 OpenCode、Codex CLI、Claude Code 等工具构建工作流的人。
+- **Prompt/Config Maintainer** 其次，关注提示词或配置的版本固定与恢复。
+- **Agent Framework Developer** 是长期集成对象，初期需要更多沟通来核对框架与接入契约。
+
 ## 试用元数据
 
 - 试用编号：
@@ -50,6 +58,16 @@ Linux 安装包中脚本位于 `share/molt/examples/project-workspace.sh`。恢�
 - 实际回答了什么问题：
 - 哪个步骤最容易误用：
 - 建议改进的文档或 CLI 入口：
+
+### 未继续使用的原因（可多选/补充）
+
+- [ ] 不理解产品价值
+- [ ] 安装困难
+- [ ] 不需要版本固定
+- [ ] 已用 Git 解决
+- [ ] 功能不完整
+- [ ] 性能或工作流不匹配
+- [ ] 其他（请补充）
 
 ## 结论
 

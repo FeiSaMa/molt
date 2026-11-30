@@ -41,6 +41,15 @@ broker 将快照及其父节点、分支引用、活动快照和证据索引纳�
 回读与输入哈希复核路径。摘要生成失败时原始证据仍可读取。
 [摘要指南](operations/version-cli.md#离线提案与摘要) · [设计](decisions/0018-agent-snapshots-and-audit-digests.md)
 
+### 项目治理（现行）
+
+`molt project mode`、`advise`、`skip` / `draft` / `promote`、本地 sidecar、`begin` / `read-tree` 的树元数据与 `trees.jsonl` 索引均位于 Python 应用层。这层帮助使用者判断这次变化是否值得保存、为什么，以及保存依据是什么。kernel 负责快照事务、CAS 对象存储和事务审计，治理规则与本地记录独立于 kernel 事务语义。
+
+- `off` 是协作式工作流约束，不是权限系统：它约束 `save` 的提交路径，显式 `--mode on` 可覆盖，独立的 `project promote --id` 仍可运行；不能阻止调用方绕过这些命令直接操作。`--actor human` 是调用方自报字段，无法验证身份或实际授权。
+- `advise` 对调用方输入应用确定性规则。判断依据限于所提供的输入，真实变化须另行核实。
+- 本地 sidecar 及其 audit 哈希链可用于复核记录，其保证范围不含防篡改（tamper-proof）。
+- 树元数据与索引写入为 best-effort。`trees.jsonl` 独立于 sidecar 的 audit 哈希链。导出树当前没有 GC、去重或删除机制，`opencode` 生成的树不进入索引。[项目本地状态契约](operations/project-state.md#tree-metadata-and-index)
+
 ## 兼容性与边界
 
 ADR-0019 将 v1 语义审计与迁移留在对应的历史发行归档。kernel 仅处理不透明对象和事务。外部业务结果由外部系统确认。本地状态回退的效力止于受管状态。
