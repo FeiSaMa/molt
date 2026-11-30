@@ -186,6 +186,8 @@ exist without `audit.jsonl`; sidecar inventory, mode, draft and audit
 operations accept its presence. There is no garbage collection, deduplication,
 or deletion for exported trees.
 
+生命周期与 GC 安全语义提案见 [Tree Lifecycle](../research/tree-lifecycle.md)。
+
 ## Capacity and failure
 
 The limits are 10,000 audit records, 1,000 draft metadata files, 10,000 tree
