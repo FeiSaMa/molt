@@ -44,6 +44,26 @@ def _tree_snapshot(root):
     return snapshot
 
 
+def _tree_snapshot_without_index(root):
+    snapshot = _tree_snapshot(root)
+    snapshot.pop(Path("project-state/trees.jsonl"), None)
+    return snapshot
+
+
+def _assert_opencode_index_append(index, before, mode_before, pin):
+    after = index.read_bytes()
+    assert after.startswith(before)
+    appended = after[len(before):]
+    assert appended.endswith(b"\n")
+    assert appended[:-1].strip()
+    assert after.count(b"\n") == before.count(b"\n") + 1
+    assert stat.S_IMODE(index.stat().st_mode) == mode_before == 0o600
+    entry = json.loads(appended)
+    assert entry["role"] == "opencode"
+    assert entry["snapshot"] == "sha256:" + pin["snapshot"]
+    assert entry["branch"] is None
+
+
 def _debug_agents(config, *, env):
     return subprocess.run(
         [sys.executable, "-B", "-m", "molt", "project", "--config", config,
@@ -89,8 +109,11 @@ def test_opencode_wrapper_uses_pinned_tree_and_temp_home(tmp_path):
     with _server(kernel, workspace / "state"):
         snapshot, reference, edit = _save_and_read_tree(config)
         edit_before = _tree_snapshot(edit)
-        workspace_before = _tree_snapshot(workspace)
+        workspace_before = _tree_snapshot_without_index(workspace)
         tree_before = _tree_snapshot(reference)
+        index = workspace / "project-state/trees.jsonl"
+        index_before = index.read_bytes()
+        index_mode_before = stat.S_IMODE(index.stat().st_mode)
         result = _debug_agents(config, env=env)
 
         assert result.returncode == 0, result.stderr
@@ -126,7 +149,8 @@ def test_opencode_wrapper_uses_pinned_tree_and_temp_home(tmp_path):
         assert not any(Path(home).iterdir())
 
         assert _tree_snapshot(edit) == edit_before
-        assert _tree_snapshot(workspace) == workspace_before
+        assert _tree_snapshot_without_index(workspace) == workspace_before
+        _assert_opencode_index_append(index, index_before, index_mode_before, pin)
         assert _tree_snapshot(reference) == tree_before
         # The wrapper publishes a fresh tree for the same saved snapshot.
         assert _tree_snapshot(tree) == tree_before
@@ -163,8 +187,11 @@ def test_opencode_debug_agents_reads_pinned_tree(tmp_path):
     with _server(kernel, workspace / "state"):
         snapshot, reference, edit = _save_and_read_tree(config)
         edit_before = _tree_snapshot(edit)
-        workspace_before = _tree_snapshot(workspace)
+        workspace_before = _tree_snapshot_without_index(workspace)
         tree_before = _tree_snapshot(reference)
+        index = workspace / "project-state/trees.jsonl"
+        index_before = index.read_bytes()
+        index_mode_before = stat.S_IMODE(index.stat().st_mode)
         # debug agents inspects the synthetic configuration without invoking a model.
         result = _debug_agents(config, env=env)
 
@@ -183,5 +210,6 @@ def test_opencode_debug_agents_reads_pinned_tree(tmp_path):
         assert (tree / DEMO).read_text(encoding="utf-8") == DEMO_TEXT
         assert _tree_snapshot(tree) == tree_before
         assert _tree_snapshot(edit) == edit_before
-        assert _tree_snapshot(workspace) == workspace_before
+        assert _tree_snapshot_without_index(workspace) == workspace_before
+        _assert_opencode_index_append(index, index_before, index_mode_before, pin)
         assert _tree_snapshot(reference) == tree_before

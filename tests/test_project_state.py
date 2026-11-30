@@ -890,10 +890,11 @@ def _tree_record(**overrides):
     return record
 
 
-def test_tree_index_append_and_read_is_private(tmp_path):
+@pytest.mark.parametrize("role", ["read-tree", "opencode"])
+def test_tree_index_append_and_read_is_private(tmp_path, role):
     first = _tree_record(label="first", session="session-a")
     second = _tree_record(
-        role="read-tree", snapshot="sha256:" + "a" * 64, generation=2, branch=None,
+        role=role, snapshot="sha256:" + "a" * 64, generation=2, branch=None,
         label="second", tree="/tmp/molt-tree-other/project", meta="/tmp/molt-tree-other/meta.json",
     )
     with project_cli.open_directory(tmp_path) as workspace_fd:
@@ -1043,6 +1044,9 @@ def test_tree_index_append_skips_busy_index_without_changes(tmp_path):
     {"role": "save"},
     {"role": "read-tree", "snapshot": None, "branch": None},
     {"role": "read-tree", "snapshot": "sha256:" + "a" * 64, "branch": "main"},
+    {"role": "opencode", "snapshot": None, "branch": None},
+    {"role": "opencode", "snapshot": None, "branch": "main"},
+    {"role": "opencode", "snapshot": "sha256:" + "a" * 64, "branch": "main"},
     {"snapshot": "abc"},
     {"snapshot": "sha256:" + "A" * 64},
     {"generation": -1},

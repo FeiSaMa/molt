@@ -11,7 +11,7 @@ import pytest
 from test_kernel_transactions import _binary, _server
 from test_project_cli import _project, _setup
 
-from molt import project_cli, project_state
+from molt import project_cli, project_state, version_cli
 from molt.cli import main
 from molt.core.hash import canonical_json_bytes, sha256_text
 from molt.kernel_client import KernelClient
@@ -139,6 +139,47 @@ def test_read_tree_writes_metadata_and_keeps_output_shape(tmp_path, monkeypatch,
     }
 
 
+def test_opencode_writes_metadata_and_keeps_output_shape(tmp_path, monkeypatch, capsys):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    launches = []
+
+    def record_launch(tree, arguments):
+        launches.append((tree, arguments))
+
+    monkeypatch.setattr(version_cli, "run_opencode", record_launch)
+    with _server(kernel, workspace / "state"):
+        first = _project(config, "begin")
+        (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
+        saved = _project(config, "save", "--reason", "first")
+        assert main([
+            "project", "--config", str(config), "opencode",
+            "--label", "job", "--task", "task", "--session", "s1", "--", "run", "demo",
+        ]) == 0
+
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert json.loads(captured.err) == result
+    tree = Path(result["tree"])
+    assert result == {"snapshot": saved["snapshot"], "tree": str(tree)}
+    assert launches == [(tree, ["run", "demo"])]
+    assert (tree / "opencode.json").read_bytes() == b"version one"
+
+    meta_path = tree.parent / "meta.json"
+    meta = json.loads(meta_path.read_bytes())
+    assert meta["format"] == "molt.tree-meta/1" and meta["role"] == "opencode"
+    assert meta["snapshot"] == "sha256:" + saved["snapshot"]
+    assert meta["generation"] == saved["current"]["generation"] == 1 and meta["branch"] is None
+    assert meta["label"] == "job" and meta["session"] == "s1"
+    assert meta["task_sha256"] == "sha256:" + sha256_text("task")
+
+    index = _index_records(workspace)[-1]
+    assert index == {
+        **meta, "format": "molt.tree-index/1", "tree": str(tree), "meta": str(meta_path),
+    }
+    assert _project(config, "trees", "--role", "opencode") == [{**index, "missing": False}]
+
+
 def test_trees_filters_missing_and_does_not_touch_files(tmp_path):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
@@ -238,6 +279,9 @@ def test_trees_reports_missing_export_root_without_writes(tmp_path):
     ("read-tree", "--label", "x" * 81),
     ("read-tree", "--session", "a\u0085b"),
     ("read-tree", "--task", " "),
+    ("opencode", "--label", "x" * 81, "--", "run", "demo"),
+    ("opencode", "--session", "a\u0085b", "--", "run", "demo"),
+    ("opencode", "--", "run", "--server=example"),
 ])
 def test_invalid_tree_arguments_reject_without_metadata(tmp_path, arguments):
     kernel = _binary()
@@ -368,34 +412,76 @@ def test_index_write_failure_keeps_begin_and_meta(tmp_path, monkeypatch, capsys)
     assert not _index(workspace).exists()
 
 
-def test_read_tree_export_failure_skips_metadata_and_index(tmp_path):
+def test_index_write_failure_keeps_opencode_launch_and_meta(tmp_path, monkeypatch, capsys):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    append_attempts = []
+    launches = []
+
+    def fail_append(_state, record):
+        append_attempts.append(record["role"])
+        raise OSError("synthetic index failure")
+
+    def record_launch(tree, arguments):
+        launches.append((tree, arguments))
+
+    with _server(kernel, workspace / "state"):
+        first = _project(config, "begin")
+        (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
+        saved = _project(config, "save", "--reason", "first")
+        before = index.read_bytes()
+        monkeypatch.setattr(project_state.ProjectState, "append_tree", fail_append)
+        monkeypatch.setattr(version_cli, "run_opencode", record_launch)
+        assert main(["project", "--config", str(config), "opencode", "--", "run", "demo"]) == 0
+
+    pin = json.loads(capsys.readouterr().err)
+    tree = Path(pin["tree"])
+    assert pin["snapshot"] == saved["snapshot"]
+    assert append_attempts == ["opencode"]
+    assert launches == [(tree, ["run", "demo"])]
+    assert json.loads((tree.parent / "meta.json").read_bytes())["role"] == "opencode"
+    assert index.read_bytes() == before
+
+
+@pytest.mark.parametrize("command", [("read-tree",), ("opencode", "--", "run", "demo")])
+def test_export_failure_skips_metadata_and_index(tmp_path, command):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     with _server(kernel, workspace / "state"):
         _project(config, "begin")
         before = _index(workspace).read_bytes()
-        error = _project(config, "read-tree", "--label", "x", expected=2)
+        error = _project(config, command[0], "--label", "x", *command[1:], expected=2)
     assert "no such committed snapshot" in error
     assert list((tmp_path / "export").iterdir()) == []
     assert _index(workspace).read_bytes() == before
 
 
-def test_read_tree_meta_failure_keeps_output(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("role", ["read-tree", "opencode"])
+def test_export_meta_failure_keeps_output(tmp_path, monkeypatch, capsys, role):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
 
     def fail(*_args):
         raise ProjectStateCorrupt()
 
+    launches = []
+
+    def record_launch(tree, arguments):
+        launches.append((tree, arguments))
+
+    monkeypatch.setattr(version_cli, "run_opencode", record_launch)
+    arguments = ["--", "run", "demo"] if role == "opencode" else []
     with _server(kernel, workspace / "state"):
         first = _project(config, "begin")
         (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
         saved = _project(config, "save", "--reason", "first")
         with monkeypatch.context() as patch:
             patch.setattr(project_cli.Project, "_write_tree_meta", staticmethod(fail))
-            assert main(["project", "--config", str(config), "read-tree"]) == 0
+            assert main(["project", "--config", str(config), role, *arguments]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["snapshot"] == saved["snapshot"] and Path(result["tree"]).is_dir()
+    assert launches == ([(Path(result["tree"]), ["run", "demo"])] if arguments else [])
     assert not (Path(result["tree"]).parent / "meta.json").exists()
     assert [record["role"] for record in _index_records(workspace)] == ["begin"]
 

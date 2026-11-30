@@ -23,6 +23,7 @@ from molt.core.hash import canonical_json_bytes, sha256_bytes, sha256_text
 from molt.project_state import (
     TREE_INDEX_FORMAT,
     TREE_META_FORMAT,
+    TREE_ROLES,
     ProjectState,
     ProjectStateCorrupt,
     is_reserved_project_path,
@@ -98,8 +99,11 @@ def add_project_parser(commands) -> None:
     read_tree.add_argument("--session")
     trees = actions.add_parser("trees", help="列出本地树元数据索引")
     trees.add_argument("--label")
-    trees.add_argument("--role", choices=("begin", "read-tree"))
+    trees.add_argument("--role", choices=TREE_ROLES)
     opencode = actions.add_parser("opencode", help="在固定目录运行前台 OpenCode 作业")
+    opencode.add_argument("--label")
+    opencode.add_argument("--task")
+    opencode.add_argument("--session")
     opencode.add_argument("arguments", nargs=argparse.REMAINDER)
 
 
@@ -594,7 +598,12 @@ class Project:
                 )
                 return {"contract": WORKSPACE_READER_CONTRACT, "snapshot": result["snapshot"], "tree": result["tree"]}
             case "opencode":
-                return self.box.export_tree(self.exports)
+                result = self.box.export_tree_with_generation(self.exports)
+                self._record_tree(
+                    "opencode", result["tree"], snapshot=result["snapshot"],
+                    generation=result["generation"], branch=None, **tree_fields,
+                )
+                return {"snapshot": result["snapshot"], "tree": result["tree"]}
         raise AssertionError(f"unexpected project command {args.project_command}")
 
     def execute(self, args: argparse.Namespace) -> dict | list[dict]:
@@ -602,7 +611,7 @@ class Project:
             box = VersionSandbox(Path(f"/proc/self/fd/{workspace_fd}"))
             _reject_read_only_state(box.directory)
             tree_fields = {}
-            if args.project_command in {"begin", "read-tree"}:
+            if args.project_command in TREE_ROLES:
                 tree_fields = self._tree_fields(args.label, args.task, args.session)
             # trees takes only the shared lock on an existing tree index.
             lock = nullcontext() if args.project_command == "trees" else _workspace_lock(workspace_fd)

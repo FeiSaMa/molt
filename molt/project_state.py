@@ -24,7 +24,7 @@ MODE_NAME = "mode.json"
 TREES_NAME = "trees.jsonl"
 TREE_META_FORMAT = "molt.tree-meta/1"
 TREE_INDEX_FORMAT = "molt.tree-index/1"
-TREE_ROLES = ("begin", "read-tree")
+TREE_ROLES = ("begin", "read-tree", "opencode")
 PROJECT_MODES = ("off", "draft", "auto", "on")
 MAX_RECORDS = 10_000
 MAX_DRAFTS = 1_000
@@ -156,7 +156,7 @@ def _validate_tree(record: dict, keys: frozenset[str], fmt: str) -> None:
         or record["retention_until"] is not None
     ):
         raise ProjectStateCorrupt()
-    if record["role"] == "read-tree":
+    if record["role"] in {"read-tree", "opencode"}:
         if record["snapshot"] is None or record["branch"] is not None:
             raise ProjectStateCorrupt()
     elif record["branch"] is None:
