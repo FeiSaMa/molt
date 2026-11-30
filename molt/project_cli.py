@@ -234,18 +234,26 @@ class Project:
             mode, source = policy_mode, policy_source
         return {"mode": mode, "source": source, "policy_mode": policy_mode}
 
-    def _resolve_mode(self, explicit: str | None) -> tuple[dict, dict, dict, dict]:
+    def _resolve_mode(self, explicit: str | None) -> tuple[dict, dict, dict, dict, dict | None]:
         policy, info, _ = self._policy()
         policy_source = "policy" if info["source"] == "file" else "default"
         environment_mode = self._mode_environment()
         mode_record = self.project_state.read_mode()
         resolved = self._show_mode(explicit, mode_record, policy["mode"], policy_source, environment_mode)
+        override = None
+        if explicit is not None:
+            underlying = (
+                environment_mode if environment_mode is not None
+                else mode_record["mode"] if mode_record is not None
+                else policy["mode"]
+            )
+            override = {"from": underlying, "to": explicit}
         summary = {"source": info["source"], "sha256": info["sha256"], "mode": policy["mode"]}
         identity = {
             "source": info["source"], "sha256": info["sha256"],
             "path": info["path"], "version": policy["version"],
         }
-        return resolved, policy, summary, identity
+        return resolved, policy, summary, identity, override
 
     def mode(self, args: argparse.Namespace) -> dict:
         if args.mode_command == "show":
@@ -322,8 +330,11 @@ class Project:
 
     def save(self, session: dict, reason: str, source: str, explicit_mode: str | None = None,
              promote_draft: bool = False, advice_path: str | None = None) -> dict:
-        resolved, policy, policy_summary, policy_identity = self._resolve_mode(explicit_mode)
-        if resolved["mode"] == "off":
+        resolved, policy, policy_summary, policy_identity, override = self._resolve_mode(explicit_mode)
+        if (resolved["mode"] == "off"
+                or (override is not None and override["from"] == "off"
+                    and (resolved["mode"] == "auto"
+                         or (resolved["mode"] == "draft" and promote_draft)))):
             raise ValueError("project mode is off; use skip --reason or explicitly pass --mode on to save")
         if resolved["mode"] == "draft":
             if advice_path is not None:
@@ -351,9 +362,9 @@ class Project:
             raise ValueError("project policy requires advice; save needs --advice")
         contents = self._capture(session)
         baseline = _fingerprints(contents)
+        changed = [item["path"] for item in _changes(session["baseline"], baseline)]
         if advice_path is not None:
             advice = project_advise.load_advice(advice_path, Path.cwd())
-            changed = [item["path"] for item in _changes(session["baseline"], baseline)]
             project_advise.validate_advice(
                 advice, policy_identity=policy_identity, rules_sha256=project_advise.rules_sha256(policy),
                 mode=resolved["mode"],
@@ -374,6 +385,15 @@ class Project:
         )
         if result["changed"]:
             self._settle(session, result, baseline)
+            if override is not None and override["from"] == "off" and resolved["mode"] == "on":
+                try:
+                    self.project_state.off_override(
+                        policy_summary, reason, source, changed, resolved["mode"],
+                    )
+                except (OSError, ValueError):
+                    raise RuntimeError(
+                        "kernel commit succeeded but project-state off override audit failed"
+                    ) from None
         return result
 
     def _settle(self, session: dict, result: dict, baseline: dict) -> None:

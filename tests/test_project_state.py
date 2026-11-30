@@ -6,6 +6,7 @@ import stat
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from test_kernel_transactions import _binary, _server
@@ -347,6 +348,33 @@ def test_why_rejects_invalid_audit(edit_project, damage):
         assert "project-state is corrupt or unsafe" in error
         assert "PRIVATE INPUT" not in error
     assert audit.read_bytes() == prefix + raw
+
+
+@pytest.mark.parametrize("mode", ["bogus", "auto"])
+def test_off_override_record_rejects_non_on_mode(edit_project, mode):
+    _, workspace, config, edit, _ = edit_project
+    (edit / "opencode.json").write_bytes(b"changed")
+    first = _project(config, "skip", "--reason", "first")
+    prefix = canonical_json_bytes(first) + b"\n"
+    record = {key: value for key, value in first.items() if key != "decision"} | {
+        "kind": "off_override", "id": f"override-{uuid4()}",
+        "mode": mode, "prev": sha256_bytes(prefix),
+    }
+    _audit(workspace).write_bytes(prefix + canonical_json_bytes(record) + b"\n")
+    assert "corrupt or unsafe" in _project(config, "why", "--last", expected=2)
+
+
+def test_off_override_method_requires_on_mode_and_files(tmp_path):
+    policy = {"source": "default", "sha256": "sha256:" + "0" * 64, "mode": "auto"}
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        state = project_state.ProjectState(fd, "synthetic")
+        with pytest.raises(ValueError):
+            state.off_override(policy, "reason", "source", ["opencode.json"], "auto")
+        with pytest.raises(ValueError):
+            state.off_override(policy, "reason", "source", [], "on")
+    finally:
+        os.close(fd)
 
 
 @pytest.mark.parametrize("part", [".", "audit.jsonl", "blobs", "drafts", "meta", "blob"])

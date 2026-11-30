@@ -13,6 +13,8 @@ from test_project_cli import _project, _setup
 from test_project_state import _policy_file
 from test_version_cli import _cli
 
+from molt import project_state
+from molt.cli import main
 from molt.core.hash import canonical_json_bytes
 from molt.project_advise import _stable_advice
 
@@ -300,6 +302,187 @@ def test_save_mode_on_overrides_off_and_keeps_reason_and_gate(tmp_path):
         assert saved["changed"] is True
         assert _cli(workspace, "status")["generation"] == 1
         assert _cli(workspace, "audit", saved["event"])["evidence"]["reason"]["text"] == "approved"
+
+
+def test_save_mode_on_overrides_off_and_records_off_override(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _project(config, "mode", "set", "off", "--actor", "human")
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+        saved = _project(
+            config, "save", "--reason", "approved override", "--reason-source", "override test", "--mode", "on",
+        )
+        assert saved["changed"] is True
+        assert _cli(workspace, "status")["generation"] == 1
+        on_disk = json.loads((workspace / "project-session.json").read_bytes())
+        assert on_disk["head"] == saved["snapshot"]
+        assert on_disk["generation"] == 1
+
+    record = _project(config, "why", "--last")["record"]
+    assert record["kind"] == "off_override"
+    assert record["id"].startswith("override-")
+    assert record["mode"] == "on"
+    assert record["files"] == ["opencode.json"]
+    assert record["reason"] == {"text": "approved override", "source": "override test"}
+    assert set(record["policy"]) == {"source", "sha256", "mode"}
+    assert record["prev"] is None
+    assert _project(config, "drafts") == []
+    audit = workspace / "project-state" / "audit.jsonl"
+    assert audit.read_bytes() == canonical_json_bytes(record) + b"\n"
+
+
+def test_save_without_override_blocks_off_and_records_nothing(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _project(config, "mode", "set", "off", "--actor", "human")
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+        before_session = (workspace / "project-session.json").read_bytes()
+        error = _project(config, "save", "--reason", "blocked", expected=2)
+        assert "project mode is off" in error and "--mode on" in error
+        assert (workspace / "project-session.json").read_bytes() == before_session
+        assert _cli(workspace, "status")["generation"] == 0
+
+    assert not (workspace / "project-state" / "audit.jsonl").exists()
+
+
+def test_save_mode_auto_cannot_override_off(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _project(config, "mode", "set", "off", "--actor", "human")
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+        before_session = (workspace / "project-session.json").read_bytes()
+        error = _project(config, "save", "--reason", "blocked", "--mode", "auto", expected=2)
+        assert "project mode is off" in error and "--mode on" in error
+        assert (workspace / "project-session.json").read_bytes() == before_session
+        assert _cli(workspace, "status")["generation"] == 0
+
+    assert not (workspace / "project-state" / "audit.jsonl").exists()
+
+
+def test_save_mode_draft_from_off_stays_local_and_records_no_override(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _project(config, "mode", "set", "off", "--actor", "human")
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+        before_session = (workspace / "project-session.json").read_bytes()
+
+    result = _project(config, "save", "--reason", "local draft", "--mode", "draft")
+    assert result["mode"] == "draft" and result["source"] == "cli"
+    assert result["id"].startswith("draft-")
+    assert (workspace / "project-session.json").read_bytes() == before_session
+    assert _project(config, "why", "--last")["record"]["kind"] == "draft"
+    assert _project(config, "drafts") == [
+        {key: value for key, value in result.items() if key not in {"mode", "source"}}
+    ]
+    with _server(kernel, workspace / "state"):
+        assert _cli(workspace, "status")["generation"] == 0
+
+
+@pytest.mark.parametrize("source", ["mode-file", "env", "policy"])
+def test_save_mode_draft_promote_is_blocked_by_off(tmp_path, monkeypatch, source):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+        if source == "mode-file":
+            _project(config, "mode", "set", "off", "--actor", "human")
+        elif source == "env":
+            monkeypatch.setenv("MOLT_PROJECT_MODE", "off")
+        else:
+            _policy_file(config, {"format": "molt.policy/1", "version": 1, "mode": "off"})
+        before_session = (workspace / "project-session.json").read_bytes()
+        state = workspace / "project-state"
+        before_state = _tree(state)
+        generation = _cli(workspace, "status")["generation"]
+
+    error = _project(
+        config, "save", "--reason", "blocked", "--mode", "draft", "--promote", expected=2,
+    )
+    assert "project mode is off" in error and "--mode on" in error
+    assert (workspace / "project-session.json").read_bytes() == before_session
+    assert _tree(state) == before_state
+    assert not (workspace / "project-state" / "audit.jsonl").exists()
+    assert _project(config, "drafts") == []
+    with _server(kernel, workspace / "state"):
+        assert _cli(workspace, "status")["generation"] == generation
+
+
+def test_save_mode_on_without_off_does_not_record_override(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+        saved = _project(config, "save", "--reason", "plain on", "--mode", "on")
+        assert saved["changed"] is True
+        assert _cli(workspace, "status")["generation"] == 1
+
+    assert not (workspace / "project-state" / "audit.jsonl").exists()
+
+
+def test_save_mode_on_with_no_changes_records_no_override(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _project(config, "mode", "set", "off", "--actor", "human")
+    with _server(kernel, workspace / "state"):
+        _project(config, "begin")
+        result = _project(config, "save", "--reason", "no changes", "--mode", "on")
+        assert result["changed"] is False
+        assert _cli(workspace, "status")["generation"] == 0
+
+    assert not (workspace / "project-state" / "audit.jsonl").exists()
+
+
+def test_save_mode_on_with_existing_head_and_no_changes_records_no_override(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+        saved = _project(config, "save", "--reason", "baseline")
+        assert saved["changed"] is True
+        assert _cli(workspace, "status")["generation"] == 1
+        _project(config, "mode", "set", "off", "--actor", "human")
+        _project(config, "begin")
+        result = _project(config, "save", "--reason", "no changes", "--mode", "on")
+        assert result["changed"] is False
+        assert _cli(workspace, "status")["generation"] == 1
+
+    assert not (workspace / "project-state" / "audit.jsonl").exists()
+
+
+def test_save_off_override_audit_failure_reports_kernel_commit(tmp_path, monkeypatch, capsys):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    _project(config, "mode", "set", "off", "--actor", "human")
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_text("candidate")
+
+        def fail_append(*args):
+            raise OSError("synthetic audit failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(project_state.ProjectState, "_append", fail_append)
+            assert main([
+                "project", "--config", str(config), "save",
+                "--reason", "override", "--mode", "on",
+            ]) == 1
+        output = capsys.readouterr()
+        assert not output.out and "kernel commit succeeded" in output.err
+        assert "synthetic audit failure" not in output.err
+        assert _cli(workspace, "status")["generation"] == 1
+
+    assert not (workspace / "project-state" / "audit.jsonl").exists()
 
 
 def test_save_mode_draft_works_without_kernel_then_promotes(tmp_path):
