@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import stat
+import unicodedata
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -19,9 +21,14 @@ RECORD_FORMAT = "molt.project-state/1"
 DRAFT_FORMAT = "molt.project-draft/1"
 MODE_FORMAT = "molt.project-mode/1"
 MODE_NAME = "mode.json"
+TREES_NAME = "trees.jsonl"
+TREE_META_FORMAT = "molt.tree-meta/1"
+TREE_INDEX_FORMAT = "molt.tree-index/1"
+TREE_ROLES = ("begin", "read-tree")
 PROJECT_MODES = ("off", "draft", "auto", "on")
 MAX_RECORDS = 10_000
 MAX_DRAFTS = 1_000
+MAX_TREE_RECORDS = 10_000
 MAX_STATE_BYTES = 64 * 1024 * 1024
 # A canonical record or metadata object fits within this with 64 managed paths.
 MAX_JSON_BYTES = 64 * 1024
@@ -34,6 +41,12 @@ _EXTRA = {
     "off_override": {"mode"},
 }
 _ID_PREFIX = {"skipped": "skip", "draft": "draft", "promoted": "promote", "off_override": "override"}
+_TREE_META_KEYS = frozenset({
+    "format", "role", "snapshot", "generation", "branch", "label",
+    "task_sha256", "session", "created_at", "writer", "pinned", "retention_until",
+})
+_TREE_INDEX_KEYS = _TREE_META_KEYS | {"tree", "meta"}
+_TREE_WRITERS = ("synthetic", "local")
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -105,6 +118,63 @@ def _utc(value) -> bool:
         return False
 
 
+def _tree_text(value, limit: int) -> bool:
+    if not isinstance(value, str) or len(value) > limit:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return not any(unicodedata.category(char) == "Cc" for char in value)
+
+
+def _tree_path(value) -> bool:
+    return _tree_text(value, 4096) and bool(value) and os.path.isabs(value)
+
+
+def _validate_tree(record: dict, keys: frozenset[str], fmt: str) -> None:
+    if (
+        not _keys(record, keys) or record["format"] != fmt
+        or record["role"] not in TREE_ROLES
+        or not (record["snapshot"] is None or _tagged_digest(record["snapshot"]))
+        or type(record["generation"]) is not int or record["generation"] < 0
+        or not (
+            record["branch"] is None
+            or isinstance(record["branch"], str) and _BRANCH.fullmatch(record["branch"]) is not None
+        )
+        or not (record["label"] is None or _tree_text(record["label"], 80))
+        or not (
+            record["task_sha256"] is None
+            or isinstance(record["task_sha256"], str)
+            and record["task_sha256"].startswith("sha256:")
+            and _digest(record["task_sha256"][7:])
+        )
+        or not (record["session"] is None or _tree_text(record["session"], 120))
+        or not _utc(record["created_at"])
+        or record["writer"] not in _TREE_WRITERS
+        or record["pinned"] is not False
+        or record["retention_until"] is not None
+    ):
+        raise ProjectStateCorrupt()
+    if record["role"] == "read-tree":
+        if record["snapshot"] is None or record["branch"] is not None:
+            raise ProjectStateCorrupt()
+    elif record["branch"] is None:
+        raise ProjectStateCorrupt()
+
+
+def validate_tree_meta(record: dict) -> dict:
+    _validate_tree(record, _TREE_META_KEYS, TREE_META_FORMAT)
+    return record
+
+
+def validate_tree_index(record: dict) -> dict:
+    _validate_tree(record, _TREE_INDEX_KEYS, TREE_INDEX_FORMAT)
+    if not _tree_path(record["tree"]) or not _tree_path(record["meta"]):
+        raise ProjectStateCorrupt()
+    return record
+
+
 def _validate_paths(paths: list[str]) -> None:
     try:
         validate_paths(paths)
@@ -139,9 +209,22 @@ def _open_file(directory_fd: int, name: str, flags: int = _READ_FLAGS) -> int:
     try:
         _check_entry(os.fstat(fd))
     except BaseException:
-        os.close(fd)
+        with suppress(BaseException):
+            os.close(fd)
         raise
     return fd
+
+
+@contextmanager
+def _closing_fd(fd: int):
+    try:
+        yield
+    except BaseException:
+        with suppress(BaseException):
+            os.close(fd)
+        raise
+    else:
+        os.close(fd)
 
 
 def _read_bytes(directory_fd: int, name: str, limit: int, *, missing_ok: bool = False) -> bytes | None:
@@ -171,7 +254,7 @@ class _Ledger:
 
 
 class ProjectState:
-    """Requires the workspace session lock except for read_mode_file()."""
+    """Requires the workspace session lock except for read_mode_file() and trees()."""
 
     def __init__(self, workspace_fd: int, provenance: str):
         self.workspace_fd = workspace_fd
@@ -215,26 +298,19 @@ class ProjectState:
             return
         except OSError:
             raise ProjectStateCorrupt() from None
-        try:
+        with _closing_fd(fd):
             _check_entry(os.fstat(fd), directory=True)
             # Cover a directory left present by a failed parent sync on a prior write.
             if create:
                 self._sync_parent(parent_fd)
             yield fd
-        finally:
-            os.close(fd)
 
     def _inventory(self, root_fd: int | None) -> dict[str, int]:
         if root_fd is None:
             return {}
         sizes = {}
         for child in os.listdir(root_fd):
-            if child == _AUDIT:
-                info = os.stat(child, dir_fd=root_fd, follow_symlinks=False)
-                _check_entry(info)
-                sizes[child] = info.st_size
-                continue
-            if child == MODE_NAME:
+            if child in (_AUDIT, MODE_NAME, TREES_NAME):
                 info = os.stat(child, dir_fd=root_fd, follow_symlinks=False)
                 _check_entry(info)
                 sizes[child] = info.st_size
@@ -579,6 +655,117 @@ class ProjectState:
             for record in records:
                 self._read_meta(root_fd, record)
             return records
+
+    def append_tree(self, record: dict) -> dict | None:
+        """Append a validated tree index record unless the index is busy or full."""
+        validate_tree_index(record)
+        line = canonical_json_bytes(record) + b"\n"
+        if len(line) > MAX_JSON_BYTES:
+            raise ProjectStateCorrupt()
+        with self._open_root(create=True) as root_fd:
+            sizes = self._inventory(root_fd)
+            if sum(sizes.values()) + len(line) > MAX_STATE_BYTES:
+                return None
+            new = TREES_NAME not in sizes
+            flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = None
+            start = None
+            appended = False
+            try:
+                if new:
+                    fd = os.open(TREES_NAME, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=root_fd)
+                else:
+                    fd = _open_file(root_fd, TREES_NAME, flags)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return None
+                if new:
+                    os.fchmod(fd, 0o600)
+                else:
+                    raw = _read_bytes(root_fd, TREES_NAME, MAX_STATE_BYTES)
+                    if raw and not raw.endswith(b"\n"):
+                        raise ProjectStateCorrupt()
+                    if raw.count(b"\n") >= MAX_TREE_RECORDS:
+                        return None
+                start = os.lseek(fd, 0, os.SEEK_END)
+                if os.write(fd, line) != len(line):
+                    raise OSError("short append")
+                os.fsync(fd)
+                self._sync_dir(root_fd)
+                appended = True
+            except OSError:
+                raise OSError("cannot write project tree index") from None
+            finally:
+                if fd is not None:
+                    if appended:
+                        os.close(fd)
+                    else:
+                        try:
+                            if new:
+                                with suppress(BaseException):
+                                    os.unlink(TREES_NAME, dir_fd=root_fd)
+                            elif start is not None:
+                                with suppress(BaseException):
+                                    os.ftruncate(fd, start)
+                                with suppress(BaseException):
+                                    os.fsync(fd)
+                        finally:
+                            with suppress(BaseException):
+                                os.close(fd)
+            return record
+
+    def trees(self) -> list[dict]:
+        """Read the append-only tree index without requiring an audit file."""
+        with self._open_root() as root_fd:
+            if root_fd is None:
+                return []
+            for attempt in range(2):
+                try:
+                    fd = os.open(TREES_NAME, _READ_FLAGS, dir_fd=root_fd)
+                except FileNotFoundError:
+                    return []
+                except OSError:
+                    raise ProjectStateCorrupt() from None
+                with _closing_fd(fd):
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        raise BlockingIOError("project tree index is busy") from None
+                    except OSError:
+                        raise ProjectStateCorrupt() from None
+
+                    try:
+                        try:
+                            # A first append can unlink its index during rollback.
+                            current = os.stat(TREES_NAME, dir_fd=root_fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            return []
+                        info = os.fstat(fd)
+                        if not os.path.samestat(current, info):
+                            if attempt == 0:
+                                continue
+                            raise ProjectStateCorrupt()
+                        _check_entry(info)
+                        with os.fdopen(fd, "rb", closefd=False) as handle:
+                            raw = handle.read(MAX_STATE_BYTES + 1)
+                    except OSError:
+                        raise ProjectStateCorrupt() from None
+
+                    if len(raw) > MAX_STATE_BYTES:
+                        raise ProjectStateCorrupt()
+                    if raw and not raw.endswith(b"\n"):
+                        raise ProjectStateCorrupt()
+                    if raw.count(b"\n") > MAX_TREE_RECORDS:
+                        raise ProjectStateCorrupt()
+                    records = []
+                    for line in raw.split(b"\n")[:-1]:
+                        if not line or len(line) + 1 > MAX_JSON_BYTES:
+                            raise ProjectStateCorrupt()
+                        records.append(validate_tree_index(_decode(line)))
+                    if len(records) > MAX_TREE_RECORDS:
+                        raise ProjectStateCorrupt()
+                    return records
 
     def why(self, *, last: bool, record_id: str | None, event: str | None) -> dict:
         with self._open_root() as root_fd:

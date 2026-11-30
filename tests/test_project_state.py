@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
@@ -81,7 +82,7 @@ def test_skip_offline_records_changed_paths(edit_project):
     assert datetime.fromisoformat(record["created_at"]).utcoffset() == timedelta(0)
     assert record["prev"] is None
     assert _audit(workspace).read_bytes() == canonical_json_bytes(record) + b"\n"
-    assert set(p.name for p in _audit(workspace).parent.iterdir()) == {"audit.jsonl"}
+    assert set(p.name for p in _audit(workspace).parent.iterdir()) == {"audit.jsonl", "trees.jsonl"}
     assert session_file.read_bytes() == session
     assert json.loads(session)["generation"] == saved["current"]["generation"]
     assert json.loads(session)["head"] == saved["snapshot"]
@@ -432,7 +433,7 @@ def test_project_rejects_workspace_through_ancestor_symlink(edit_project, tmp_pa
     config.write_bytes(canonical_json_bytes(data))
 
     _project(config, "skip", "--reason", "must reject alias", expected=1)
-    assert not _audit(workspace).parent.exists()
+    assert not _audit(workspace).exists()
 
 
 @pytest.mark.parametrize("command", ["skip", "begin", "promote"])
@@ -515,14 +516,14 @@ def test_project_rejects_unsafe_session_entries(edit_project, entry, unsafe):
         os.mkfifo(path, 0o600)
     _project(config, "skip", "--reason", "must reject entry", expected=2)
     assert original.read_bytes() == before
-    assert not _audit(workspace).parent.exists()
+    assert not _audit(workspace).exists()
 
 
 def test_project_session_lock_is_nonblocking(edit_project):
     _, workspace, config, _, _ = edit_project
     with project_cli.open_directory(workspace) as workspace_fd, project_cli._workspace_lock(workspace_fd):
         _project(config, "skip", "--reason", "contending invocation", expected=3)
-    assert not _audit(workspace).parent.exists()
+    assert not _audit(workspace).exists()
 
 
 def test_project_lock_keeps_legacy_state_read_only(edit_project):
@@ -532,7 +533,7 @@ def test_project_lock_keeps_legacy_state_read_only(edit_project):
     (workspace.parent / "runs").mkdir()
     assert "v1 state is read-only" in _project(config, "skip", "--reason", "blocked", expected=1)
     assert not lock.exists()
-    assert not _audit(workspace).parent.exists()
+    assert not _audit(workspace).exists()
 
 
 @pytest.mark.parametrize("kind", ["unsafe-mode", "fifo", "hardlink"])
@@ -593,7 +594,7 @@ def test_project_state_requires_session_and_valid_reason(tmp_path):
     session_file.write_bytes(canonical_json_bytes(session | {"pending": {"request_id": "original"}}))
     for command in ("skip", "draft"):
         assert "original" in _project(config, command, "--reason", "pending", expected=4)
-    assert not _audit(workspace).parent.exists()
+    assert not _audit(workspace).exists()
 
 
 def test_invalid_policy_rejects_all_writes(edit_project):
@@ -657,16 +658,27 @@ def test_draft_reuses_managed_capture_limit(edit_project):
     _, workspace, config, edit, _ = edit_project
     (edit / "opencode.json").write_bytes(b"x" * (MAX_FILE_BYTES + 1))
     assert "size exceeds limit" in _project(config, "draft", "--reason", "oversized", expected=2)
-    assert not _audit(workspace).parent.exists()
+    assert not _audit(workspace).exists()
 
 
 def test_sidecar_checks_capacity_before_creating_root(edit_project, monkeypatch, capsys):
-    _, workspace, config, _, _ = edit_project
+    _, workspace, config, edit, _ = edit_project
+    state_dir = workspace / "project-state"
+    (state_dir / "trees.jsonl").unlink()
+    state_dir.rmdir()
+    lock = Path("project-session.lock")
+    (workspace / lock).unlink()
+    before = _tree(workspace)
+    edit_before = _tree(edit)
     monkeypatch.setattr(project_state, "MAX_STATE_BYTES", 0)
     for action in ("skip", "draft"):
         assert main(["project", "--config", str(config), action, "--reason", "no capacity"]) == 2
         assert "capacity exceeded" in capsys.readouterr().err
-        assert not _audit(workspace).parent.exists()
+        assert not state_dir.exists()
+        after = _tree(workspace)
+        assert after.pop(lock) == (0o600, b"")  # The CLI acquires its session lock first.
+        assert after == before
+        assert _tree(edit) == edit_before
 
 
 @pytest.mark.parametrize("fail_rename", [False, True])
@@ -701,7 +713,9 @@ def test_draft_renames_private_temporary_files(edit_project, monkeypatch, capsys
         assert observed == [digest]
         assert not output.out and "cannot write project-state draft" in output.err
         assert not _audit(workspace).exists()
-        assert _tree(state) == {Path("blobs"): (0o700, None), Path("drafts"): (0o700, None)}
+        assert {path: entry for path, entry in _tree(state).items() if path != Path("trees.jsonl")} == {
+            Path("blobs"): (0o700, None), Path("drafts"): (0o700, None),
+        }
         draft = _project(config, "draft", "--reason", "retry")
     else:
         draft = json.loads(output.out)
@@ -850,3 +864,543 @@ def test_promote_audit_failure_reports_kernel_result(edit_project, monkeypatch, 
         assert _cli(workspace, "status")["generation"] == 2
     assert _audit(workspace).read_bytes() == start
     assert _project(config, "drafts") == [draft]
+
+
+_TREE_TIME = "2026-11-30T00:00:00+00:00"
+
+
+def _tree_record(**overrides):
+    record = {
+        "format": "molt.tree-index/1",
+        "role": "begin",
+        "snapshot": None,
+        "generation": 0,
+        "branch": "main",
+        "label": None,
+        "task_sha256": None,
+        "session": None,
+        "created_at": _TREE_TIME,
+        "writer": "synthetic",
+        "pinned": False,
+        "retention_until": None,
+        "tree": "/tmp/molt-tree-example/project",
+        "meta": "/tmp/molt-tree-example/meta.json",
+    }
+    record.update(overrides)
+    return record
+
+
+def test_tree_index_append_and_read_is_private(tmp_path):
+    first = _tree_record(label="first", session="session-a")
+    second = _tree_record(
+        role="read-tree", snapshot="sha256:" + "a" * 64, generation=2, branch=None,
+        label="second", tree="/tmp/molt-tree-other/project", meta="/tmp/molt-tree-other/meta.json",
+    )
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        assert state.append_tree(first) == first
+        assert state.append_tree(second) == second
+        assert state.trees() == [first, second]
+        # trees.jsonl must not make the audit chain or mode required.
+        assert state.drafts() == []
+        assert state.read_mode() is None
+    path = tmp_path / "project-state" / "trees.jsonl"
+    assert path.read_bytes() == canonical_json_bytes(first) + b"\n" + canonical_json_bytes(second) + b"\n"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+def test_tree_index_missing_file_returns_empty_without_creating_state(tmp_path):
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        assert state.trees() == []
+    assert not (tmp_path / "project-state").exists()
+
+
+def test_tree_index_read_and_append_lock_the_same_file(tmp_path, monkeypatch):
+    record = _tree_record()
+    index = tmp_path / "project-state" / "trees.jsonl"
+    flock, write = fcntl.flock, os.write
+    locks = []
+
+    def track_lock(fd, operation):
+        assert os.path.samestat(os.fstat(fd), index.stat())
+        flock(fd, operation)
+        locks.append(operation)
+
+    def write_with_lock_check(fd, data):
+        with index.open("rb") as reader:
+            with pytest.raises(BlockingIOError):
+                flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return write(fd, data)
+
+    monkeypatch.setattr(fcntl, "flock", track_lock)
+    monkeypatch.setattr(os, "write", write_with_lock_check)
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        assert state.append_tree(record) == record
+        assert state.trees() == [record]
+    assert locks == [fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_SH | fcntl.LOCK_NB]
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_tree_index_read_reports_busy_without_changes(tmp_path, monkeypatch, close_fails):
+    record = _tree_record()
+    index = tmp_path / "project-state" / "trees.jsonl"
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        assert state.append_tree(record) == record
+        before = index.read_bytes()
+        with index.open("rb") as writer:
+            fcntl.flock(writer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            close = os.close
+            index_info = os.fstat(writer.fileno())
+
+            def fail_close(fd):
+                is_index = os.path.samestat(os.fstat(fd), index_info)
+                close(fd)
+                if is_index:
+                    raise OSError("synthetic close failure")
+
+            with monkeypatch.context() as patch:
+                if close_fails:
+                    patch.setattr(os, "close", fail_close)
+                with pytest.raises(BlockingIOError, match="^project tree index is busy$"):
+                    state.trees()
+            assert index.read_bytes() == before
+        assert state.trees() == [record]
+
+
+def test_open_file_preserves_validation_error_when_close_fails(tmp_path, monkeypatch):
+    path = tmp_path / "entry"
+    path.touch(mode=0o600)
+    close = os.close
+    validation_error = OSError("synthetic fstat failure")
+
+    def fail_fstat(fd):
+        raise validation_error
+
+    def fail_close(fd):
+        close(fd)
+        raise OSError("synthetic close failure")
+
+    with project_cli.open_directory(tmp_path) as directory_fd, monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", fail_fstat)
+        patch.setattr(os, "close", fail_close)
+        with pytest.raises(OSError) as caught:
+            project_state._open_file(directory_fd, path.name)
+        assert caught.value is validation_error
+
+
+@pytest.mark.parametrize("bad_schema", [False, True])
+def test_tree_index_read_close_error_preserves_schema_error(tmp_path, monkeypatch, bad_schema):
+    index = tmp_path / "project-state" / "trees.jsonl"
+    close = os.close
+    close_error = OSError("synthetic close failure")
+
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        state.append_tree(_tree_record())
+        if bad_schema:
+            index.write_bytes(b"{}\n")
+        index_info = index.stat()
+
+        def fail_close(fd):
+            is_index = os.path.samestat(os.fstat(fd), index_info)
+            close(fd)
+            if is_index:
+                raise close_error
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "close", fail_close)
+            if bad_schema:
+                with pytest.raises(project_state.ProjectStateCorrupt):
+                    state.trees()
+            else:
+                with pytest.raises(OSError) as caught:
+                    state.trees()
+                assert caught.value is close_error
+
+
+def test_tree_index_append_skips_busy_index_without_changes(tmp_path):
+    first = _tree_record(label="first")
+    second = _tree_record(label="second")
+    index = tmp_path / "project-state" / "trees.jsonl"
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        assert state.append_tree(first) == first
+        before = index.read_bytes()
+        with index.open("rb") as reader:
+            fcntl.flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            assert state.append_tree(second) is None
+            assert index.read_bytes() == before
+        assert state.append_tree(second) == second
+        assert state.trees() == [first, second]
+
+
+@pytest.mark.parametrize("overrides", [
+    {"format": "molt.tree-meta/1"},
+    {"role": "save"},
+    {"role": "read-tree", "snapshot": None, "branch": None},
+    {"role": "read-tree", "snapshot": "sha256:" + "a" * 64, "branch": "main"},
+    {"snapshot": "abc"},
+    {"snapshot": "sha256:" + "A" * 64},
+    {"generation": -1},
+    {"generation": True},
+    {"branch": "bad branch"},
+    {"role": "begin", "branch": None},
+    {"label": "x" * 81},
+    {"label": "a\nb"},
+    {"label": "a\u0085b"},
+    {"task_sha256": "sha256:XYZ"},
+    {"session": "x" * 121},
+    {"session": "a\u009fb"},
+    {"created_at": "2026-11-30T00:00:00"},
+    {"writer": "other"},
+    {"pinned": True},
+    {"retention_until": _TREE_TIME},
+    {"tree": "relative/project"},
+    {"meta": ""},
+    {"unknown": 1},
+])
+def test_tree_index_rejects_invalid_records(tmp_path, overrides):
+    record = _tree_record(**overrides)
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        with pytest.raises(project_state.ProjectStateCorrupt):
+            state.append_tree(record)
+    assert not (tmp_path / "project-state" / "trees.jsonl").exists()
+
+
+def test_tree_index_requires_all_fields(tmp_path):
+    record = _tree_record()
+    record.pop("role")
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        with pytest.raises(project_state.ProjectStateCorrupt):
+            state.append_tree(record)
+
+
+def test_tree_meta_schema_rejects_index_only_fields():
+    meta = {
+        key: value for key, value in _tree_record().items() if key not in ("tree", "meta")
+    } | {"format": "molt.tree-meta/1"}
+    assert project_state.validate_tree_meta(meta) is meta
+    with pytest.raises(project_state.ProjectStateCorrupt):
+        project_state.validate_tree_meta(meta | {"tree": "/tmp/tree"})
+
+
+@pytest.mark.parametrize("field", ["label", "session"])
+def test_tree_metadata_schemas_reject_surrogates(field):
+    index = _tree_record(**{field: "\udcff"})
+    meta = {
+        key: value for key, value in index.items() if key not in ("tree", "meta")
+    } | {"format": "molt.tree-meta/1"}
+    with pytest.raises(project_state.ProjectStateCorrupt):
+        project_state.validate_tree_index(index)
+    with pytest.raises(project_state.ProjectStateCorrupt):
+        project_state.validate_tree_meta(meta)
+
+
+def test_tree_index_stops_silently_at_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(project_state, "MAX_TREE_RECORDS", 2)
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        assert state.append_tree(_tree_record(label="one")) is not None
+        assert state.append_tree(_tree_record(label="two")) is not None
+        assert state.append_tree(_tree_record(label="three")) is None
+        assert [record["label"] for record in state.trees()] == ["one", "two"]
+    path = tmp_path / "project-state" / "trees.jsonl"
+    assert path.read_bytes().count(b"\n") == 2
+
+
+def test_tree_index_stops_at_shared_capacity(tmp_path, monkeypatch):
+    first = _tree_record(label="one")
+    second = _tree_record(label="two")
+    sidecar = tmp_path / "project-state"
+    index = sidecar / "trees.jsonl"
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        state.set_mode("on", "human")
+        assert state.append_tree(first) == first
+        capacity = (sidecar / "mode.json").stat().st_size + index.stat().st_size
+        capacity += len(canonical_json_bytes(second)) + 1
+        monkeypatch.setattr(project_state, "MAX_STATE_BYTES", capacity - 1)
+        assert state.append_tree(second) is None
+        assert state.trees() == [first]
+        monkeypatch.setattr(project_state, "MAX_STATE_BYTES", capacity)
+        assert state.append_tree(second) == second
+        assert state.trees() == [first, second]
+
+
+@pytest.mark.parametrize(("module", "function", "error"), [
+    (fcntl, "flock", BlockingIOError), (fcntl, "flock", OSError),
+    (os, "fchmod", OSError), (os, "lseek", OSError),
+])
+def test_tree_index_removes_failed_first_creation(tmp_path, monkeypatch, module, function, error):
+    record = _tree_record()
+    index = tmp_path / "project-state" / "trees.jsonl"
+
+    def fail(*args):
+        raise error(f"synthetic {function} failure")
+
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        with monkeypatch.context() as patch:
+            patch.setattr(module, function, fail)
+            if error is BlockingIOError:
+                assert state.append_tree(record) is None
+            else:
+                with pytest.raises(OSError, match="cannot write project tree index"):
+                    state.append_tree(record)
+        assert not index.exists()
+        assert state.trees() == []
+        assert state.append_tree(record) == record
+        assert state.trees() == [record]
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["missing", "replaced"])
+def test_tree_index_read_ignores_rolled_back_first_append(tmp_path, monkeypatch, replace):
+    index = tmp_path / "project-state" / "trees.jsonl"
+    rolled_back = _tree_record(label="rolled back")
+    replacement = _tree_record(label="replacement")
+    open_file, fsync = os.open, os.fsync
+    opens = []
+
+    def open_reader(name, flags, mode=0o777, *, dir_fd=None):
+        if name != index.name or flags != project_state._READ_FLAGS:
+            return open_file(name, flags, mode, dir_fd=dir_fd)
+        opens.append(name)
+        if len(opens) != 1:
+            return open_file(name, flags, dir_fd=dir_fd)
+        reader_fd = None
+
+        def fail_index_sync(fd):
+            nonlocal reader_fd
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                reader_fd = open_file(name, flags, dir_fd=dir_fd)
+                raise OSError("synthetic first append sync failure")
+            fsync(fd)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", fail_index_sync)
+            with pytest.raises(OSError, match="cannot write project tree index"):
+                state.append_tree(rolled_back)
+        assert reader_fd is not None and os.fstat(reader_fd).st_nlink == 0
+        assert not index.exists()
+        if replace:
+            assert state.append_tree(replacement) == replacement
+        return reader_fd
+
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        # Open the sidecar for the reader, with the first index still to be created.
+        index.parent.mkdir(mode=0o700)
+        monkeypatch.setattr(os, "open", open_reader)
+        assert state.trees() == ([replacement] if replace else [])
+    assert opens == [index.name] * (2 if replace else 1)
+
+
+def test_tree_index_read_rejects_repeated_inode_mismatch(tmp_path, monkeypatch):
+    flock = fcntl.flock
+    checks = []
+
+    def track_flock(fd, operation):
+        flock(fd, operation)
+        checks.append(operation)
+
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        state.append_tree(_tree_record())
+        monkeypatch.setattr(fcntl, "flock", track_flock)
+        monkeypatch.setattr(os.path, "samestat", lambda left, right: False)
+        with pytest.raises(project_state.ProjectStateCorrupt):
+            state.trees()
+    assert checks == [fcntl.LOCK_SH | fcntl.LOCK_NB] * 2
+
+
+def test_tree_index_read_rechecks_file_mode_after_lock(tmp_path, monkeypatch):
+    index = tmp_path / "project-state" / "trees.jsonl"
+    flock = fcntl.flock
+
+    def lock_and_change_mode(fd, operation):
+        flock(fd, operation)
+        index.chmod(0o644)
+
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        state.append_tree(_tree_record())
+        monkeypatch.setattr(fcntl, "flock", lock_and_change_mode)
+        with pytest.raises(project_state.ProjectStateCorrupt):
+            state.trees()
+
+
+@pytest.mark.parametrize("failure", ["short-write", "write-error", "file-sync", "directory-sync", "interrupt"])
+def test_tree_index_rolls_back_failed_append(tmp_path, monkeypatch, failure):
+    first = _tree_record(label="first")
+    second = _tree_record(label="second")
+    write, fsync = os.write, os.fsync
+    sidecar = tmp_path / "project-state"
+    index = sidecar / "trees.jsonl"
+    interrupt = KeyboardInterrupt("synthetic interrupt")
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        assert state.append_tree(first) == first
+        before = index.read_bytes()
+        sync_target = sidecar if failure == "directory-sync" else index
+        target = sync_target.stat()
+
+        def fail_write(fd, data):
+            written = write(fd, data[: len(data) // 2])
+            if failure == "interrupt":
+                raise interrupt
+            if failure == "write-error":
+                raise OSError("synthetic write failure")
+            return written
+
+        def fail_sync(fd):
+            if os.path.samestat(os.fstat(fd), target):
+                raise OSError("synthetic sync failure")
+            fsync(fd)
+
+        with monkeypatch.context() as patch:
+            if failure in {"short-write", "write-error", "interrupt"}:
+                patch.setattr(os, "write", fail_write)
+            else:
+                patch.setattr(os, "fsync", fail_sync)
+            if failure == "interrupt":
+                with pytest.raises(KeyboardInterrupt) as caught:
+                    state.append_tree(second)
+                assert caught.value is interrupt
+            else:
+                with pytest.raises(OSError, match="cannot write project tree index"):
+                    state.append_tree(second)
+        assert index.read_bytes() == before
+        assert state.trees() == [first]
+        assert state.append_tree(second) == second
+        assert state.trees() == [first, second]
+
+
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
+def test_tree_index_preserves_write_interrupt_during_cleanup(tmp_path, monkeypatch, existing):
+    first = _tree_record(label="first")
+    second = _tree_record(label="second")
+    index = tmp_path / "project-state" / "trees.jsonl"
+    write, fsync, unlink, close = os.write, os.fsync, os.unlink, os.close
+    interrupt = KeyboardInterrupt("original write interrupt")
+    index_fd = None
+    cleanup = []
+
+    def interrupt_write(fd, data):
+        nonlocal index_fd
+        index_fd = fd
+        write(fd, data[: len(data) // 2])
+        raise interrupt
+
+    def interrupt_sync(fd):
+        if fd == index_fd:
+            cleanup.append("fsync")
+            raise KeyboardInterrupt("rollback sync interrupt")
+        fsync(fd)
+
+    def interrupt_unlink(path, *, dir_fd=None):
+        unlink(path, dir_fd=dir_fd)
+        if path == index.name:
+            cleanup.append("unlink")
+            raise KeyboardInterrupt("rollback unlink interrupt")
+
+    def interrupt_close(fd):
+        is_sidecar = index_fd is not None and os.path.samestat(os.fstat(fd), index.parent.stat())
+        close(fd)
+        if fd == index_fd:
+            cleanup.append("close")
+            raise KeyboardInterrupt("close interrupt")
+        if is_sidecar:
+            cleanup.append("close sidecar")
+            raise KeyboardInterrupt("sidecar close interrupt")
+
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        if existing:
+            assert state.append_tree(first) == first
+            before = index.read_bytes()
+        fds_before = set(os.listdir("/proc/self/fd"))
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "write", interrupt_write)
+            patch.setattr(os, "fsync", interrupt_sync)
+            patch.setattr(os, "unlink", interrupt_unlink)
+            patch.setattr(os, "close", interrupt_close)
+            with pytest.raises(KeyboardInterrupt) as caught:
+                state.append_tree(second)
+        assert caught.value is interrupt
+        assert set(os.listdir("/proc/self/fd")) == fds_before
+        assert cleanup == ["fsync" if existing else "unlink", "close", "close sidecar"]
+        if existing:
+            assert index.read_bytes() == before
+        else:
+            assert not index.exists()
+        records = [first] if existing else []
+        assert state.trees() == records
+        assert state.append_tree(second) == second
+        assert state.trees() == [*records, second]
+
+
+def test_tree_index_rejects_excess_lines_before_decoding(tmp_path, monkeypatch):
+    state_dir = tmp_path / "project-state"
+    state_dir.mkdir(mode=0o700)
+    index = state_dir / "trees.jsonl"
+    line = canonical_json_bytes(_tree_record()) + b"\n"
+    payload = line * (project_state.MAX_TREE_RECORDS + 1)
+    assert len(payload) < project_state.MAX_STATE_BYTES
+    index.write_bytes(payload)
+    index.chmod(0o600)
+
+    def unexpected_decode(_line):
+        pytest.fail("record decoded before the index line limit was checked")
+
+    monkeypatch.setattr(project_state, "_decode", unexpected_decode)
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        with pytest.raises(project_state.ProjectStateCorrupt):
+            state.trees()
+
+
+@pytest.mark.parametrize("payload", [
+    b"not json\n",
+    b"{}\n",
+    b'{"format":"molt.tree-index/1"}\n',
+    canonical_json_bytes(_tree_record()) + b" \n",
+    canonical_json_bytes(_tree_record()) + b"\n" + canonical_json_bytes(_tree_record())[:-1],
+])
+def test_tree_index_rejects_corrupt_lines(tmp_path, payload):
+    state_dir = tmp_path / "project-state"
+    state_dir.mkdir(mode=0o700)
+    path = state_dir / "trees.jsonl"
+    path.write_bytes(payload)
+    path.chmod(0o600)
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        with pytest.raises(project_state.ProjectStateCorrupt):
+            state.trees()
+
+
+@pytest.mark.parametrize("damage", ["mode", "symlink", "hardlink"])
+def test_tree_index_rejects_unsafe_file(tmp_path, damage):
+    state_dir = tmp_path / "project-state"
+    state_dir.mkdir(mode=0o700)
+    path = state_dir / "trees.jsonl"
+    path.write_bytes(canonical_json_bytes(_tree_record()) + b"\n")
+    path.chmod(0o600)
+    if damage == "mode":
+        path.chmod(0o644)
+    elif damage == "symlink":
+        target = path.rename(tmp_path / "outside-trees")
+        path.symlink_to(target)
+    else:
+        os.link(path, tmp_path / "outside-trees")
+    with project_cli.open_directory(tmp_path) as workspace_fd:
+        state = project_state.ProjectState(workspace_fd, "synthetic")
+        with pytest.raises(project_state.ProjectStateCorrupt):
+            state.trees()
+        with pytest.raises((OSError, project_state.ProjectStateCorrupt)):
+            state.append_tree(_tree_record(label="next"))

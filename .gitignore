@@ -62,3 +62,6 @@ web/page/*.bak-*
 
 # Rust build output
 /target/
+
+# 本地开发教训（Codex 读取，不提交）
+/DEV_LESSONS.md
