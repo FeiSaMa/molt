@@ -45,7 +45,9 @@ cat "$demo/old-job.txt" "$demo/new-job.txt"
 jq -r '.evidence.reason.text' "$demo/audit-b.json"
 ```
 
-Linux 安装包中脚本位于 `share/molt/examples/project-workspace.sh`。恢复演练只在可丢弃的隔离副本中进行。
+使用包含本变更并已通过验收的原生候选包时，示例位于 `/usr/share/molt/examples/`。
+已发布的 v1.2.0rc10 原生包不含示例。解包后的 bundle 使用相对路径
+`share/molt/examples/project-workspace.sh`。恢复演练只在可丢弃的隔离副本中进行。
 
 ## 体验记录
 

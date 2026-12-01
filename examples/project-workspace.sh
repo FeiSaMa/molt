@@ -11,6 +11,10 @@ kernel=$(realpath -e -- "$2")
 test -x "$cli"
 test -x "$kernel"
 command -v jq >/dev/null
+if ! command -v diff >/dev/null; then
+  printf 'Required command not found: diff (diffutils)\n' >&2
+  exit 2
+fi
 
 base=$(mktemp -d "${TMPDIR:-/tmp}/molt-demo.XXXXXX")
 base=$(realpath -e -- "$base")

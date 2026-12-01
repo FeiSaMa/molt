@@ -28,6 +28,8 @@ contents:
     dst: /usr/lib/systemd/user/molt-kernel.service
   - src: ${STAGE}/usr/share/doc/molt/
     dst: /usr/share/doc/molt/
+  - src: ${STAGE}/usr/share/molt/examples/
+    dst: /usr/share/molt/examples/
   - src: ${STAGE}/usr/share/licenses/molt/
     dst: /usr/share/licenses/molt/
 depends:

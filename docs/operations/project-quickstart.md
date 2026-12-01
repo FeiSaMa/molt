@@ -1,23 +1,21 @@
 # Project workspace quickstart / 项目工作区快速开始
 
-Run this example on Linux x86_64 with Bash, jq, [uv](https://docs.astral.sh/uv/),
-and Python 3.12.13. The example starts its own kernel and uses synthetic files.
-It requires no model account or provider configuration.
+Run this example on Linux x86_64 with Bash, `jq`, and diffutils (`diff`). For the
+bundle and source paths, also install [uv](https://docs.astral.sh/uv/) and Python
+3.12.13. The example starts its own kernel and uses synthetic files. It requires
+no model account or provider configuration.
 
-在 Linux x86_64 上准备 Bash、jq、uv 和 Python 3.12.13。
+在 Linux x86_64 上准备 Bash、`jq` 和 diffutils（`diff`）。使用 bundle 或源码时，还需准备 uv 和 Python 3.12.13。
 示例启动独立 kernel 并使用合成文件，无需模型账号或 provider 配置。
 
 ## Run the example / 运行示例
 
 ### From a locally built bundle / 使用本地构建发布包
 
-The current v1.2.0rc10 release ships native deb, rpm and Arch packages; they do
-not include the example files used below. Build a bundle with
-`packaging/release/build-linux-x86_64.sh` if you want to run this section from a
-bundle. The v1.2.0rc9 tar.gz is retained only as the previous portable archive.
-当前 v1.2.0rc10 发行以 deb、rpm 和 Arch 原生包提供，不包含下方示例文件；
-如需从发布包运行本节，请用 `packaging/release/build-linux-x86_64.sh` 构建 bundle。
-v1.2.0rc9 的 tar.gz 仅作为上一版可移植归档保留。
+Build a bundle with `packaging/release/build-linux-x86_64.sh`, then extract it
+and run the following from the extracted bundle directory.
+
+使用 `packaging/release/build-linux-x86_64.sh` 构建 bundle，解包后在解包目录内执行以下命令。
 
 ```bash
 unset molt_demo_cli molt_demo_kernel molt_demo_reader
@@ -40,6 +38,39 @@ else
   printf 'Bundle demo failed; handoff paths stay unset.\n' >&2
   false
 fi
+```
+
+### From an installed native package / 从已安装的原生包运行示例
+
+When using a native package candidate that includes this change and has passed
+acceptance testing, the examples are in `/usr/share/molt/examples/`. The published
+v1.2.0rc10 native packages do not include the examples. For v1.2.0rc10, use the
+bundle or source instructions in this guide.
+After installing the package, `jq`, and diffutils (`diff`), run the following in Bash.
+
+使用包含本变更并已通过验收的原生候选包时，示例位于 `/usr/share/molt/examples/`。
+已发布的 v1.2.0rc10 原生包不含示例，使用该版本时请按本指南的 bundle 或源码步骤运行。
+安装原生包、`jq` 和 diffutils（`diff`）后，在 Bash 中执行以下命令。
+
+```bash
+unset molt_demo_cli molt_demo_kernel molt_demo_reader
+if TMPDIR=/tmp bash /usr/share/molt/examples/project-workspace.sh /usr/bin/molt /usr/bin/molt-kernel; then
+  molt_demo_cli=/usr/bin/molt
+  molt_demo_kernel=/usr/bin/molt-kernel
+  molt_demo_reader=/usr/share/molt/examples/project-reader.mjs
+else
+  false
+fi
+```
+
+To use the reader, install Node.js, start your project's kernel and save a
+version. From the directory containing `project.json`, run the following.
+
+如需使用 reader，请安装 Node.js，启动项目的 kernel 并保存一个版本，再在
+`project.json` 所在目录执行以下命令。
+
+```bash
+node /usr/share/molt/examples/project-reader.mjs /usr/bin/molt ./project.json settings.json prompt.txt
 ```
 
 ### From source / 使用源码
@@ -107,17 +138,23 @@ Keep reading from that tree for the entire run.
 The CLI contract also works from Node.js without a Molt package dependency.
 Start your project's kernel and save a version before running the reader.
 Pass your Molt executable, project config and the UTF-8 files you want to read.
-In the extracted bundle, use `share/molt/examples/project-reader.mjs`.
+Choose the reader command that matches where you got the example (`examples/`
+in the source checkout, `share/molt/examples/` in the extracted bundle, or
+`/usr/share/molt/examples/` with an installed native candidate that includes it).
 
 先启动项目的 kernel 并保存一个版本，再传入 Molt 可执行文件、项目配置和要读取的 UTF-8
-文件。解包后请使用 `share/molt/examples/project-reader.mjs`。
+文件。按来源选择 reader 命令，源码用 `examples/`，解包后的 bundle 用
+`share/molt/examples/`，含示例的原生候选包用 `/usr/share/molt/examples/`。
 
 ```bash
 # From the source checkout / 在源码目录运行
 node examples/project-reader.mjs /path/to/molt ./project.json settings.json prompt.txt
 
-# From the extracted candidate / 在解包后的候选包目录运行
+# From the extracted bundle / 在解包后的 bundle 目录运行
 node share/molt/examples/project-reader.mjs /path/to/molt ./project.json settings.json prompt.txt
+
+# From an installed native candidate / 使用已安装的原生候选包
+node /usr/share/molt/examples/project-reader.mjs /usr/bin/molt ./project.json settings.json prompt.txt
 ```
 
 Replace the executable, config path and file names with those for your project.
@@ -134,7 +171,7 @@ first, wait for it to exit, then paste the block below in the same shell. The
 new workspace and its kernel live in a fresh temporary directory; the earlier
 demo and any real project are not touched.
 
-上方两个示例退出时会停止各自 kernel。每个代码块开始时清空 `molt_demo_cli`、
+上方示例退出时会停止各自 kernel。每个代码块开始时清空 `molt_demo_cli`、
 `molt_demo_kernel` 和 `molt_demo_reader`，仅在每一步都成功后才写入，因此失败会停在
 该步、返回非零并让三个路径保持未赋值。先在同一 shell 中运行其中一个示例并等它退出，
 再粘贴下面的代码块。新工作区与 kernel 位于新的临时目录，不重启或清理之前的示例，也

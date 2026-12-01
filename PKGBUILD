@@ -26,7 +26,7 @@ build() {
 package() {
   cd "$srcdir/molt-${_commit}"
   install -d "$pkgdir/usr/bin" "$pkgdir/usr/lib/systemd/user" \
-    "$pkgdir/usr/share/doc/molt"
+    "$pkgdir/usr/share/doc/molt" "$pkgdir/usr/share/molt/examples"
   cat >"$pkgdir/usr/bin/molt" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -60,6 +60,8 @@ ReadWritePaths=%h/.local/share/molt/kernel
 WantedBy=default.target
 EOF
   chmod 644 "$pkgdir/usr/lib/systemd/user/molt-kernel.service"
+  install -m755 examples/project-workspace.sh "$pkgdir/usr/share/molt/examples/"
+  install -m644 examples/project-reader.mjs "$pkgdir/usr/share/molt/examples/"
   if [[ -f packaging/native/README.installed.md ]]; then
     sed "s/@VERSION@/${pkgver}/g" packaging/native/README.installed.md \
       >"$pkgdir/usr/share/doc/molt/README.md"
@@ -74,6 +76,21 @@ Package version: `@VERSION@`
 - `/usr/bin/molt` and `/usr/bin/molt-kernel`
 - `/usr/lib/molt/molt-python.whl`
 - `/usr/lib/systemd/user/molt-kernel.service`
+- `/usr/share/molt/examples/` contains the workspace example (Bash, `jq`, and `diff` from diffutils) and the reader (Node.js).
+
+## Run the synthetic example
+
+With Bash, `jq`, and `diff` (diffutils) installed, run the example with its own kernel:
+
+```sh
+TMPDIR=/tmp bash /usr/share/molt/examples/project-workspace.sh /usr/bin/molt /usr/bin/molt-kernel
+```
+
+To use the reader with Node.js, start your project's kernel and save a version, then run:
+
+```sh
+node /usr/share/molt/examples/project-reader.mjs /usr/bin/molt ./project.json settings.json prompt.txt
+```
 
 ## Initialize and inspect
 
