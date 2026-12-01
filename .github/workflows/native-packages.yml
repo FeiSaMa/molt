@@ -180,7 +180,7 @@ jobs:
             rpm)
               (cd "$RUNNER_TEMP/artifacts/baseline" && sha256sum -c SHA256SUMS)
               (cd "$RUNNER_TEMP/artifacts/candidate" && sha256sum -c SHA256SUMS)
-              dnf install -y dnf-plugins-core jq
+              dnf install -y dnf-plugins-core jq diffutils
               baseline=$(find "$RUNNER_TEMP/artifacts/baseline" -name '*.rpm' -print -quit)
               candidate=$(find "$RUNNER_TEMP/artifacts/candidate" -name '*.rpm' -print -quit)
               dnf install -y "$baseline"
@@ -191,7 +191,7 @@ jobs:
               ;;
             arch)
               (cd "$RUNNER_TEMP/artifacts" && sha256sum -c SHA256SUMS)
-              pacman -Syu --noconfirm --needed jq
+              pacman -Syu --noconfirm --needed jq diffutils
               baseline=$(for package in "$RUNNER_TEMP/artifacts"/*.pkg.tar.zst; do
                 if bsdtar -xOf "$package" .PKGINFO | grep -qx 'pkgname = molt' \
                   && bsdtar -xOf "$package" .PKGINFO | grep -qx 'pkgver = 1.2.0rc9-1'; then
