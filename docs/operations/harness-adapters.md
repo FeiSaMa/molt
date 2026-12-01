@@ -52,7 +52,7 @@ See the related contracts for [Version CLI and isolated OpenCode setup](version-
 
 ### OpenCode 深化（无模型路径）
 
-- **固定快照读取**：stderr pin 与 `save` 回执中的 snapshot 一致（`sha256:74a983809c341d2a74684232ae29767b32cae87f66618af17f1c6192c908614d`）；参照树与两次新导出树逐文件一致（`IDENTICAL`）；固定树目录权限 0500、文件 0400，任何写入被拒（`Permission denied`）。
+- **固定快照读取**：stderr pin 与 `save` 回执中的 snapshot 一致（`sha256:74a983809c341d2a74684232ae29767b32cae87f66618af17f1c6192c908614d`）；参照树与两次新导出树逐文件一致（`IDENTICAL`）；固定树目录权限 0500、文件 0400，本次以当前用户对固定树的两次写入尝试（创建文件、追加写入）均被拒（`Permission denied`，`B2-commit-blocked.log`）。
 - **错误处理**：
   - 无效参数：缺少 `-- run …` / `-- debug …`、`run --server`、`debug agents` 多余参数，三类均 exit 2，stderr 指明具体原因。
   - 快照不可用：`read-tree` 与 `project opencode -- debug agents` 均 exit 1（fail closed），stderr 为 `error: io_error: No such file or directory (os error 2)`，未指明缺失对象，诊断信息偏弱。对象归还后同一操作 exit 0，agent 数（8）与 demo 描述不变（`B3-restore-check.log`）。
@@ -66,7 +66,7 @@ See the related contracts for [Version CLI and isolated OpenCode setup](version-
 - 写固定树内路径与越界写 `/tmp/oob-test.txt` 均 exit 1，stderr 为 `Read-only file system`，目标文件未生成。
 - `codex exec -s bogus` exit 2，`possible values: read-only, workspace-write, danger-full-access`。
 
-实测约束：`-P` 必须给出已在 config 中定义的 profile，否则报 `default_permissions requires a [permissions] table`。报告记载（原始日志未留存）：`--sandbox-state-readable-root` 指向非 `/` 根时沙箱内 exec 失败（exit 101 panic），因此读边界只测到 root=`/` 的只读根。
+实测约束：三次用未定义 profile 名（`read-only`、`readonly`、`default`）调用 `-P` 时，均打印同一诊断 `default_permissions requires a [permissions] table`，该日志记录的退出码为 0；仅此三次探针的结果，未覆盖其他 profile 配置（`C1b-profile-discovery.log`）。报告记载（原始日志未留存）：`--sandbox-state-readable-root` 指向非 `/` 根时沙箱内 exec 失败（exit 101 panic），因此读边界只测到 root=`/` 的只读根。
 
 ### 未验证项
 
