@@ -194,8 +194,9 @@ jobs:
         run: uv run pytest -q tests/test_project_state.py
       - name: Project mode state
         env:
+          MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
-        run: uv run pytest -q tests/test_project_mode.py
+        run: uv run pytest -q -rs tests/test_project_mode.py
       - name: Project tree metadata and index
         env:
           MOLT_KERNEL_BIN: target/debug/molt-kernel

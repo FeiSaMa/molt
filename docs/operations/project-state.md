@@ -174,17 +174,61 @@ or a failed `read-tree` or `opencode` export exits before writing metadata or
 appending an index record.
 
 `trees` reads the index without loading the project session, creating the
-workspace session lock, or connecting to the kernel. It returns the records in
-file order, each with `missing: true` when the absolute `tree` path no longer
-exists, including when the configured edit or export root is missing. It applies
-optional exact `--label` and `--role` filters. `trees` uses a shared lock and
-leaves files untouched. If a writer holds the index lock, `trees` immediately
-reports `project tree index is busy` and exits 3. A missing `trees.jsonl` returns
-an empty array. A bad line, bad schema, or unsafe index file yields
-`ProjectStateCorrupt` and exit 2. `trees.jsonl` may
-exist without `audit.jsonl`; sidecar inventory, mode, draft and audit
-operations accept its presence. There is no garbage collection, deduplication,
-or deletion for exported trees.
+workspace session lock, or connecting to the kernel. It applies optional exact
+`--label` and `--role` filters and returns the records in file order, each with
+a `missing` flag. `trees` uses a shared lock and leaves files untouched. If a
+writer holds the index lock, `trees` immediately reports
+`project tree index is busy` and exits 3. A missing `trees.jsonl` returns an
+empty array. A bad line, bad schema, or unsafe index file yields
+`ProjectStateCorrupt` and exit 2. `trees.jsonl` may exist without `audit.jsonl`;
+sidecar inventory, mode, draft and audit operations accept its presence. There
+is no garbage collection, deduplication, or deletion for exported trees.
+
+`trees` implements the read-only C1 ownership and identity check at the query
+boundary. A `begin` record's `tree` must be the `project/` directory of a slot
+directly under the current configured `edits` root; a `read-tree` or `opencode`
+record must be under the current `exports` root. The slot basename must match
+`molt-tree-<non-empty suffix>`. `tree` must equal exactly
+`<canonical root>/<slot>/project` and `meta` exactly
+`<canonical root>/<slot>/meta.json`, compared as canonical absolute path
+strings. Aliases, `..` components and string-prefix neighbours do not match even
+when they resolve to the same object. The roots are the resolved project
+configuration paths; a configured root alias still works because it resolves
+before the comparison. When the configured path differs from the canonical
+root, the check re-resolves it strictly before and after each record; a
+dangling or circular alias, a resolution that cannot be verified, or an alias
+re-pointed during the read is an error and not `missing`.
+
+The check opens every root component without following symbolic links and
+verifies the root and slot are real directories owned by the current user with
+mode `0700`; a slot must not be a symbolic link. `meta.json` must be a regular
+file owned by the current user with mode `0600` and one link. When present,
+`project/` must be a real directory and not a symbolic link. The check does not
+read or authenticate the `meta.json` content or the `project/` contents. The
+whole index is checked before `--label` or `--role` filtering and before any
+output, so one bad record rejects the query with `ProjectStateCorrupt` and exit
+2, with empty standard output.
+
+`missing: true` means that a verified, stably bound parent confirms a required
+root component, the slot, or `project/` is absent at observation time. A present
+slot with a missing or unsafe `meta.json`, or a root, slot or `project/` that
+exists with the wrong type, owner or mode, is an error and not missing. Before
+finishing each record, `trees` re-opens and re-identifies the root, slot and
+metadata object, re-checks a `project/` first observed to exist, and re-confirms
+a missing conclusion. An observed object disappearing, being renamed, becoming
+a symbolic link or being replaced by a different object rejects the query with
+exit 2; a readable old descriptor does not count. This is a read-only binding
+check, not an atomic snapshot and not a guarantee that an object remains after
+the command returns. It is not deletion authorization, does not authenticate
+object contents, and does not provide a post-return lifecycle guarantee.
+
+If the same workspace later uses different canonical roots, rows recorded under
+the old roots no longer match and `trees` exits 2 with empty standard output;
+they are not reported as missing. Filtering does not hide them, and creating or
+not creating the new roots does not change the result. Writers still publish and
+append under the new roots. An index that mixes both root sets is not guaranteed
+to be queryable after restoring the original configuration. Nothing migrates,
+rewrites, prunes or ignores the old rows.
 
 生命周期与 GC 安全语义提案见 [Tree Lifecycle](../research/tree-lifecycle.md)。
 

@@ -27,6 +27,7 @@ from molt.project_state import (
     ProjectState,
     ProjectStateCorrupt,
     is_reserved_project_path,
+    tree_missing_flags,
     validate_tree_index,
     validate_tree_meta,
 )
@@ -157,15 +158,21 @@ class Project:
         if set(config) != {"workspace", "edits", "exports", "files"}:
             raise ValueError("项目配置需要 workspace、edits、exports 和 files")
         paths = []
+        configured = {}
         for key in ("workspace", "edits", "exports"):
             if not isinstance(config[key], str) or not config[key]:
                 raise ValueError(f"{key} 必须是目录路径")
             path = config_path.absolute().parent / config[key]
-            paths.append(path if key == "workspace" else path.resolve(strict=not allow_missing_roots))
+            if key == "workspace":
+                paths.append(path)
+            else:
+                configured[key] = path.absolute()
+                paths.append(path.resolve(strict=not allow_missing_roots))
         for i, path in enumerate(paths):
             if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths[:i]):
                 raise ValueError("workspace、edits 和 exports 必须是互相独立的目录")
         self.workspace, self.edits, self.exports = paths
+        self.configured_roots = configured
         self.files = config["files"]
         if not isinstance(self.files, list) or not self.files:
             raise ValueError("files 必须是非空相对路径数组")
@@ -554,11 +561,18 @@ class Project:
                 return self.begin(session, args.branch, keep_old=args.keep_old, tree_fields=tree_fields)
             case "trees":
                 records = self.project_state.trees()
-                if args.label is not None:
-                    records = [record for record in records if record["label"] == args.label]
-                if args.role is not None:
-                    records = [record for record in records if record["role"] == args.role]
-                return [{**record, "missing": not Path(record["tree"]).exists()} for record in records]
+                # Validate every record before any filter is applied, and never
+                # emit a partial result for an index with a bad line.
+                flags = tree_missing_flags(records, roots={
+                    "edits": (self.edits, self.configured_roots["edits"]),
+                    "exports": (self.exports, self.configured_roots["exports"]),
+                })
+                return [
+                    {**record, "missing": missing}
+                    for record, missing in zip(records, flags, strict=True)
+                    if (args.label is None or record["label"] == args.label)
+                    and (args.role is None or record["role"] == args.role)
+                ]
             case "preview" | "save" | "skip" | "draft":
                 if session is None:
                     raise ValueError("请先运行 project begin")

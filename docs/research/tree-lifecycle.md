@@ -4,14 +4,20 @@
 
 ## 当前状态
 
-截至 2026-12-01，`main` 基线 `aa87e03` 与本草案基线 `3c06719` 中，`begin` 在编辑根下的 `<edits>/molt-tree-<random>/` 发布可写编辑树，`read-tree` 与 `opencode` 在导出根下的 `<exports>/molt-tree-<random>/` 发布只读树。`begin` 与 `read-tree` 在各自的 slot 中尽力写入 `meta.json`，并统一向 `<workspace>/project-state/trees.jsonl` 追加索引；`opencode` 的元数据与索引写入属于 #42 D7 切片 B（分支 `feat/42-opencode-metadata`，待合并），沿用该索引路径。本提案不依赖该切片是否已合并。
+截至 2026-12-01，`main` 基线 `60391d6` 中，`begin` 在编辑根下的 `<edits>/molt-tree-<random>/` 发布可写编辑树，`read-tree` 与 `opencode` 在导出根下的 `<exports>/molt-tree-<random>/` 发布只读树。三者都在各自的 slot 中尽力写入 `meta.json`，并向 `<workspace>/project-state/trees.jsonl` 追加索引记录。
 
-索引行除 `format` 外，含 `role`、`snapshot`、`generation`、`branch`、`label`、`task_sha256`、`session`、`created_at`、`writer`、`pinned`、`retention_until`、`tree`、`meta`。`pinned` 恒为 `false`，`retention_until` 恒为 `null`。目前没有 GC、去重或删除能力。`trees` 的 `missing` 只检查 `tree` 路径是否存在。
+`trees` 已实现只读 C1 归属/身份校验：每条索引记录按 `role` 绑定当前配置的编辑根或导出根；`tree` 必须精确等于 `<规范根>/molt-tree-<非空后缀>/project`，`meta` 必须精确等于同一 slot 下的 `meta.json`；根与 slot 必须是当前用户拥有的 `0700` 真目录，`meta.json` 必须是当前用户拥有的 `0600` 单链接普通文件，`project/` 若存在必须是真目录且非 symlink。该校验不等于删除授权，不认证 `meta.json` 或 `project/` 的对象内容，也不保证返回后的生命周期。
+
+换根兼容边界：同一 workspace 改用不同规范根后，旧行不匹配当前根，`trees` 以 `ProjectStateCorrupt`/exit 2 拒绝且 stdout 为空，不按 missing 处理，也不受过滤或新根是否创建影响；writer 仍会在新根发布并追加；混合索引即使恢复原配置也不保证可查询。本轮不迁移、不清理、不忽略旧行。
+
+观察边界：仅当在已验证且绑定稳定的父级下首次确认根路径必需分量、slot 或 `project/` 确实不存在时，才报告 `missing: true`；slot 存在但 `meta.json` 缺失，或权限/类型/身份异常，则 exit 2。每行观测结束前复核根、slot、meta 及首次观察为存在的 `project/` 的路径绑定、类型和身份，并复核支撑 missing 的缺失结论；已观察对象消失、换名、变 symlink 或被同名替换则 exit 2，旧 fd 可读不算通过。只承诺拒绝可观测漂移，不承诺原子快照或返回后稳定。
+
+索引行除 `format` 外，含 `role`、`snapshot`、`generation`、`branch`、`label`、`task_sha256`、`session`、`created_at`、`writer`、`pinned`、`retention_until`、`tree`、`meta`。`pinned` 恒为 `false`，`retention_until` 恒为 `null`。目前没有 GC、去重或删除能力。
 
 ## 对象与引用
 
 - slot 是按 `role` 归属到对应根目录的 `molt-tree-<random>/`。`role=begin` 归属编辑根 `<edits>`，`role=read-tree` 和 `role=opencode` 归属导出根 `<exports>`。已发布的 `project/` 是命令交付的树，`meta.json` 是同一 slot 中的元数据文件。
-- `trees.jsonl` 正常写入的索引行通过绝对路径引用 slot 内的 `project/` 和 `meta.json`；现有读取校验只要求 `tree` 和 `meta` 为绝对路径，两者同属一个 slot 是 C1 的未来要求。索引只追加，独立于 audit 哈希链。元数据或索引写入失败后，调用方仍可能收到已发布的树路径。
+- `trees.jsonl` 正常写入的索引行通过绝对路径引用 slot 内的 `project/` 和 `meta.json`；`trees` 现按 C1 只读校验 `tree` 与 `meta` 同属一个 slot、slot 归属对应根，以及根、slot、`meta.json` 和 `project/` 的类型、属主与权限，但不认证对象内容。索引只追加，独立于 audit 哈希链。元数据或索引写入失败后，调用方仍可能收到已发布的树路径。
 - 项目编辑会话可以继续持有 `project/` 的路径。外部读者也可以持有该路径或将其用作工作目录，索引无法枚举这些持有者。
 
 ## 一致性要求

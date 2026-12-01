@@ -5,6 +5,8 @@ import json
 import os
 import shutil
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -495,3 +497,369 @@ def test_trees_reports_corrupt_index_with_exit_2(tmp_path):
     index.write_bytes(index.read_bytes() + b"{}\n")
     error = _project(config, "trees", expected=2)
     assert "corrupt or unsafe" in error
+
+
+_TREE_TIME = "2026-12-01T00:00:00+00:00"
+
+
+def _record_for(tree: Path, *, role: str = "begin", **overrides) -> dict:
+    record = {
+        "format": "molt.tree-index/1", "role": role,
+        "snapshot": None if role == "begin" else "sha256:" + "a" * 64,
+        "generation": 0, "branch": "main" if role == "begin" else None,
+        "label": None, "task_sha256": None, "session": None,
+        "created_at": _TREE_TIME, "writer": "synthetic",
+        "pinned": False, "retention_until": None,
+        "tree": str(tree), "meta": str(tree.parent / "meta.json"),
+    }
+    record.update(overrides)
+    return record
+
+
+def _make_slot(root: Path, name: str = "molt-tree-alpha", *, project: bool = True, meta: bool = True) -> Path:
+    slot = root / name
+    slot.mkdir(mode=0o700)
+    if project:
+        (slot / "project").mkdir(mode=0o700)
+    if meta:
+        path = slot / "meta.json"
+        path.write_bytes(b"{}")
+        path.chmod(0o600)
+    return slot
+
+
+def _write_index(workspace: Path, records: list[dict]) -> None:
+    state = workspace / "project-state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    state.chmod(0o700)
+    path = state / "trees.jsonl"
+    path.write_bytes(b"".join(canonical_json_bytes(record) + b"\n" for record in records))
+    path.chmod(0o600)
+
+
+def _trees_process(config: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "molt", "project", "--config", str(config), "trees", *args],
+        capture_output=True, text=True, timeout=15,
+    )
+
+
+def _assert_corrupt_trees(config: Path, *args: str) -> None:
+    process = _trees_process(config, *args)
+    assert process.returncode == 2, process.stderr
+    assert process.stdout == ""
+    assert "corrupt or unsafe" in process.stderr
+
+
+def test_trees_three_roles_keep_file_order_and_apply_filters(tmp_path, monkeypatch):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    launches = []
+    monkeypatch.setattr(version_cli, "run_opencode", lambda tree, arguments: launches.append(tree))
+    with _server(kernel, workspace / "state"):
+        begin = _project(config, "begin", "--label", "first")
+        (Path(begin["edit"]) / "opencode.json").write_bytes(b"version one")
+        _project(config, "save", "--reason", "first")
+        _project(config, "read-tree", "--label", "reader")
+        assert main([
+            "project", "--config", str(config), "opencode", "--label", "job", "--", "run", "demo",
+        ]) == 0
+
+    records = _project(config, "trees")
+    assert [(record["role"], record["label"]) for record in records] == [
+        ("begin", "first"), ("read-tree", "reader"), ("opencode", "job"),
+    ]
+    assert all(record["missing"] is False for record in records)
+    assert [record["role"] for record in _project(config, "trees", "--role", "read-tree")] == ["read-tree"]
+    assert [record["role"] for record in _project(config, "trees", "--label", "job")] == ["opencode"]
+    assert Path(records[0]["tree"]).is_relative_to(tmp_path / "edit")
+    assert Path(records[1]["tree"]).is_relative_to(tmp_path / "export")
+    assert Path(records[2]["tree"]).is_relative_to(tmp_path / "export")
+
+
+def test_trees_rejects_cross_slot_and_wrong_role_root(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    edit_slot = _make_slot(tmp_path / "edit", "molt-tree-edit")
+    export_slot = _make_slot(tmp_path / "export", "molt-tree-export")
+    begin = _record_for(edit_slot / "project", label="begin")
+    read = _record_for(export_slot / "project", role="read-tree", label="read")
+    _write_index(workspace, [begin, read])
+    assert [record["missing"] for record in _project(config, "trees")] == [False, False]
+
+    _write_index(workspace, [begin, {**read, "meta": str(edit_slot / "meta.json")}])
+    _assert_corrupt_trees(config, "--label", "read")
+
+    _write_index(workspace, [
+        begin,
+        {**read, "tree": str(edit_slot / "project"), "meta": str(edit_slot / "meta.json")},
+    ])
+    _assert_corrupt_trees(config, "--role", "read-tree")
+
+    _write_index(workspace, [
+        {**begin, "tree": str(export_slot / "project"), "meta": str(export_slot / "meta.json")},
+        read,
+    ])
+    _assert_corrupt_trees(config, "--role", "begin")
+
+
+def test_trees_requires_exact_canonical_slot_paths(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    root = tmp_path / "edit"
+    slot = _make_slot(root, "molt-tree-alpha")
+    record = _record_for(slot / "project")
+    _write_index(workspace, [record])
+    assert _project(config, "trees")[0]["missing"] is False
+
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    prefixed = tmp_path / "edit-extra"
+    prefixed.mkdir(mode=0o700)
+    _make_slot(prefixed, "molt-tree-alpha")
+
+    for tree, meta in [
+        (slot / "nested" / "project", slot / "nested" / "meta.json"),
+        (slot / "tree", slot / "meta.json"),
+        (root / "project", root / "meta.json"),
+        (root / "molt-tree-" / "project", root / "molt-tree-" / "meta.json"),
+        (root / ".." / "edit" / "molt-tree-alpha" / "project", slot / "meta.json"),
+        (alias / "molt-tree-alpha" / "project", alias / "molt-tree-alpha" / "meta.json"),
+        (prefixed / "molt-tree-alpha" / "project", prefixed / "molt-tree-alpha" / "meta.json"),
+    ]:
+        _write_index(workspace, [{**record, "tree": str(tree), "meta": str(meta)}])
+        _assert_corrupt_trees(config)
+
+    _write_index(workspace, [record])
+
+
+def test_trees_accepts_a_configured_root_alias(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
+    _write_index(workspace, [_record_for(slot / "project")])
+    (tmp_path / "edit-alias").symlink_to(tmp_path / "edit", target_is_directory=True)
+    aliased = tmp_path / "project-alias.json"
+    aliased.write_text(json.dumps({**json.loads(config.read_text()), "edits": "edit-alias"}))
+    assert _project(aliased, "trees")[0]["missing"] is False
+
+
+def test_trees_validates_records_hidden_by_filters(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-good")
+    good = _record_for(slot / "project", label="good")
+    hidden = _record_for(slot / "project", role="opencode", label="hidden")
+    _write_index(workspace, [good])
+    assert [record["label"] for record in _project(config, "trees", "--role", "begin")] == ["good"]
+    _write_index(workspace, [good, hidden])
+    for args in ((), ("--role", "begin"), ("--label", "good")):
+        _assert_corrupt_trees(config, *args)
+
+
+def test_trees_old_root_rows_fail_across_new_root_states(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        _project(config, "begin", "--label", "old")
+    second = tmp_path / "project2.json"
+    second.write_text(json.dumps({
+        **json.loads(config.read_text()), "edits": "edit2", "exports": "export2",
+    }))
+
+    _assert_corrupt_trees(second)
+    for name in ("edit2", "export2"):
+        (tmp_path / name).mkdir(mode=0o700)
+    _assert_corrupt_trees(second)
+
+    (workspace / "project-session.json").unlink()
+    with _server(kernel, workspace / "state"):
+        _project(second, "begin", "--label", "new")
+    assert [record["label"] for record in _index_records(workspace)] == ["old", "new"]
+    _assert_corrupt_trees(second)
+    _assert_corrupt_trees(config)
+
+
+def test_trees_reports_missing_root_slot_and_project_but_not_missing_meta(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
+    _write_index(workspace, [_record_for(slot / "project")])
+    assert _project(config, "trees")[0]["missing"] is False
+
+    (slot / "project").rename(slot / "project-moved")
+    assert _project(config, "trees")[0]["missing"] is True
+    (slot / "project-moved").rename(slot / "project")
+
+    slot.rename(tmp_path / "slot-moved")
+    assert _project(config, "trees")[0]["missing"] is True
+    (tmp_path / "slot-moved").rename(slot)
+
+    (slot / "meta.json").unlink()
+    _assert_corrupt_trees(config)
+    _make_slot_meta(slot)
+
+    (tmp_path / "edit").rename(tmp_path / "edit-moved")
+    assert _project(config, "trees")[0]["missing"] is True
+    (tmp_path / "edit-moved").rename(tmp_path / "edit")
+    assert _project(config, "trees")[0]["missing"] is False
+
+
+def _make_slot_meta(slot: Path) -> None:
+    path = slot / "meta.json"
+    path.write_bytes(b"{}")
+    path.chmod(0o600)
+
+
+@pytest.mark.parametrize("unsafe", [
+    "root-mode", "root-file", "slot-mode", "slot-symlink", "slot-unreadable",
+    "meta-missing", "meta-symlink", "meta-hardlink", "meta-mode", "meta-directory",
+    "project-symlink", "project-file",
+])
+def test_trees_rejects_unsafe_objects(tmp_path, unsafe):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
+    project = slot / "project"
+    meta = slot / "meta.json"
+    root = tmp_path / "edit"
+    _write_index(workspace, [_record_for(project)])
+
+    if unsafe == "root-mode":
+        root.chmod(0o750)
+    elif unsafe == "root-file":
+        root.rename(tmp_path / "edit-moved")
+        root.write_bytes(b"not a directory")
+    elif unsafe == "slot-mode":
+        slot.chmod(0o750)
+    elif unsafe == "slot-symlink":
+        decoy = tmp_path / "decoy"
+        slot.rename(decoy)
+        slot.symlink_to(decoy, target_is_directory=True)
+    elif unsafe == "slot-unreadable":
+        slot.chmod(0o000)
+    elif unsafe == "meta-missing":
+        meta.unlink()
+    elif unsafe == "meta-symlink":
+        (slot / "meta-real.json").write_bytes(b"{}")
+        (slot / "meta-real.json").chmod(0o600)
+        meta.unlink()
+        meta.symlink_to(slot / "meta-real.json")
+    elif unsafe == "meta-hardlink":
+        os.link(meta, slot / "meta-copy.json")
+    elif unsafe == "meta-mode":
+        meta.chmod(0o644)
+    elif unsafe == "meta-directory":
+        meta.unlink()
+        meta.mkdir(mode=0o700)
+    elif unsafe == "project-symlink":
+        project.rename(tmp_path / "project-real")
+        project.symlink_to(tmp_path / "project-real", target_is_directory=True)
+    else:
+        project.rename(tmp_path / "project-moved")
+        project.write_bytes(b"not a directory")
+
+    _assert_corrupt_trees(config)
+
+
+def test_tree_index_check_requires_owned_objects(tmp_path, monkeypatch):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
+    _write_index(workspace, [_record_for(slot / "project")])
+    records = _index_records(workspace)
+    uid = os.getuid()
+    monkeypatch.setattr(project_state.os, "getuid", lambda: uid + 1)
+    roots = {
+        "edits": (tmp_path / "edit", tmp_path / "edit"),
+        "exports": (tmp_path / "export", tmp_path / "export"),
+    }
+    with pytest.raises(ProjectStateCorrupt):
+        project_state.tree_missing_flags(records, roots=roots)
+
+
+@pytest.mark.parametrize("drift", ["move", "symlink", "replace"])
+def test_project_drift_between_observations_exits_2(tmp_path, monkeypatch, capsys, drift):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
+    project = slot / "project"
+    _write_index(workspace, [_record_for(project)])
+
+    observe = project_state._observe_tree
+    calls = 0
+
+    def observe_then_drift(record, root):
+        nonlocal calls
+        observed = observe(record, root)
+        calls += 1
+        if calls == 1:
+            if drift == "move":
+                project.rename(slot / "project-moved")
+            elif drift == "symlink":
+                (tmp_path / "decoy-project").mkdir(mode=0o700)
+                project.rename(tmp_path / "decoy-project" / "project")
+                project.symlink_to(tmp_path / "decoy-project" / "project", target_is_directory=True)
+            else:
+                project.rename(slot / "project-old")
+                project.mkdir(mode=0o700)
+        return observed
+
+    monkeypatch.setattr(project_state, "_observe_tree", observe_then_drift)
+    assert main(["project", "--config", str(config), "trees"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "corrupt or unsafe" in captured.err
+
+
+def test_trees_dangling_configured_root_alias_is_corrupt_not_missing(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    (tmp_path / "edit-alias").symlink_to(tmp_path / "missing-root", target_is_directory=True)
+    aliased = tmp_path / "project-alias.json"
+    aliased.write_text(json.dumps({**json.loads(config.read_text()), "edits": "edit-alias"}))
+    _write_index(workspace, [_record_for(tmp_path / "missing-root" / "molt-tree-alpha" / "project")])
+    _assert_corrupt_trees(aliased)
+
+
+def test_trees_circular_configured_root_alias_is_not_missing(tmp_path):
+    kernel = _binary()
+    _, config = _setup(tmp_path, kernel)
+    (tmp_path / "loop-a").symlink_to(tmp_path / "loop-b")
+    (tmp_path / "loop-b").symlink_to(tmp_path / "loop-a")
+    aliased = tmp_path / "project-alias.json"
+    aliased.write_text(json.dumps({**json.loads(config.read_text()), "edits": "loop-a"}))
+    process = _trees_process(aliased)
+    assert process.returncode != 0
+    assert process.stdout == ""
+
+
+def test_configured_root_alias_repoint_mid_read_is_corrupt(tmp_path, monkeypatch, capsys):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
+    _write_index(workspace, [_record_for(slot / "project")])
+    alias = tmp_path / "edit-alias"
+    alias.symlink_to(tmp_path / "edit", target_is_directory=True)
+    aliased = tmp_path / "project-alias.json"
+    aliased.write_text(json.dumps({**json.loads(config.read_text()), "edits": "edit-alias"}))
+    decoy = tmp_path / "decoy"
+    decoy.mkdir(mode=0o700)
+
+    observe = project_state._observe_tree
+    calls = 0
+
+    def observe_then_repoint(record, roots):
+        nonlocal calls
+        observed = observe(record, roots)
+        calls += 1
+        if calls == 1:
+            alias.unlink()
+            alias.symlink_to(decoy, target_is_directory=True)
+        return observed
+
+    monkeypatch.setattr(project_state, "_observe_tree", observe_then_repoint)
+    assert main(["project", "--config", str(aliased), "trees"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "corrupt or unsafe" in captured.err

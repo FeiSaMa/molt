@@ -11,6 +11,7 @@ import unicodedata
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 from molt.core.hash import canonical_json_bytes, is_sha256_hex, sha256_bytes
@@ -238,6 +239,195 @@ def _read_bytes(directory_fd: int, name: str, limit: int, *, missing_ok: bool = 
     if len(data) > limit:
         raise ProjectStateCorrupt()
     return data
+
+
+_TREE_SLOT_PREFIX = "molt-tree-"
+_TREE_PROJECT_NAME = "project"
+_TREE_META_NAME = "meta.json"
+_TREE_ROLE_ROOT = {"begin": "edits", "read-tree": "exports", "opencode": "exports"}
+
+
+@dataclass(frozen=True)
+class _TreeObservation:
+    """One read-only view of a record's slot, re-observed before reporting."""
+
+    root: tuple
+    slot: tuple | None
+    meta: tuple | None
+    project: tuple | None
+
+    @property
+    def missing(self) -> bool:
+        return (
+            self.root[0] == "missing" or self.slot == ("missing",)
+            or self.project == ("missing",)
+        )
+
+
+def _entry_identity(info: os.stat_result) -> tuple[int, int, int]:
+    return (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
+
+
+def _fstat_entry(fd: int) -> os.stat_result:
+    try:
+        return os.fstat(fd)
+    except OSError:
+        raise ProjectStateCorrupt() from None
+
+
+def _open_canonical(path: Path) -> tuple[tuple, int | None]:
+    """Open an absolute canonical directory without following symbolic links.
+
+    A missing required component is reported only after every ancestor was
+    opened and identified. Any other failure means the binding cannot be
+    verified and is not evidence of a missing tree.
+    """
+    parts = path.parts
+    if not path.is_absolute() or not parts:
+        raise ProjectStateCorrupt()
+    try:
+        fd = os.open(parts[0], _DIR_FLAGS)
+    except OSError:
+        raise ProjectStateCorrupt() from None
+    try:
+        ancestors = [_entry_identity(_fstat_entry(fd))]
+        for index, part in enumerate(parts[1:]):
+            if part in ("", ".", ".."):
+                raise ProjectStateCorrupt()
+            try:
+                child = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                marker = ("missing", tuple(parts[index + 1:]), tuple(ancestors))
+                os.close(fd)
+                fd = -1
+                return marker, None
+            except OSError:
+                raise ProjectStateCorrupt() from None
+            os.close(fd)
+            fd = child
+            ancestors.append(_entry_identity(_fstat_entry(fd)))
+        return ("present", ancestors[-1]), fd
+    except BaseException:
+        if fd >= 0:
+            with suppress(BaseException):
+                os.close(fd)
+        raise
+
+
+def _check_name_binding(name: str, fd: int, parent_fd: int) -> None:
+    try:
+        named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except OSError:
+        raise ProjectStateCorrupt() from None
+    if not os.path.samestat(named, _fstat_entry(fd)):
+        raise ProjectStateCorrupt()
+
+
+def _slot_name(record: dict, root: Path) -> str:
+    tree, meta = record["tree"], record["meta"]
+    slot_dir = os.path.dirname(tree)
+    slot = os.path.basename(slot_dir)
+    root_text = str(root)
+    if (
+        not slot.startswith(_TREE_SLOT_PREFIX) or len(slot) == len(_TREE_SLOT_PREFIX)
+        or os.path.dirname(slot_dir) != root_text
+        or tree != os.path.join(root_text, slot, _TREE_PROJECT_NAME)
+        or meta != os.path.join(root_text, slot, _TREE_META_NAME)
+    ):
+        raise ProjectStateCorrupt()
+    return slot
+
+
+def _observe_project(slot_fd: int) -> tuple:
+    try:
+        fd = os.open(_TREE_PROJECT_NAME, _DIR_FLAGS, dir_fd=slot_fd)
+    except FileNotFoundError:
+        return ("missing",)
+    except OSError:
+        raise ProjectStateCorrupt() from None
+    with _closing_fd(fd):
+        _check_name_binding(_TREE_PROJECT_NAME, fd, slot_fd)
+        return ("present", _entry_identity(_fstat_entry(fd)))
+
+
+def _check_root_binding(canonical: Path, configured: Path) -> None:
+    """Verify the configured root path still resolves to the canonical root.
+
+    A plain path is its own binding. An alias or symlinked component must
+    resolve strictly to the same object directory; a dangling or circular
+    alias, or a re-pointed alias, cannot be verified and is not evidence of a
+    missing tree.
+    """
+    if configured == canonical:
+        return
+    try:
+        resolved = configured.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise ProjectStateCorrupt() from None
+    if resolved != canonical:
+        raise ProjectStateCorrupt()
+
+
+def _observe_tree(record: dict, roots: tuple[Path, Path]) -> _TreeObservation:
+    canonical, configured = roots
+    _check_root_binding(canonical, configured)
+    observation = _observe_tree_at(record, canonical)
+    _check_root_binding(canonical, configured)
+    return observation
+
+
+def _observe_tree_at(record: dict, root: Path) -> _TreeObservation:
+    slot = _slot_name(record, root)
+    root_binding, root_fd = _open_canonical(root)
+    if root_fd is None:
+        return _TreeObservation(root_binding, None, None, None)
+    with _closing_fd(root_fd):
+        _check_entry(_fstat_entry(root_fd), directory=True)
+        try:
+            slot_fd = os.open(slot, _DIR_FLAGS, dir_fd=root_fd)
+        except FileNotFoundError:
+            return _TreeObservation(root_binding, ("missing",), None, None)
+        except OSError:
+            raise ProjectStateCorrupt() from None
+        with _closing_fd(slot_fd):
+            _check_entry(_fstat_entry(slot_fd), directory=True)
+            _check_name_binding(slot, slot_fd, root_fd)
+            slot_binding = ("present", _entry_identity(_fstat_entry(slot_fd)))
+            try:
+                meta_fd = _open_file(slot_fd, _TREE_META_NAME)
+            except FileNotFoundError:
+                raise ProjectStateCorrupt() from None
+            except OSError:
+                raise ProjectStateCorrupt() from None
+            with _closing_fd(meta_fd):
+                _check_name_binding(_TREE_META_NAME, meta_fd, slot_fd)
+                meta_binding = ("present", _entry_identity(_fstat_entry(meta_fd)))
+                project_binding = _observe_project(slot_fd)
+        return _TreeObservation(root_binding, slot_binding, meta_binding, project_binding)
+
+
+def tree_missing_flags(
+    records: list[dict], *, roots: dict[str, tuple[Path, Path]],
+) -> list[bool]:
+    """Validate every index record against its role root and report missing trees.
+
+    ``roots`` maps ``edits`` and ``exports`` to ``(canonical, configured)``
+    path pairs. The whole index is checked before the caller applies any filter
+    or prints output. A record that does not belong to the current canonical
+    roots, a configured root that no longer binds to its canonical root, a slot
+    or metadata object with an unexpected owner, type, mode or link count, and
+    any drift between the first and the closing observation raise
+    ``ProjectStateCorrupt``. Only a required component, slot or ``project/``
+    that a stable parent directory confirms absent counts as missing.
+    """
+    flags = []
+    for record in records:
+        root = roots[_TREE_ROLE_ROOT[record["role"]]]
+        first = _observe_tree(record, root)
+        if first != _observe_tree(record, root):
+            raise ProjectStateCorrupt()
+        flags.append(first.missing)
+    return flags
 
 
 @dataclass
