@@ -39,3 +39,57 @@ The adapter evidence covers the pinned read path. Validation of adapter commit, 
 Observations about third-party access apply only to the recorded runs. Stronger isolation requires a clean environment and filesystem or network namespaces where those boundaries are needed.
 
 See the related contracts for [Version CLI and isolated OpenCode setup](version-cli.md), [Workspace Reader](workspace-reader-contract.md), and [external integration](external-integration.md).
+
+## M2 实测结果（2026-12-01）
+
+本节记录 2026-12-01 在仓库外隔离环境（`HOME`、`XDG_*`、`TMPDIR` 均指向 `/tmp/opencode/m2-adapter-Q2EFk6`，0700）中对 M2-01/02 执行端适配的实测结果。全程未调用模型、未访问真实账号与外部服务、未写真实用户 state。命令、退出码与原始输出逐条落盘，证据见文末。
+
+### 环境
+
+- OpenCode：`opencode v2.4.3`，`/usr/bin/opencode`，sha256 `3438a54faee80495bb4f16cdf38dcf4d0a32ae76009bab2c500e9ca790811040`（前缀 `3438a54f`），`--version` exit 0。
+- Codex：`codex-cli 0.171.0-alpha.13.2`（**alpha 预发布版本**，非稳定版），`/usr/local/bin/codex` → `/usr/lib/chatgpt/resources/codex`，sha256 `13f4960291147ba63dca2508920962f97dccf8710e11cb931125048b5436e9b2`（前缀 `13f49602`），exit 0。
+- 本地状态后端：`/home/feisama/dev/molt/target/debug/molt-kernel`，mtime 2026-11-29 15:33，sha256 `9ed22b176dee439ebfd40b22b13fb880c27137a9f0e093302499ec4df0884164`。构建时仓库 HEAD 为 `f3fad6e`（2026-11-29 15:04），Rust 侧最后一次改动为 `adf1462`（2026-11-29 14:37）；`git diff --stat adf1462..origin/main -- kernel/ crates/ src/ Cargo.toml Cargo.lock` 输出为空，即该二进制与当前 `origin/main` 之间无 Rust 源码漂移。
+
+### OpenCode 深化（无模型路径）
+
+- **固定快照读取**：stderr pin 与 `save` 回执中的 snapshot 一致（`sha256:74a983809c341d2a74684232ae29767b32cae87f66618af17f1c6192c908614d`）；参照树与两次新导出树逐文件一致（`IDENTICAL`）；固定树目录权限 0500、文件 0400，任何写入被拒（`Permission denied`）。
+- **错误处理**：
+  - 无效参数：缺少 `-- run …` / `-- debug …`、`run --server`、`debug agents` 多余参数，三类均 exit 2，stderr 指明具体原因。
+  - 快照不可用：`read-tree` 与 `project opencode -- debug agents` 均 exit 1（fail closed），stderr 为 `error: io_error: No such file or directory (os error 2)`，未指明缺失对象，诊断信息偏弱。
+  - 缺可执行文件：exit 1，且先向 stderr 发出 pin，随后报 `[Errno 2] No such file or directory: …/emptybin/opencode`。对象恢复后同一操作 exit 0，agent 数（8）与 demo 描述不变。
+
+### Codex 单独实测（沙箱层，无模型路径）
+
+在 `$CODEX_HOME/config.toml` 定义 `default_permissions = "ro"` 与 `[permissions.ro] filesystem = {}` 后：
+
+- `codex sandbox -P ro` 读取 `demo.md` exit 0，sha256 `f75faaf6843366016bd62a0801acd89ea98d0e8ea7b17ed48c00f241abb8cc35`，与该次固定树一致（13 个导出树同值）。
+- 写固定树内路径与越界写 `/tmp/oob-test.txt` 均 exit 1，stderr 为 `Read-only file system`，目标文件未生成。
+- `codex exec -s bogus` exit 2，`possible values: read-only, workspace-write, danger-full-access`。
+
+实测约束：`-P` 必须给出已在 config 中定义的 profile，否则报 `default_permissions requires a [permissions] table`；`--sandbox-state-readable-root` 指向非 `/` 根时沙箱内 exec 失败（exit 101 panic），因此读边界只测到 root=`/` 的只读根。
+
+### 未验证项
+
+1. 需要模型调用的 OpenCode 提交状态与未知结果恢复：受管文件修改保存（B2），以及按原 request 查询/恢复（B4）。
+2. `codex exec` 模型驱动读取（`codex exec -s read-only`），本次只测到沙箱运行时。
+3. 两端 `cancel`：需先有模型驱动的运行中 turn。
+4. 两端 `execution_input_attestation`：执行端无该机制（contract 亦记为未验证）。
+5. Codex 未知结果查询/重放：执行端无 request-id 语义，`resume` 只是按 thread UUID 开新 turn。
+
+### 能力矩阵
+
+对照 [adapter contract](../research/adapter-contract.md) 能力矩阵（`docs/research/adapter-contract.md:53-64`）五行。状态取值遵循该节约定；「不支持」仅以 CLI 面为据。
+
+| 语义能力 | OpenCode v2.4.3 | Codex 0.171.0-alpha.13.2 | 依据 |
+| --- | --- | --- | --- |
+| 按原请求查询结果（request_id） | 不支持 | 不支持 | OpenCode 只有 session（`session list/export/import`、`run --session`），Help 中无 request-id 语义；Codex 只有 thread/session UUID（`exec resume <UUID>`）。 |
+| 同请求幂等重放 | 不支持 | 不支持 | 两端 Help 均无重放操作；Codex `resume` 按 UUID 开新 turn，不是原请求重放。 |
+| 确认原请求从未发出 | 不支持 | 不支持 | 无派发身份可查；包装向 `trees.jsonl` 追加的记录字段（`branch`/`snapshot`/`role`/…）不含 request_id 或 dispatch 身份。 |
+| 请求取消并确认生效 | 未验证 | 未验证 | 需模型驱动的运行中 turn；本次只测到 SIGINT 对 CLI 进程的中断，无可查询的取消回执。 |
+| 证明实际消费声明输入 | 未验证 | 未验证 | 执行端无该机制；沙箱读取哈希一致只证明文件可读，不构成输入消费证明。 |
+
+### 证据与边界
+
+证据根：`~/.local/state/molt/work/2026-12-01-m2-adapter/`，目录 0700、文件 0600，24 个证据文件，`INDEX.log` 记录逐个 sha256。
+
+以上结论只覆盖无模型、无副作用的路径（固定快照读取、参数与失败处理、只读沙箱）。**不表示 M2 验收完成**，也不改变 Phase 1 的完成条件；契约层能力矩阵若需变更，另由维护者裁决。
