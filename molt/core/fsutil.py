@@ -13,16 +13,43 @@ from pathlib import Path
 
 from molt.core.write_policy import projection_writes_allowed, v1_read_only
 
+V1_STATE_SIGNATURE = ("runs", "genomes", "ledger", "results", "decisions", "events")
+
+
+def _is_v1_state_root(directory: Path) -> bool:
+    """Only the full six-directory layout identifies a v1 state root."""
+    return all(
+        (entry := directory / name).is_dir() and not entry.is_symlink()
+        for name in V1_STATE_SIGNATURE
+    )
+
+
+def _candidate_directories(path: Path) -> tuple[Path, ...]:
+    """Lexical, resolved and parent-resolved views that a write may touch.
+
+    The parent-resolved view keeps an in-root final symlink recognisable when the
+    write replaces that directory entry instead of following its target.
+    """
+    lexical = path.absolute()
+    resolved = path.resolve(strict=False)
+    parent = path.parent.resolve(strict=False)
+    candidates: list[Path] = []
+    seen: set[str] = set()
+    for candidate in (lexical, *lexical.parents, resolved, *resolved.parents, parent, *parent.parents):
+        key = str(candidate)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(candidate)
+    return tuple(candidates)
+
 
 def _reject_read_only_state(path: Path) -> None:
-    """Reject writes below a v1 state during a kernel-default release."""
+    """Reject writes whose directory entry or link target lies in a v1 state root."""
     if not v1_read_only() or projection_writes_allowed():
         return
-    resolved = path.resolve(strict=False)
-    state_dirs = {"runs", "journal", "generations", "ledger", "events", "archive", "snapshots", "results", "decisions", "proposals", "genomes"}
-    for parent in (resolved, *resolved.parents):
-        if any((parent / name).exists() for name in state_dirs):
-            raise PermissionError("v1 state is read-only during the kernel-default release")
+    path = Path(path)
+    if any(_is_v1_state_root(candidate) for candidate in _candidate_directories(path)):
+        raise PermissionError("v1 state is read-only during the kernel-default release")
 
 
 def reject_v1_state_write() -> None:

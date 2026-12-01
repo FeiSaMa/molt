@@ -13,10 +13,22 @@ from test_v1_compatibility import _write, build_compatibility_fixture
 from molt.cli import main
 from molt.core import write_policy
 from molt.core.events import EventLog, make_event
-from molt.core.fsutil import atomic_write_text
+from molt.core.fsutil import append_line, atomic_write_bytes, atomic_write_text, exclusive_lock
 from molt.core.ledger import Ledger
 from molt.core.store import StateStore
 from molt.kernel_client import KernelClient
+
+V1_SIGNATURE = ("runs", "genomes", "ledger", "results", "decisions", "events")
+
+
+def _v1_fixture(root: Path, *, full: bool = False) -> Path:
+    """Create the six-directory signature, or the full layout via StateStore.ensure."""
+    if full:
+        StateStore(root).ensure()
+    else:
+        for name in V1_SIGNATURE:
+            (root / name).mkdir(parents=True)
+    return root
 
 
 def _tree_snapshot(root: Path) -> tuple:
@@ -58,8 +70,7 @@ def test_kernel_rejects_platform_before_file_or_socket_access(tmp_path, monkeypa
 
 
 def test_v1_writes_are_rejected_even_when_legacy_default_is_patched(tmp_path, monkeypatch, capsys):
-    source = tmp_path / "legacy"
-    build_compatibility_fixture(source)
+    source = _v1_fixture(tmp_path / "legacy")
     (source / "operator-link").symlink_to("runs")
     store = StateStore(source)
     before = _tree_snapshot(source)
@@ -87,6 +98,101 @@ def test_v1_writes_are_rejected_even_when_legacy_default_is_patched(tmp_path, mo
         with pytest.raises(PermissionError):
             mutation()
         assert _tree_snapshot(source) == before
+
+
+def test_shared_write_primitives_reject_full_v1_layout(tmp_path, monkeypatch):
+    root = _v1_fixture(tmp_path / "legacy", full=True)
+    before = _tree_snapshot(root)
+    monkeypatch.setattr(write_policy, "DEFAULT_BACKEND", "kernel")
+
+    def lock():
+        with exclusive_lock(root / "new.lock"):
+            pass
+
+    for mutation in (
+        lambda: atomic_write_bytes(root / "new.bin", b"payload"),
+        lambda: atomic_write_text(root / "new.txt", "payload"),
+        lambda: append_line(root / "runs" / "new.jsonl", "{}\n"),
+        lock,
+    ):
+        with pytest.raises(PermissionError, match="v1 state is read-only"):
+            mutation()
+        assert _tree_snapshot(root) == before
+
+
+def test_state_store_ensure_rejects_empty_root(tmp_path, monkeypatch):
+    root = tmp_path / "empty"
+    root.mkdir()
+    monkeypatch.setattr(write_policy, "DEFAULT_BACKEND", "kernel")
+    with pytest.raises(PermissionError, match="v1 state is read-only"):
+        StateStore(root).ensure()
+    assert list(root.iterdir()) == []
+
+
+def test_partial_layout_with_current_json_allows_writes(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    for name in ("archive", "snapshots", "runs"):
+        (root / name).mkdir(parents=True)
+    (root / "current.json").write_text("{}")
+    monkeypatch.setattr(write_policy, "DEFAULT_BACKEND", "kernel")
+    atomic_write_bytes(root / "note.bin", b"ok")
+    atomic_write_text(root / "note.txt", "ok")
+    append_line(root / "runs" / "log.jsonl", "entry\n")
+    with exclusive_lock(root / "lock") as fd:
+        os.write(fd, b"held")
+    assert (root / "note.bin").read_bytes() == b"ok"
+    assert (root / "note.txt").read_text() == "ok"
+    assert (root / "runs" / "log.jsonl").read_text() == "entry\n"
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink", "dangling-symlink"])
+def test_non_directory_signature_entry_allows_writes(tmp_path, monkeypatch, kind):
+    root = tmp_path / "project"
+    for name in V1_SIGNATURE[1:]:
+        (root / name).mkdir(parents=True)
+    if kind == "file":
+        (root / "runs").write_text("not a directory")
+    elif kind == "symlink":
+        (root / "runs").symlink_to(root / "genomes")
+    else:
+        (root / "runs").symlink_to(root / "missing")
+    monkeypatch.setattr(write_policy, "DEFAULT_BACKEND", "kernel")
+    atomic_write_text(root / "note.txt", "ok")
+    assert (root / "note.txt").read_text() == "ok"
+
+
+def test_alias_into_v1_root_is_rejected(tmp_path, monkeypatch):
+    root = _v1_fixture(tmp_path / "legacy", full=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(root)
+    monkeypatch.setattr(write_policy, "DEFAULT_BACKEND", "kernel")
+    with pytest.raises(PermissionError, match="v1 state is read-only"):
+        atomic_write_text(alias / "note.txt", "blocked")
+    assert not (root / "note.txt").exists()
+
+
+def test_final_symlink_out_of_v1_root_is_rejected(tmp_path, monkeypatch):
+    root = _v1_fixture(tmp_path / "legacy", full=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "note.txt").symlink_to(outside / "target.txt")
+    monkeypatch.setattr(write_policy, "DEFAULT_BACKEND", "kernel")
+    with pytest.raises(PermissionError, match="v1 state is read-only"):
+        atomic_write_text(root / "note.txt", "blocked")
+    assert not (outside / "target.txt").exists()
+    assert (root / "note.txt").is_symlink()
+
+
+def test_external_parent_alias_with_in_root_link_is_rejected(tmp_path, monkeypatch):
+    root = _v1_fixture(tmp_path / "legacy", full=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "state").symlink_to(root)
+    (root / "note.txt").symlink_to(outside / "target.txt")
+    monkeypatch.setattr(write_policy, "DEFAULT_BACKEND", "kernel")
+    with pytest.raises(PermissionError, match="v1 state is read-only"):
+        atomic_write_text(outside / "state" / "note.txt", "blocked")
+    assert not (outside / "target.txt").exists()
 
 
 def test_generic_cli_real_socket_transactions(tmp_path, monkeypatch, capsys):
