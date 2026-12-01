@@ -4,8 +4,8 @@
 
 ## 0. 当前状态（2026-12-01）
 
-- 截至 2026-12-01，GitHub main 为 `aa87e03`。#42 的 Project 树元数据与 `trees` 索引已合并（PR #62）。
-- 近期执行顺序以[长期架构](roadmap/long-term-architecture.md)的“当前执行优先级”为准。Project Governance 收口 → Tree Lifecycle（先定 GC 语义）→ External Harness Conformance → Independent Trial（#34）→ Run Contract（M4）。
+- 当前 main 的最新提交以[main 提交历史](https://github.com/FeiSaMa/molt/commits/main)为准，本文不写死提交 SHA，避免随合并过期。#42 的 Project 树元数据与 `trees` 索引已合并（PR #62）。
+- 近期执行顺序以[长期架构](roadmap/long-term-architecture.md)的“当前执行优先级”为准。Project Governance 收口 → Tree Lifecycle（先定 GC 语义）→ External Harness Conformance → Independent Trial（#34）→ Run Contract（M4）。M2 与 M4 的契约入口分别为[M2 Adapter 契约](research/adapter-contract.md)和[M4 Run Contract](research/run-contract.md)。
 - 下文 R01–R04 是 2026-11-27 的历史执行记录，绑定旧候选 `3e7d01b` 与 run `45972772110`，不得作为当前 main 的 CI 或验收结论。
 
 ## 当前候选包边界
