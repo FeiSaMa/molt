@@ -25,6 +25,25 @@ molt 已能固定 Snapshot。当前尚无正式契约说明某次 Agent Run 使�
 - **R13 Snapshot Reference Requirement** 生命周期与引用管理层必须能识别每个有效 Run Binding 对目标 Snapshot 的有效引用。绑定创建与引用登记必须具备一致性及可恢复语义。已提交 Snapshot 及其 CAS 对象的回收边界沿用 [ADR-0015](../decisions/0015-v2-kernel.md) 的 kernel 契约。[Tree Lifecycle](tree-lifecycle.md) 提案仅负责编辑树和导出树 slot 的保留与回收。
 - **R14** Event History 的顺序与一致性必须可独立验证。若采用 Hash Chain，链本身只能检查所提供记录的内部链接，无法识别整链重写或尾部截断，也无法证明事件所述事实真实发生。待检查区间的覆盖须由可信检查点或独立覆盖证据确认。无法确认覆盖时，依赖该覆盖的判定为 `INDETERMINATE`。
 - **R15 Recovery Capability Enforcement** Run 恢复不得超出所用 Adapter 已声明且经过验证的能力。能力不足时须 fail closed，禁止换新身份绕过。
+- **R16 Immutable Execution Descriptor** Run 绑定除固定 Snapshot 外，还须固定本契约声明的执行输入描述（Execution Descriptor），包括 `config_ref` 身份、执行端（executor）身份与版本、Adapter 修订标识。执行输入描述在 Run 生命周期内不可变。声明输入缺失、可变或无法核验时，须显式报告，在 `input_status` 中标为 `unavailable`，并注明原因及类别（`snapshot`、`config`、`executor`、`adapter`）。首次派发须 fail closed。描述只覆盖本契约声明的输入，环境变量、宿主机状态和未声明依赖均在范围之外。记录只保留不透明引用与摘要，不解释业务语义。
+
+本提案将 R9 的「同一作用域」定义为单个 molt project workspace 所绑定 state 实例的 Run 绑定记录边界。同一 workspace 所绑定的同一 state 实例内，跨分支仍属同一作用域。独立 state 实例中的同名 Run 分别判定。若需跨 project 或跨 state 共享 Run 身份，须另行裁决。
+
+## 身份模型
+
+| 身份 | 语义 | 生效边界 | 恢复规则 |
+| --- | --- | --- | --- |
+| `run_id` | M4 应用层 Run 标识，在 Run 生命周期内稳定。 | 唯一性限于单个 molt project workspace 所绑定 state 实例的 Run 绑定记录边界。 | 一律按原 `run_id` 查询绑定及事件记录并恢复。 |
+| `dispatch_request_id` | 一次执行端请求的稳定标识，供执行端去重与查询。 | 一个 Run 至多有一个活动执行请求身份。与 `run_id` 的映射须持久化。 | 从持久映射取得原 `dispatch_request_id`，仅在适用且已验证的对应能力存在时，才沿用该身份查询或重放。缺少对应能力时禁用该操作；后续按已确认的终态、发出事实和适用能力分支判定。 |
+| `kernel_request_id` | molt 生成提交（generation commit）及经同一 `commit_locked` 路径的 rollback 的幂等键。 | 按 ADR-0026，每次有意新建 generation 都须使用新的 `ts` 和新的 request ID。应用层绑定与引用登记不属于该机制。 | 按原 ID 查询；原参数用于核对结果，以及按本地写入契约恢复或重放。不得用 `run_id` 或 `dispatch_request_id` 代替。应用层绑定与引用登记按自身契约恢复。 |
+| `operation_id` | 由集成层分配的外部业务操作身份，kernel 不解释其语义。 | 取消等独立授权的操作各用独立的 `operation_id`。 | 由集成层按原 `operation_id` 核对相应业务结果。 |
+| 传输层 request id / JSON-RPC id | 关联请求与响应的临时标识。 | 只关联一次连接中的响应。 | 不得作为持久身份用于恢复或去重。 |
+
+`run_id`、`config_ref` 等名称仅用于语义讨论，不表示已存在的字段或编码，也不等同于历史 v1 schema 中的同名字段。
+
+不同身份的字符串可以相同，各自的语义与作用域独立。不得因字符串相同推断身份等价。关联映射缺失且无其他可核验事实时，保持 `unknown`。
+
+本节对本地写入、传输响应和外部业务操作的划分，与外部集成契约对 request ID、JSON-RPC id 和 `operation_id` 的区分一致。[外部集成契约](../operations/external-integration.md)
 
 ## Run 生命周期
 
@@ -69,10 +88,13 @@ Run 身份、Snapshot 绑定和已确定的配置与执行端引用必须持久�
 4. 分支切换、活动指针推进或 rollback 只影响后续解析。运行中 Run 继续引用其原 Snapshot；本地 rollback 不影响已发生的外部副作用。
 5. 并发提交时，Run 只能绑定解析时已确定且已提交的 Snapshot。若解析与提交或分支操作竞争，无法确认对象身份或提交状态，则停止并按原 Run 身份查询。不得用竞争结束后的“最新版本”补位。
 6. 若绑定创建与引用登记部分成功，恢复须按原 Run 标识及原 Snapshot 核对并恢复一致状态，保留可确定的原绑定。两者的一致性未确认时，不得报告有效绑定或发出执行请求。未决引用不得被当作 Snapshot 可回收的依据。
+7. Snapshot 绑定成立时须同时固定并持久化 Execution Descriptor。若 Snapshot 绑定与描述的固定及持久化部分成功，须按原 Run 身份核对并恢复。两者的一致性未确认前，不得报告有效绑定或首次派发。
 
 ## 未知结果与恢复
 
-应用层按原 Run 身份查询和恢复。创建或启动调用的响应未知时，先查询该身份的记录。若 Run 的终态已确认为 `completed`、`failed` 或 `cancelled`，须保留该终态和原绑定（如有），禁止重放或发出执行请求。输入状态与发出状态仍按可核验事实分别报告。只有尚无已确认终态的 Run 才进入 `unknown` 恢复评估。若仍不能判定绑定是否成立，保持 `unknown` 并等待可用证据。确认绑定后，按下述发出状态与能力门槛恢复。若涉及 kernel 写入，仍须按该次写入的原 request ID 与原参数恢复，见 [ADR-0026](../decisions/0026-cross-request-id-dedup.md)。不得换新 Run 身份盲目重试，否则可能形成第二次执行或第二个绑定。
+恢复须按身份域分别核对。使用原 `run_id` 查询应用层绑定与事件记录。仅在适用且已验证的查询能力存在时，使用原 `dispatch_request_id` 查询执行端。使用原 `kernel_request_id` 查询受 ADR-0026 约束的本地提交。缺少适用能力的身份域不得发起查询或重放。
+
+创建或启动调用的响应未知时，先查询原 Run 的记录。若 Run 的终态已确认为 `completed`、`failed` 或 `cancelled`，须保留该终态和原绑定（如有），禁止重放或发出执行请求。输入状态与发出状态仍按可核验事实分别报告。只有尚无已确认终态的 Run 才进入 `unknown` 恢复评估。若仍不能判定绑定是否成立，保持 `unknown` 并等待可用证据。确认绑定后，按下述发出状态与能力门槛恢复。若涉及生成提交或经同一 `commit_locked` 路径的 rollback，按原 ID 查询；原参数用于核对结果，以及按本地写入契约恢复或重放。应用层绑定与引用登记按自身契约恢复。不得换新 Run 身份盲目重试，否则可能形成第二次执行或第二个绑定。[本地提交契约（ADR-0026）](../decisions/0026-cross-request-id-dedup.md)
 
 恢复流程应区分以下情形：
 
@@ -104,10 +126,19 @@ M2 Adapter 负责声明所支持的能力、适用的 Adapter 版本及验证状
 
 - 对应 Snapshot 的已提交记录，用于核对绑定对象的提交状态。
 - 内容清单或摘要及对应的输入，用于核对输入内容与绑定 Snapshot 是否一致。
+- 绑定的 Execution Descriptor 及其配置引用、执行端身份与版本、Adapter 修订标识的核验材料，用于核对描述不可变。
 
 若声明有关联的 Evidence 或 Artifact，应可从记录追到对应材料并核对其摘要。材料缺失应明确显示。
 
 这能复核本地声明的输入绑定及材料关联，不等于证明某执行端实际运行、使用了这些输入或产生了所述结果。执行真实性需要独立的可信执行证据与信任边界，不由本提案提供。
+
+### 证据域与检查点
+
+kernel audit 检查 kernel 管理的对象、generation、非 generation 日志条目及其载荷、state 身份与待恢复事务。checkpoint 锚定 kernel 日志前缀与当前 generation。二者都只覆盖 kernel 管理的本地状态，可作为 Snapshot 提交状态及对象与日志一致性的本地证据。Run 对 Snapshot 的有效引用与 Run 事件覆盖仍须凭应用层证据单独核验，不由 kernel audit 或 checkpoint 证明。[ADR-0015](../decisions/0015-v2-kernel.md)
+
+应用层 Run Event History 属于独立证据域。kernel 链校验通过不能代替 Run 事件记录或其覆盖证据。`molt audit` 与 `trees.jsonl` 各自单独均不构成 Run Event History。
+
+可信检查点须由可识别主体提供，且验证方须能独立确认其覆盖待检查区间。若使用完整导出的边界锚，该锚本身须有独立可信依据，且验证方须能独立确认其覆盖待检查区间。导出方自行生成、无法独立确认覆盖范围的锚不足为凭。Hash Chain 只能检查所提供记录的内部链接，无法证明事件真实性。有可信边界锚时，可据此检查截断。缺少独立可信依据或无法确认覆盖时，依赖该覆盖的判定为 `INDETERMINATE`。
 
 ### 独立验证器
 
@@ -115,7 +146,7 @@ Phase A 先定义契约测试向量、各向量提供的材料及预期判定。
 
 | 测试向量 | 预期判定 |
 | --- | --- |
-| 合法绑定，Snapshot 内容、有效引用和所需 Event History 均可核验，且用于核验唯一性的证据覆盖同一作用域内该 Run 的完整绑定历史 | `PASS` |
+| 合法绑定，Snapshot 内容、有效引用、不可变的 Execution Descriptor 和所需 Event History 均可核验，且用于核验唯一性的证据覆盖同一作用域内该 Run 的完整绑定历史 | `PASS` |
 | 输入内容与绑定 Snapshot 的 digest 不匹配 | `FAIL` |
 | 同一作用域、同一 Run 标识出现相互冲突的成功绑定 | `FAIL` |
 | 同一作用域、同一 Run 存在两次独立成功绑定，即使目标 Snapshot 相同 | `FAIL` |
@@ -124,6 +155,11 @@ Phase A 先定义契约测试向量、各向量提供的材料及预期判定。
 | 可确认 Event History 已完整覆盖待检查区间，但缺少必要事件 | `FAIL` |
 | 缺少必要事件，且无法确认 Event History 覆盖待检查区间 | `INDETERMINATE` |
 | Hash Chain 内部链接校验通过，但可信检查点或独立覆盖证据不足以确认待检查区间的覆盖 | `INDETERMINATE` |
+| kernel audit 通过，但无应用层 Run Event History 的覆盖证据 | `INDETERMINATE` |
+| 证据证实已发布的有效绑定缺少 Execution Descriptor，或其 Execution Descriptor 指向可变引用 | `FAIL` |
+| Execution Descriptor 复核材料不足，无法核验 | `INDETERMINATE` |
+
+独立复核的材料不足不改变 Run controller 的职责，首次派发前若无法在受控材料下核验 Execution Descriptor 的不可变性，仍须拒绝首次派发。
 
 Phase B 待契约稳定后再考虑独立 CLI 或验证器，从契约和提供的材料独立推导结果，不复用被验证对象的内部判断。这是验证方向，当前提案不承诺实现 `molt run verify`。Phase A 与 Phase B 是验证工作顺序，与路线图阶段的进入条件无关。
 
@@ -152,6 +188,9 @@ Phase B 待契约稳定后再考虑独立 CLI 或验证器，从契约和提供�
 - Adapter 只有未经验证、版本不匹配或适用范围不足的能力声明时，禁止据此查询、重放、确认未发出或取消。Run 已有已确认的 `completed`、`failed` 或 `cancelled` 终态时，即使发出状态仍未知、`idempotent_replay` 适用且已验证、首次派发前置条件均已核验通过，也须保留终态并验证没有重放或新增执行请求。只有尚无已确认终态的 Run 才进入 `unknown` 恢复评估。此时若发出状态仍未知且无适用的已验证 `idempotent_replay`，即使首次派发前置条件均已核验通过，也须保持 `unknown`，禁止发送或更换请求身份（R15）。
 - 在 Dispatch Intent 持久化前和后分别使已绑定的 Snapshot 校验失败。验证尚无已确认终态、原绑定及其引用有效且确认未发出时，均保留原绑定并报告 `run_status=bound`、`input_status=unavailable`、`dispatch_status=not_sent`，且无请求发出。
 - 已确认 `completed`、`failed` 或 `cancelled` 等终态后损坏 Snapshot，验证终态保持原值，单独报告 `input_status=unavailable` 及原因。覆盖请求确认未发出的 `failed` 或 `cancelled`，此时 `dispatch_status` 仍为 `not_sent`。输入修复后仍保留原终态。执行请求可能已发出且终态未确认时，按执行证据分别观察到 `running` 或 `unknown`，禁止重启。
+- Execution Descriptor 可变或缺失时仍尝试启动，应报告不可用并拒绝首次派发（R16）。
+- 用 `kernel_request_id` 冒充 `dispatch_request_id` 恢复执行端请求，应判为违反身份模型。
+- 将 kernel audit 通过当作 Run 事件覆盖证据，且无独立覆盖证据时，依赖该覆盖的判定应为 `INDETERMINATE`。
 
 ## 非目标
 
@@ -165,7 +204,7 @@ Phase B 待契约稳定后再考虑独立 CLI 或验证器，从契约和提供�
 
 ## 待裁决
 
-- Run 标识由谁生成、归谁管理，唯一性作用域如何划定，以及跨进程重试时如何保持稳定。
+- Run 标识由谁生成、归谁管理，以及是否需要跨 project 或跨 state 共享 Run 身份。
 - 如何判定 Snapshot 身份与不可变内容的对应关系，以及独立复核需要哪些材料。
 - 执行端身份需要记录到何种粒度。
 - 配置引用覆盖哪些配置来源，如何表达其确定性。
@@ -186,6 +225,8 @@ Phase B 待契约稳定后再考虑独立 CLI 或验证器，从契约和提供�
 - 在 Intent 持久化前后、请求发出后及回执确认前分别中断，核验派发前置条件、原身份恢复与能力门槛。验证已有已确认的 `completed`、`failed` 或 `cancelled` 终态时，保留终态且没有重放或新增执行请求，即使发出状态未知或具备适用且已验证的幂等能力。只有尚无已确认终态的 Run 才进入 `unknown` 恢复评估。发出状态仍未知时，缺少适用的已验证幂等能力或首次派发前置条件未全部通过，均应保持 `unknown`，且恢复期间未新增执行请求。已确认发出时，分别验证凭执行端证据按适用且已验证的查询或幂等能力恢复已有执行，以及可能首次交付输入的重放必须重新通过全部首次派发前置条件。
 - 绑定创建与引用登记任一步部分成功时，恢复沿用原 Run 与 Snapshot。生命周期管理层可识别恢复后的有效引用，未决期间无有效绑定发布、无 dispatch。
 - 独立核验 Event History 的顺序与一致性，按测试向量区分 `PASS`、`FAIL`、`INDETERMINATE`。输入绑定校验通过时，实际消费仍单独判定。
+- 验证 `run_id` 与 `dispatch_request_id` 的映射可持久化并可由恢复者取得。恢复时按各身份域分别核对原身份与可核验事实。
+- 验证 Execution Descriptor 在 Run 生命周期内不可变，输入缺失、可变或无法核验时报告 `input_status=unavailable` 及具体类别，并阻止首次派发。
 - 观察到 Snapshot 缺失或损坏时，三个状态维度可分别核对，保留原绑定及已确认的执行事实。尚无已确认终态、原绑定及其引用已确认有效且请求确认未发出时，输入不可用应报告 `bound`、`unavailable`、`not_sent`，无请求发出。终态已确认时，保留该终态，单独报告输入不可用，发出状态按可核验事实报告。请求可能已发出且终态未确认时，保持有证据支持的 `running` 或 `unknown`，无换绑或重启。
 - 默认行为与旧状态保持不变。
 - 验收不要求且不包含 schema 或 kernel 变更。
