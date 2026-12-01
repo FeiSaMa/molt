@@ -168,7 +168,7 @@ jobs:
               (cd "$RUNNER_TEMP/artifacts/baseline" && sha256sum -c SHA256SUMS)
               (cd "$RUNNER_TEMP/artifacts/candidate" && sha256sum -c SHA256SUMS)
               apt-get update
-              apt-get install -y ca-certificates
+              apt-get install -y ca-certificates jq
               baseline=$(find "$RUNNER_TEMP/artifacts/baseline" -name '*.deb' -print -quit)
               candidate=$(find "$RUNNER_TEMP/artifacts/candidate" -name '*.deb' -print -quit)
               apt-get install -y "$baseline"
@@ -180,7 +180,7 @@ jobs:
             rpm)
               (cd "$RUNNER_TEMP/artifacts/baseline" && sha256sum -c SHA256SUMS)
               (cd "$RUNNER_TEMP/artifacts/candidate" && sha256sum -c SHA256SUMS)
-              dnf install -y dnf-plugins-core
+              dnf install -y dnf-plugins-core jq diffutils
               baseline=$(find "$RUNNER_TEMP/artifacts/baseline" -name '*.rpm' -print -quit)
               candidate=$(find "$RUNNER_TEMP/artifacts/candidate" -name '*.rpm' -print -quit)
               dnf install -y "$baseline"
@@ -191,7 +191,7 @@ jobs:
               ;;
             arch)
               (cd "$RUNNER_TEMP/artifacts" && sha256sum -c SHA256SUMS)
-              pacman -Syu --noconfirm --needed
+              pacman -Syu --noconfirm --needed jq diffutils
               baseline=$(for package in "$RUNNER_TEMP/artifacts"/*.pkg.tar.zst; do
                 if bsdtar -xOf "$package" .PKGINFO | grep -qx 'pkgname = molt' \
                   && bsdtar -xOf "$package" .PKGINFO | grep -qx 'pkgver = 1.2.0rc9-1'; then
@@ -238,6 +238,14 @@ jobs:
           MOLT_KERNEL_BACKEND=kernel MOLT_KERNEL_STATE="$state/kernel" \
             molt --root "$state/project" doctor
           molt-tui --selftest --width 80 --height 24
+          if ! TMPDIR=/tmp bash /usr/share/molt/examples/project-workspace.sh \
+            /usr/bin/molt /usr/bin/molt-kernel >"$RUNNER_TEMP/example.log" 2>&1 \
+            || ! grep -Fq 'Audit reason: Use the full report format' "$RUNNER_TEMP/example.log" \
+            || ! grep -qx 'full' "$RUNNER_TEMP/example.log" \
+            || ! grep -qx 'short' "$RUNNER_TEMP/example.log"; then
+            tail -40 "$RUNNER_TEMP/example.log"
+            exit 1
+          fi
 
           case "$FORMAT" in
             deb) apt-get remove -y molt ;;
