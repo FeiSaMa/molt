@@ -10,7 +10,10 @@ cli=$(realpath -e -- "$1")
 kernel=$(realpath -e -- "$2")
 test -x "$cli"
 test -x "$kernel"
-command -v jq >/dev/null
+if ! command -v jq >/dev/null; then
+  printf 'Required command not found: jq\n' >&2
+  exit 2
+fi
 if ! command -v diff >/dev/null; then
   printf 'Required command not found: diff (diffutils)\n' >&2
   exit 2
@@ -23,7 +26,13 @@ printf 'Demo directory: %s\n' "$base"
 v() { "$cli" version --workspace "$base/w" "$@"; }
 p() { "$cli" project --config "$base/project.json" "$@"; }
 
-v init --kernel "$kernel" --synthetic
+if ! v init --kernel "$kernel" --synthetic 2>"$base/init.err"; then
+  printf 'Workspace initialization failed. See %s\n' "$base/init.err" >&2
+  exit 1
+fi
+if [[ -s "$base/init.err" ]]; then
+  cat "$base/init.err" >&2
+fi
 "$cli" version --workspace "$base/w" serve --kernel "$kernel" >"$base/kernel.log" 2>&1 &
 kernel_pid=$!
 cleanup() {
