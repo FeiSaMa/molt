@@ -7,6 +7,8 @@ on:
       - "PKGBUILD"
       - "packaging/native/**"
       - "packaging/release/**"
+      - "examples/project-reader.mjs"
+      - "examples/project-workspace.sh"
       - "pyproject.toml"
       - "uv.lock"
       - "Cargo.lock"
@@ -19,6 +21,8 @@ on:
       - "PKGBUILD"
       - "packaging/native/**"
       - "packaging/release/**"
+      - "examples/project-reader.mjs"
+      - "examples/project-workspace.sh"
       - "pyproject.toml"
       - "uv.lock"
       - "Cargo.lock"
@@ -196,8 +200,11 @@ jobs:
                 fi
               done)
               candidate=$(for package in "$RUNNER_TEMP/artifacts"/*.pkg.tar.zst; do
-                if bsdtar -xOf "$package" .PKGINFO | grep -qx 'pkgname = molt' \
-                  && bsdtar -xOf "$package" .PKGINFO | grep -q '^pkgver = 1.2.0rc10+git'; then
+                if bsdtar -xOf "$package" .PKGINFO | awk -F ' = ' '
+                  $1 == "pkgname" { name = $2 }
+                  $1 == "pkgver" { version = $2 }
+                  END { exit !(name == "molt" && version != "" && version != "1.2.0rc9-1") }
+                '; then
                   printf '%s\n' "$package"
                   break
                 fi
@@ -220,6 +227,10 @@ jobs:
           test -x /usr/bin/molt-tui
           test -f /usr/lib/molt/molt-python.whl
           test -f /usr/lib/systemd/user/molt-kernel.service
+          test -f /usr/share/molt/examples/project-workspace.sh
+          test "$(stat -c '%a' /usr/share/molt/examples/project-workspace.sh)" = 755
+          test -f /usr/share/molt/examples/project-reader.mjs
+          test "$(stat -c '%a' /usr/share/molt/examples/project-reader.mjs)" = 644
           molt --help
           state="$RUNNER_TEMP/package-state"
           mkdir -p "$state"
@@ -234,7 +245,9 @@ jobs:
             arch) pacman -R --noconfirm molt ;;
           esac
           for path in /usr/bin/molt /usr/bin/molt-kernel /usr/bin/molt-tui \
-            /usr/lib/molt/molt-python.whl /usr/lib/systemd/user/molt-kernel.service; do
+            /usr/lib/molt/molt-python.whl /usr/lib/systemd/user/molt-kernel.service \
+            /usr/share/molt/examples/project-workspace.sh \
+            /usr/share/molt/examples/project-reader.mjs; do
             test ! -e "$path"
           done
           test "$(cat "$HOME/.local/share/molt/user-data")" = 'keep-me'

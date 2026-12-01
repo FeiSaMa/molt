@@ -27,7 +27,8 @@ config="$build_dir/nfpm.yaml"
 sed "s|\${STAGE}|$stage|g; s|\${VERSION}|$version|g" \
   "$repo_root/packaging/native/nfpm.yaml" >"$config"
 mkdir -p "$stage/usr/bin" "$stage/usr/lib/molt" \
-  "$stage/usr/lib/systemd/user" "$stage/usr/share/doc/molt" "$stage/usr/share/licenses/molt"
+  "$stage/usr/lib/systemd/user" "$stage/usr/share/doc/molt" "$stage/usr/share/licenses/molt" \
+  "$stage/usr/share/molt/examples"
 git -C "$repo_root" rev-parse HEAD >"$stage/usr/share/doc/molt/SOURCE_COMMIT"
 chmod 0644 "$stage/usr/share/doc/molt/SOURCE_COMMIT"
 export PYTHONDONTWRITEBYTECODE=1
@@ -43,6 +44,8 @@ install -m 0755 "$repo_root/packaging/native/molt" "$stage/usr/bin/molt"
 install -m 0755 "$rust_target/molt-kernel" "$rust_target/molt-tui" "$stage/usr/bin/"
 install -m 0644 "$build_dir"/molt-*.whl "$stage/usr/lib/molt/molt-python.whl"
 install -m 0644 "$repo_root/packaging/native/molt-kernel.service" "$stage/usr/lib/systemd/user/"
+install -m 0755 "$repo_root/examples/project-workspace.sh" "$stage/usr/share/molt/examples/"
+install -m 0644 "$repo_root/examples/project-reader.mjs" "$stage/usr/share/molt/examples/"
 sed "s|@VERSION@|$version|g" "$repo_root/packaging/native/README.installed.md" \
   >"$build_dir/README.md"
 install -m 0644 "$build_dir/README.md" "$stage/usr/share/doc/molt/README.md"
