@@ -56,6 +56,7 @@ REQUIRE_REAL = os.environ.get("MOLT_REQUIRE_REAL_HARNESS") == "1"
 PROBE_TIMEOUT = 15
 HARNESS_TIMEOUT = 60
 PIN_LINE_PREFIX = '{"snapshot":'
+ARMED_KEYS = frozenset({"pid", "cwd", "argv", "home"})
 _HARNESS_BINARIES = ("opencode", "codex")
 _ISOLATION_BINARIES = ("bwrap", "unshare", "ip", "capsh")
 
@@ -161,15 +162,49 @@ def _find_process(marker: str, timeout: float = PROBE_TIMEOUT) -> int:
     raise AssertionError(f"no host process references {marker}")
 
 
-def _wait_file(path: Path, process: subprocess.Popen, timeout: float) -> None:
+def parse_armed(text: str) -> dict[str, str] | None:
+    """Parse the gate handshake, or ``None`` until it is complete.
+
+    The wrapper publishes ``armed.txt`` with an atomic rename, but the reader
+    still must not trust a path that merely exists: a previous run may have
+    left a stray file, and a filesystem may expose the in-flight temporary
+    name.  Only the exact key set with a non-empty value for every key counts.
+    """
+    armed: dict[str, str] = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition("=")
+        if not separator or key in armed:
+            return None
+        armed[key] = value
+    if armed.keys() != ARMED_KEYS or not all(armed.values()):
+        return None
+    return armed
+
+
+def _read_complete_armed(path: Path) -> dict[str, str] | None:
+    try:
+        return parse_armed(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _wait_file(path: Path, process: subprocess.Popen, timeout: float) -> dict[str, str]:
+    """Wait until ``path`` holds the complete gate handshake.
+
+    ``Path.exists()`` is not enough: the four lines are only usable once the
+    whole key set is present, so poll the parsed content instead of a fixed
+    sleep.  Completion is checked before the exit status so a process that
+    armed and then exited still yields its handshake.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if path.exists():
-            return
+        armed = _read_complete_armed(path)
+        if armed is not None:
+            return armed
         if process.poll() is not None:
-            raise AssertionError(f"process exited before {path.name}")
+            raise AssertionError(f"process exited before {path.name} was complete")
         time.sleep(0.005)
-    raise AssertionError(f"timed out waiting for {path.name}")
+    raise AssertionError(f"timed out waiting for a complete {path.name}")
 
 
 def _remount_flag(item: Remount) -> str:
@@ -936,12 +971,15 @@ class Gate:
         self.wrapper.write_text(
             "#!/bin/sh\n"
             "set -eu\n"
+            'armed_tmp="$GATE_ARMED.tmp.$$"\n'
+            'trap \'rm -f "$armed_tmp"\' EXIT\n'
             "{\n"
             '    printf "pid=%s\\n" "$$"\n'
             '    printf "cwd=%s\\n" "$PWD"\n'
             '    printf "argv=%s\\n" "$*"\n'
             '    printf "home=%s\\n" "${HOME:-}"\n'
-            '} > "$GATE_ARMED"\n'
+            '} > "$armed_tmp"\n'
+            'mv "$armed_tmp" "$GATE_ARMED"\n'
             "i=0\n"
             'while [ ! -e "$GATE_RELEASE" ]; do\n'
             "    i=$((i + 1))\n"
@@ -964,9 +1002,15 @@ class Gate:
     def release_gate(self) -> None:
         self.release.write_text("release\n", encoding="utf-8")
 
-    def read_armed(self) -> dict:
-        lines = self.armed.read_text(encoding="utf-8").splitlines()
-        return dict(line.split("=", 1) for line in lines if "=" in line)
+    def read_armed(self, timeout: float = PROBE_TIMEOUT) -> dict[str, str]:
+        """Return the complete handshake, retrying until ``timeout``."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            armed = _read_complete_armed(self.armed)
+            if armed is not None:
+                return armed
+            time.sleep(0.005)
+        raise AssertionError(f"gate handshake never completed: {self.armed}")
 
 
 class KernelServer:
