@@ -323,6 +323,28 @@ def _check_name_binding(name: str, fd: int, parent_fd: int) -> None:
         raise ProjectStateCorrupt()
 
 
+def _check_name_absent(name: str, parent_fd: int) -> None:
+    """Require ``name`` to remain absent under a stably bound parent."""
+    try:
+        os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise ProjectStateCorrupt() from None
+    raise ProjectStateCorrupt()
+
+
+def _recheck_canonical(path: Path, binding: tuple) -> None:
+    """Re-open the canonical root and require the same binding at round end."""
+    again, fd = _open_canonical(path)
+    try:
+        if again != binding:
+            raise ProjectStateCorrupt()
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def _slot_name(record: dict, root: Path) -> str:
     tree, meta = record["tree"], record["meta"]
     slot_dir = os.path.dirname(tree)
@@ -351,20 +373,36 @@ def _observe_project(slot_fd: int) -> tuple:
 
 
 def _check_root_binding(canonical: Path, configured: Path) -> None:
-    """Verify the configured root path still resolves to the canonical root.
+    """Verify the configured root path still binds to the canonical root.
 
-    A plain path is its own binding. An alias or symlinked component must
-    resolve strictly to the same object directory; a dangling or circular
-    alias, or a re-pointed alias, cannot be verified and is not evidence of a
-    missing tree.
+    The final component may legitimately be absent: a stable, strictly
+    resolved parent then confirms that the configured path names the same
+    location as the canonical root. Only the parent is resolved strictly, so
+    plain ``..`` paths and valid ancestor aliases still report a missing tree
+    instead of corruption. A dangling or circular alias, an alias re-pointed
+    during the read, or a final object whose identity differs from the
+    canonical root is corruption.
     """
     if configured == canonical:
         return
     try:
-        resolved = configured.resolve(strict=True)
+        parent = configured.parent.resolve(strict=True)
     except (OSError, RuntimeError):
         raise ProjectStateCorrupt() from None
-    if resolved != canonical:
+    candidate = parent / configured.name
+    if candidate == canonical:
+        return
+    try:
+        info = os.stat(candidate)
+    except FileNotFoundError:
+        raise ProjectStateCorrupt() from None
+    except OSError:
+        raise ProjectStateCorrupt() from None
+    try:
+        canonical_info = os.stat(canonical)
+    except OSError:
+        raise ProjectStateCorrupt() from None
+    if not os.path.samestat(info, canonical_info):
         raise ProjectStateCorrupt()
 
 
@@ -380,12 +418,16 @@ def _observe_tree_at(record: dict, root: Path) -> _TreeObservation:
     slot = _slot_name(record, root)
     root_binding, root_fd = _open_canonical(root)
     if root_fd is None:
+        _recheck_canonical(root, root_binding)
         return _TreeObservation(root_binding, None, None, None)
     with _closing_fd(root_fd):
         _check_entry(_fstat_entry(root_fd), directory=True)
         try:
             slot_fd = os.open(slot, _DIR_FLAGS, dir_fd=root_fd)
         except FileNotFoundError:
+            # A stable parent must confirm the absent slot at round end too.
+            _recheck_canonical(root, root_binding)
+            _check_name_absent(slot, root_fd)
             return _TreeObservation(root_binding, ("missing",), None, None)
         except OSError:
             raise ProjectStateCorrupt() from None
@@ -403,6 +445,17 @@ def _observe_tree_at(record: dict, root: Path) -> _TreeObservation:
                 _check_name_binding(_TREE_META_NAME, meta_fd, slot_fd)
                 meta_binding = ("present", _entry_identity(_fstat_entry(meta_fd)))
                 project_binding = _observe_project(slot_fd)
+                # Every round re-checks the full chain after the deepest read.
+                # The slot name is re-bound after the metadata and project
+                # observations, so an old descriptor cannot hide a moved slot.
+                _recheck_canonical(root, root_binding)
+                _check_entry(_fstat_entry(root_fd), directory=True)
+                _check_entry(_fstat_entry(slot_fd), directory=True)
+                _check_name_binding(slot, slot_fd, root_fd)
+                _check_entry(_fstat_entry(meta_fd))
+                _check_name_binding(_TREE_META_NAME, meta_fd, slot_fd)
+                if _observe_project(slot_fd) != project_binding:
+                    raise ProjectStateCorrupt()
         return _TreeObservation(root_binding, slot_binding, meta_binding, project_binding)
 
 

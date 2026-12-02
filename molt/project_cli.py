@@ -131,6 +131,11 @@ def add_project_parser(commands) -> None:
     opencode.add_argument("arguments", nargs=argparse.REMAINDER)
 
 
+def _write_stderr(data: bytes) -> int:
+    """Unbuffered best-effort stderr write used by CLI warning paths."""
+    return os.write(2, data)
+
+
 def _fingerprints(contents: dict[str, bytes]) -> dict[str, str]:
     return {name: sha256_bytes(data) for name, data in contents.items()}
 
@@ -189,7 +194,9 @@ class Project:
             if key == "workspace":
                 paths.append(path)
             else:
-                configured[key] = path.absolute()
+                # Keep the configured spelling, but collapse lexical `..` so
+                # the missing-root check does not depend on a strict resolve.
+                configured[key] = Path(os.path.normpath(path.absolute()))
                 paths.append(path.resolve(strict=not allow_missing_roots))
         for i, path in enumerate(paths):
             if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths[:i]):
@@ -471,11 +478,22 @@ class Project:
             self.tree_warnings.append(warning)
 
     def emit_tree_warnings(self) -> None:
-        """Write each queued warning once; a failing stderr never fails the command."""
-        for warning in self.tree_warnings:
+        """Write each queued warning once; a failing stderr never fails the command.
+
+        This path is deliberately unbuffered: the process may exec a harness or
+        exit immediately afterwards, so buffered stderr has no guaranteed flush.
+        """
+        warnings, self.tree_warnings = self.tree_warnings, []
+        if sys.stderr is None:
+            return
+        for warning in warnings:
+            data = memoryview((warning + "\n").encode("utf-8"))
             try:
-                sys.stderr.write(warning + "\n")
-                sys.stderr.flush()
+                while data:
+                    written = _write_stderr(bytes(data))
+                    if written <= 0:
+                        return
+                    data = data[written:]
             except (OSError, ValueError):
                 return
 

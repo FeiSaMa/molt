@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from test_kernel_transactions import _binary, _server
 from test_project_cli import _project, _setup
+from test_version_cli import _cli
 
 from molt import project_cli, project_state, version_cli
 from molt.cli import main
@@ -152,7 +153,7 @@ def test_read_tree_writes_metadata_and_keeps_output_shape(tmp_path, monkeypatch,
     }
 
 
-def test_opencode_writes_metadata_and_keeps_output_shape(tmp_path, monkeypatch, capsys):
+def test_opencode_writes_metadata_and_keeps_output_shape(tmp_path, monkeypatch, capfd):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     launches = []
@@ -170,7 +171,7 @@ def test_opencode_writes_metadata_and_keeps_output_shape(tmp_path, monkeypatch, 
             "--label", "job", "--task", "task", "--session", "s1", "--", "run", "demo",
         ]) == 0
 
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     result = json.loads(captured.out)
     assert json.loads(captured.err) == result
     tree = Path(result["tree"])
@@ -295,7 +296,7 @@ def test_tree_index_contention_reports_warning_and_keeps_tree(tmp_path):
 
 
 @pytest.mark.parametrize("limit", ["MAX_TREE_RECORDS", "MAX_STATE_BYTES"])
-def test_tree_index_capacity_skip_reports_warning(tmp_path, monkeypatch, capsys, limit):
+def test_tree_index_capacity_skip_reports_warning(tmp_path, monkeypatch, capfd, limit):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     index = _index(workspace)
@@ -311,7 +312,7 @@ def test_tree_index_capacity_skip_reports_warning(tmp_path, monkeypatch, capsys,
         with monkeypatch.context() as patch:
             patch.setattr(project_state, limit, maximum)
             assert main(["project", "--config", str(config), "begin", "--label", "degraded"]) == 0
-        captured = capsys.readouterr()
+        captured = capfd.readouterr()
         result = json.loads(captured.out)
         assert (Path(result["edit"]) / "opencode.json").read_bytes() == b"version one"
         warnings = _warning_lines(captured.err)
@@ -326,7 +327,7 @@ def test_tree_index_capacity_skip_reports_warning(tmp_path, monkeypatch, capsys,
 
 @pytest.mark.parametrize("role", ["begin", "read-tree", "opencode"])
 @pytest.mark.parametrize("error", [OSError, ProjectStateCorrupt], ids=["oserror", "corrupt"])
-def test_tree_metadata_failure_reports_unattempted_append(tmp_path, monkeypatch, capsys, role, error):
+def test_tree_metadata_failure_reports_unattempted_append(tmp_path, monkeypatch, capfd, role, error):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     index = _index(workspace)
@@ -359,7 +360,7 @@ def test_tree_metadata_failure_reports_unattempted_append(tmp_path, monkeypatch,
             assert main([
                 "project", "--config", str(config), role, "--label", "degraded", *arguments,
             ]) == 0
-        captured = capsys.readouterr()
+        captured = capfd.readouterr()
         result = json.loads(captured.out)
 
     assert attempts == []
@@ -380,7 +381,7 @@ def test_tree_metadata_failure_reports_unattempted_append(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("error", [OSError, ProjectStateCorrupt], ids=["oserror", "corrupt"])
-def test_tree_index_append_error_reports_unconfirmed(tmp_path, monkeypatch, capsys, error):
+def test_tree_index_append_error_reports_unconfirmed(tmp_path, monkeypatch, capfd, error):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     index = _index(workspace)
@@ -398,7 +399,7 @@ def test_tree_index_append_error_reports_unconfirmed(tmp_path, monkeypatch, caps
         with monkeypatch.context() as patch:
             patch.setattr(project_state.ProjectState, "append_tree", fail)
             assert main(["project", "--config", str(config), "begin", "--label", "degraded"]) == 0
-        captured = capsys.readouterr()
+        captured = capfd.readouterr()
         result = json.loads(captured.out)
 
     warnings = _warning_lines(captured.err)
@@ -411,7 +412,7 @@ def test_tree_index_append_error_reports_unconfirmed(tmp_path, monkeypatch, caps
     assert [record["label"] for record in _project(config, "trees")] == ["indexed"]
 
 
-def test_tree_index_append_persisted_then_error_does_not_claim_absent(tmp_path, monkeypatch, capsys):
+def test_tree_index_append_persisted_then_error_does_not_claim_absent(tmp_path, monkeypatch, capfd):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     index = _index(workspace)
@@ -428,7 +429,7 @@ def test_tree_index_append_persisted_then_error_does_not_claim_absent(tmp_path, 
         with monkeypatch.context() as patch:
             patch.setattr(project_state.ProjectState, "append_tree", append_then_fail)
             assert main(["project", "--config", str(config), "begin", "--label", "degraded"]) == 0
-        captured = capsys.readouterr()
+        captured = capfd.readouterr()
         result = json.loads(captured.out)
 
     warnings = _warning_lines(captured.err)
@@ -440,57 +441,130 @@ def test_tree_index_append_persisted_then_error_does_not_claim_absent(tmp_path, 
     assert [record["label"] for record in _project(config, "trees")] == ["indexed", "degraded"]
 
 
-@pytest.mark.parametrize("operation", ["write", "flush"], ids=["write", "flush"])
-def test_tree_warning_stream_failure_keeps_result(tmp_path, monkeypatch, capsys, operation):
+@pytest.mark.parametrize("error", [OSError("synthetic stderr write failure"),
+                                   ValueError("synthetic stderr write failure")],
+                         ids=["oserror", "valueerror"])
+def test_tree_warning_stream_failure_keeps_result(tmp_path, monkeypatch, capfd, error):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     index = _index(workspace)
-    stream = _FailingStream(operation)
+    writes = 0
 
     def fail(*_args):
         raise OSError("synthetic metadata failure")
+
+    def fail_write(data):
+        nonlocal writes
+        writes += 1
+        raise error
 
     with _server(kernel, workspace / "state"):
         _project(config, "begin", "--label", "indexed")
         index_before = index.read_bytes()
         with monkeypatch.context() as patch:
             patch.setattr(project_cli.Project, "_write_tree_meta", staticmethod(fail))
-            patch.setattr(sys, "stderr", stream)
+            patch.setattr(project_cli, "_write_stderr", fail_write)
             assert main(["project", "--config", str(config), "begin", "--label", "degraded"]) == 0
-        captured = capsys.readouterr()
+        captured = capfd.readouterr()
         result = json.loads(captured.out)
 
-    assert stream.writes == 1
+    assert writes == 1
     assert set(result) == {"edit", "branch", "head", "generation", "previous_edit"}
     assert index.read_bytes() == index_before
     assert [record["label"] for record in _project(config, "trees")] == ["indexed"]
 
 
-class _FailingStream:
-    def __init__(self, operation: str):
-        self.operation = operation
-        self.writes = 0
+def test_tree_warning_write_failure_to_full_device_keeps_begin(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    with _server(kernel, workspace / "state"):
+        _project(config, "begin", "--label", "indexed")
+        with index.open("rb") as reader:
+            fcntl.flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with open("/dev/full", "wb") as full:
+                process = subprocess.run(
+                    [
+                        sys.executable, "-m", "molt", "project", "--config", str(config),
+                        "begin", "--label", "degraded",
+                    ],
+                    stdout=subprocess.PIPE, text=True, timeout=15, stderr=full,
+                )
+        assert process.returncode == 0, process.stderr
+        result = json.loads(process.stdout)
+        tree = Path(result["edit"])
+        assert tree.is_dir()
+        (tree / "usable.txt").write_text("ok", encoding="utf-8")
+        assert (tree / "usable.txt").read_text(encoding="utf-8") == "ok"
+        assert [record["label"] for record in _project(config, "trees")] == ["indexed"]
+        assert (tree.parent / "meta.json").exists()
 
-    def write(self, text: str) -> int:
-        self.writes += 1
-        if self.operation == "write":
-            raise OSError("synthetic stderr write failure")
-        return len(text)
 
-    def flush(self) -> None:
-        if self.operation == "flush":
-            raise OSError("synthetic stderr flush failure")
+def test_tree_warning_write_failure_to_full_device_keeps_read_tree(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    with _server(kernel, workspace / "state"):
+        started = _project(config, "begin")
+        (Path(started["edit"]) / "opencode.json").write_bytes(b"one")
+        saved = _project(config, "save", "--reason", "baseline")
+        with index.open("rb") as reader:
+            fcntl.flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with open("/dev/full", "wb") as full:
+                process = subprocess.run(
+                    [
+                        sys.executable, "-m", "molt", "project", "--config", str(config),
+                        "read-tree",
+                    ],
+                    stdout=subprocess.PIPE, text=True, timeout=15, stderr=full,
+                )
+        assert process.returncode == 0, process.stderr
+        result = json.loads(process.stdout)
+        assert result["snapshot"] == saved["snapshot"]
+        tree = Path(result["tree"])
+        assert (tree / "opencode.json").read_bytes() == b"one"
+        assert (tree.parent / "meta.json").exists()
 
 
-def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monkeypatch, capsys):
+def test_tree_warnings_are_emitted_once_and_skip_missing_stderr(tmp_path, monkeypatch):
+    project = object.__new__(project_cli.Project)
+    project.tree_warnings = ["warning: synthetic once"]
+    writes = []
+
+    def record(data):
+        writes.append(bytes(data))
+        return len(data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(project_cli, "_write_stderr", record)
+        project.emit_tree_warnings()
+        project.emit_tree_warnings()
+    assert writes == [b"warning: synthetic once\n"]
+    assert project.tree_warnings == []
+
+    project.tree_warnings = ["warning: dropped"]
+    with monkeypatch.context() as patch:
+        patch.setattr(project_cli.sys, "stderr", None)
+        patch.setattr(project_cli, "_write_stderr", record)
+        project.emit_tree_warnings()
+    assert project.tree_warnings == []
+
+
+def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monkeypatch, capfd):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     index = _index(workspace)
     stream = _RecordingStream()
+    warnings = []
     launches = []
 
     def record_launch(tree, arguments):
-        launches.append((tree, arguments, "".join(stream.chunks)))
+        emitted = "".join(stream.chunks) + b"".join(warnings).decode("utf-8")
+        launches.append((tree, arguments, emitted))
+
+    def record_warning(data):
+        warnings.append(bytes(data))
+        return len(data)
 
     monkeypatch.setattr(version_cli, "run_opencode", record_launch)
     with _server(kernel, workspace / "state"):
@@ -500,6 +574,7 @@ def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monke
         index_before = index.read_bytes()
         with monkeypatch.context() as patch:
             patch.setattr(sys, "stderr", stream)
+            patch.setattr(project_cli, "_write_stderr", record_warning)
             with index.open("rb") as reader:
                 fcntl.flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
                 assert main([
@@ -507,7 +582,7 @@ def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monke
                     "--label", "job", "--", "run", "demo",
                 ]) == 0
 
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     result = json.loads(captured.out)
     tree = Path(result["tree"])
     assert result == {"snapshot": saved["snapshot"], "tree": str(tree)}
@@ -702,7 +777,7 @@ def test_index_write_failure_keeps_begin_and_meta(tmp_path, monkeypatch, capsys)
     assert not _index(workspace).exists()
 
 
-def test_index_write_failure_keeps_opencode_launch_and_meta(tmp_path, monkeypatch, capsys):
+def test_index_write_failure_keeps_opencode_launch_and_meta(tmp_path, monkeypatch, capfd):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     index = _index(workspace)
@@ -725,7 +800,7 @@ def test_index_write_failure_keeps_opencode_launch_and_meta(tmp_path, monkeypatc
         monkeypatch.setattr(version_cli, "run_opencode", record_launch)
         assert main(["project", "--config", str(config), "opencode", "--", "run", "demo"]) == 0
 
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     lines = captured.err.splitlines()
     assert len(lines) == 2
     pin = json.loads(lines[0])
@@ -1071,7 +1146,7 @@ def test_tree_index_check_requires_owned_objects(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("drift", ["move", "symlink", "replace"])
-def test_project_drift_between_observations_exits_2(tmp_path, monkeypatch, capsys, drift):
+def test_project_drift_between_observations_exits_2(tmp_path, monkeypatch, capfd, drift):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
@@ -1099,9 +1174,98 @@ def test_project_drift_between_observations_exits_2(tmp_path, monkeypatch, capsy
 
     monkeypatch.setattr(project_state, "_observe_tree", observe_then_drift)
     assert main(["project", "--config", str(config), "trees"]) == 2
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     assert captured.out == ""
     assert "corrupt or unsafe" in captured.err
+
+
+@pytest.mark.parametrize("drift", ["move", "symlink"])
+def test_project_drift_inside_second_observation_exits_2(tmp_path, monkeypatch, capfd, drift):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
+    project = slot / "project"
+    _write_index(workspace, [_record_for(project)])
+
+    observe_at = project_state._observe_tree_at
+    observe_project = project_state._observe_project
+    state = {"round": 0, "armed": False}
+
+    def track_round(record, root):
+        state["round"] += 1
+        state["armed"] = state["round"] == 2
+        return observe_at(record, root)
+
+    def drift_then_observe(slot_fd):
+        if state["armed"]:
+            state["armed"] = False
+            if drift == "move":
+                slot.rename(tmp_path / "slot-moved")
+            else:
+                decoy = tmp_path / "slot-decoy"
+                slot.rename(decoy)
+                slot.symlink_to(decoy, target_is_directory=True)
+        return observe_project(slot_fd)
+
+    monkeypatch.setattr(project_state, "_observe_tree_at", track_round)
+    monkeypatch.setattr(project_state, "_observe_project", drift_then_observe)
+    assert main(["project", "--config", str(config), "trees"]) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "corrupt or unsafe" in captured.err
+
+
+def test_root_binding_checks_identity_of_present_final_component(tmp_path):
+    canonical = tmp_path / "real"
+    canonical.mkdir(mode=0o700)
+    other = tmp_path / "other"
+    (other / "exports").mkdir(parents=True, mode=0o700)
+    alias = tmp_path / "alias"
+    alias.symlink_to(other, target_is_directory=True)
+    with pytest.raises(ProjectStateCorrupt):
+        project_state._check_root_binding(canonical, alias / "exports")
+
+
+def test_trees_reports_missing_root_from_relative_parent_config(tmp_path):
+    kernel = _binary()
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir(mode=0o700)
+    workspace = config_dir / "v"
+    _cli(workspace, "init", "--kernel", kernel, "--synthetic")
+    (tmp_path / "edit").mkdir(mode=0o700)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
+    config = config_dir / "project.json"
+    config.write_text(json.dumps({
+        "workspace": "v", "edits": "../edit", "exports": "../exports", "files": ["a.txt"],
+    }))
+    begin = _record_for(slot / "project")
+    read = _record_for(
+        tmp_path / "exports" / "molt-tree-alpha" / "project", role="read-tree",
+    )
+    _write_index(workspace, [begin, read])
+    process = _trees_process(config)
+    assert process.returncode == 0, process.stderr
+    assert [record["missing"] for record in json.loads(process.stdout)] == [False, True]
+
+
+def test_trees_reports_missing_under_valid_ancestor_alias(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    real = tmp_path / "real-root"
+    real.mkdir(mode=0o700)
+    (tmp_path / "root-alias").symlink_to(real, target_is_directory=True)
+    missing_slot = real / "edit" / "molt-tree-alpha"
+    _write_index(workspace, [
+        _record_for(missing_slot / "project"),
+    ])
+    aliased = tmp_path / "project-alias.json"
+    aliased.write_text(json.dumps({
+        **json.loads(config.read_text()),
+        "edits": "root-alias/edit", "exports": "export",
+    }))
+    process = _trees_process(aliased)
+    assert process.returncode == 0, process.stderr
+    assert [record["missing"] for record in json.loads(process.stdout)] == [True]
 
 
 def test_trees_dangling_configured_root_alias_is_corrupt_not_missing(tmp_path):
@@ -1126,7 +1290,7 @@ def test_trees_circular_configured_root_alias_is_not_missing(tmp_path):
     assert process.stdout == ""
 
 
-def test_configured_root_alias_repoint_mid_read_is_corrupt(tmp_path, monkeypatch, capsys):
+def test_configured_root_alias_repoint_mid_read_is_corrupt(tmp_path, monkeypatch, capfd):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
@@ -1152,6 +1316,52 @@ def test_configured_root_alias_repoint_mid_read_is_corrupt(tmp_path, monkeypatch
 
     monkeypatch.setattr(project_state, "_observe_tree", observe_then_repoint)
     assert main(["project", "--config", str(aliased), "trees"]) == 2
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     assert captured.out == ""
     assert "corrupt or unsafe" in captured.err
+
+
+V1_STATE_SIGNATURE = ("runs", "genomes", "ledger", "results", "decisions", "events")
+
+
+def _v1_root(path: Path) -> Path:
+    path.mkdir(mode=0o700)
+    for name in V1_STATE_SIGNATURE:
+        (path / name).mkdir(mode=0o700)
+    return path
+
+
+def test_project_publish_rejects_v1_signature_edit_root(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    v1 = _v1_root(tmp_path / "v1-edit")
+    config.write_text(json.dumps({**json.loads(config.read_text()), "edits": "v1-edit"}))
+    before = _tree(v1)
+    with _server(kernel, workspace / "state"):
+        process = _run_project(config, "begin")
+    assert process.returncode == 1, process.stderr
+    assert process.stdout == ""
+    assert "v1 state is read-only" in process.stderr
+    assert _tree(v1) == before
+    assert not (workspace / "project-state").exists()
+    assert not (workspace / "project-session.json").exists()
+
+
+def test_read_tree_rejects_v1_signature_export_root(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    v1 = _v1_root(tmp_path / "v1-export")
+    config.write_text(json.dumps({**json.loads(config.read_text()), "exports": "v1-export"}))
+    with _server(kernel, workspace / "state"):
+        started = _project(config, "begin")
+        (Path(started["edit"]) / "opencode.json").write_bytes(b"one")
+        _project(config, "save", "--reason", "baseline")
+        index = _index(workspace)
+        index_before = index.read_bytes()
+        before = _tree(v1)
+        process = _run_project(config, "read-tree")
+    assert process.returncode == 1, process.stderr
+    assert process.stdout == ""
+    assert "v1 state is read-only" in process.stderr
+    assert _tree(v1) == before
+    assert index.read_bytes() == index_before

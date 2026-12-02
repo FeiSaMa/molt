@@ -474,3 +474,36 @@ def test_invalid_provenance_precedes_existing_target(tmp_path):
     with pytest.raises(ValueError, match="unsupported workspace provenance"):
         VersionSandbox.initialize(workspace, tmp_path / "missing-kernel", provenance="invalid")
     assert list(workspace.iterdir()) == []
+
+
+def test_export_rejects_v1_signature_into_directory(tmp_path):
+    kernel = _binary()
+    workspace = tmp_path / "v"
+    _cli(workspace, "init", "--kernel", kernel)
+    signature = ("runs", "genomes", "ledger", "results", "decisions", "events")
+    v1 = tmp_path / "v1"
+    v1.mkdir(mode=0o700)
+    for name in signature:
+        (v1 / name).mkdir(mode=0o700)
+    before = sorted(path.name for path in v1.iterdir())
+    with _server(kernel, workspace / "state"):
+        root = tmp_path / "files"
+        root.mkdir(mode=0o700)
+        (root / "a.txt").write_text("a", encoding="utf-8")
+        manifest = tmp_path / "manifest.json"
+        manifest.write_text('["a.txt"]', encoding="utf-8")
+        committed = _cli(
+            workspace, "commit-files", "--root", root, "--manifest", manifest,
+            "--expect-generation", 0, "--activate",
+        )
+        process = subprocess.run(
+            [
+                sys.executable, "-m", "molt", "version", "--workspace", str(workspace),
+                "export", committed["snapshot"], "--into", str(v1),
+            ],
+            capture_output=True, text=True, timeout=15,
+        )
+    assert process.returncode == 1, process.stderr
+    assert process.stdout == ""
+    assert "v1 state is read-only" in process.stderr
+    assert sorted(path.name for path in v1.iterdir()) == before

@@ -10,6 +10,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from molt.core.fsutil import _reject_read_only_state
+
 MAX_FILES = 64
 MAX_FILE_BYTES = 256 * 1024
 MAX_TREE_BYTES = 2 * 1024 * 1024
@@ -120,6 +122,9 @@ def capture(root: Path, manifest: Path | list[str], *, allow_missing: bool = Fal
 def publish_tree(parent: Path, contents: dict[str, bytes], *, writable: bool = False) -> Path:
     """Publish a fresh project by renaming its complete tree into place."""
     parent = parent.absolute()
+    # Every project/version export lands here. Reject a legacy v1 state root
+    # before the first persistent write (the slot directory itself).
+    _reject_read_only_state(parent)
     with open_directory(parent) as fd:
         info = os.fstat(fd)
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
