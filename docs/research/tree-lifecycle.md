@@ -1,7 +1,8 @@
 # #42 Tree Lifecycle 一致性与 GC 安全提案
 
 状态：草案。候选 A 的只读观察子集已作为 `molt project --config PATH
-tree-inventory` 交付；prune、GC 与删除仍未实现。本文其余部分仍是提案，不构成
+tree-inventory` 交付，其显式配对门禁为 `molt project --config PATH trees
+--check-metadata`；prune、GC 与删除仍未实现。本文其余部分仍是提案，不构成
 删除授权。
 
 ## 当前状态
@@ -29,6 +30,15 @@ reservation/lease、pin、retention 或真实外部持有者。`missing` 仅是�
 结果，不等于已删除、GC 完成或可删除；无索引匹配不能证明非活动、无预留或无外部
 引用；盘点也不认证树内容或发布者身份。并发发布期间的观察可能被索引版本漂移打断
 并返回 exit 3，重新观察不构成删除或修复授权。
+
+同一观察范围内，`trees --check-metadata` 已交付索引与 `meta.json` 的显式配对
+门禁：全索引通过 canonical/schema/C1 文本归属后，按索引行读取并严格比较引用的
+11 个共享字段；`missing` 仅表示 `project/` 稳定缺失。它同样不锁索引、不读树
+内容、不连 broker/kernel；配置在独立读窗内固定，之后替换不再重读。稳定缺 meta
+或坏 meta 为 exit 2；可信缺失后出现，或已建立证据在收尾时变化，为 exit 3。
+字段规则、角色优先级和退出码见
+[Project state](../operations/project-state.md#tree-metadata-check)。该结果仍不
+证明索引完整性、持久提交、活动状态或删除授权。
 
 ## 对象与引用
 

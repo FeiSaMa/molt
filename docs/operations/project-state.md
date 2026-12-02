@@ -21,6 +21,7 @@ molt project --config PATH begin [--branch BRANCH] [--keep-old] [--label TEXT] [
 molt project --config PATH read-tree [--label TEXT] [--task TEXT] [--session TEXT]
 molt project --config PATH opencode [--label TEXT] [--task TEXT] [--session TEXT] -- run ...
 molt project --config PATH trees [--label TEXT] [--role begin|read-tree|opencode]
+molt project --config PATH trees --check-metadata [--label TEXT] [--role begin|read-tree|opencode]
 molt project --config PATH tree-inventory
 ```
 
@@ -207,6 +208,9 @@ empty array. A bad line, bad schema, or unsafe index file yields
 `ProjectStateCorrupt` and exit 2. `trees.jsonl` may exist without `audit.jsonl`;
 sidecar inventory, mode, draft and audit operations accept its presence. There
 is no garbage collection, deduplication, or deletion for exported trees.
+Plain `trees` remains unchanged and does not read metadata payloads; the
+explicit pairing check is described in
+[Tree metadata check](#tree-metadata-check).
 
 `trees` implements the read-only C1 ownership and identity check at the query
 boundary. A `begin` record's `tree` must be the `project/` directory of a slot
@@ -257,6 +261,84 @@ not creating the new roots does not change the result. Writers still publish and
 append under the new roots. An index that mixes both root sets is not guaranteed
 to be queryable after restoring the original configuration. Nothing migrates,
 rewrites, prunes or ignores the old rows.
+
+## Tree metadata check
+
+`trees --check-metadata` is the explicit pairing gate between the tree index and
+the `meta.json` records it references. The flag is opt-in: plain `trees`, the
+three publishing commands, `tree-inventory` and the persisted formats are
+unchanged, and the default query still does not read metadata payloads. The
+command accepts the same exact `--label` and `--role` filters; they select rows
+from the checked result and never narrow which index lines, roots or slots are
+observed.
+
+After the common CLI gates, the command loads only the project configuration,
+the workspace and this workspace's `trees.jsonl`. It does not load the project
+session, create the session lock, connect to the broker or kernel, enumerate
+either root, or read `project/`, `preparing/` or any tree content. It takes no
+lock on the index, so a concurrent publisher's nonblocking append is never made
+to skip because of this command. Configuration, workspace, sidecar and index
+are checked globally even when the index is empty or missing; a valid empty or
+missing index returns `[]`. Only roots and slots referenced by valid index
+lines are observed: an unreferenced root does not fail the query because of its
+own type, owner, mode or absence. A statically unsafe workspace, sidecar or
+index still fails an otherwise empty check.
+
+Every index line must be canonical JSON with format `molt.tree-index/1`, pass
+the existing schema and size limits, and name a slot directly under the root
+for its role with exact `<canonical root>/<slot>/project` and
+`<canonical root>/<slot>/meta.json` paths. Only after the full index passes
+these textual checks is the same-slot `read-tree` plus `opencode` role conflict
+evaluated. A reported conflict needs no slot or metadata object to exist or be
+readable, and is not hidden by an earlier missing or unsafe slot. Different
+canonical roots with the same slot basename do not conflict. Identical duplicate
+lines are preserved in file order; each line is compared separately.
+
+For each referenced slot, the root must be a real `0700` directory owned by the
+current user, or a stable configured alias to one. The slot must be a real
+`0700` directory and `meta.json` a current-user `0600` single-link regular file.
+`meta.json` must be canonical UTF-8 JSON without a trailing LF and must pass
+`molt.tree-meta/1`; only its pinned object is opened for data. The metadata and
+its index line are then compared strictly for `role`, `snapshot`, `generation`,
+`branch`, `label`, `task_sha256`, `session`, `created_at`, `writer`, `pinned`
+and `retention_until`. Values are not normalized: the original `created_at`
+spelling, Unicode text and the `sha256:` prefix must be identical, `Z` and
+`+00:00` are different, and `null` is not an empty string. `format` is validated
+per record type and is not compared across types. `tree` and `meta` exist only
+on the index line; `meta.json` has no such fields. `missing: true` is returned
+only when the slot and metadata match and a stably bound parent confirms
+`project/` is absent; a missing or unsafe root, slot or `meta.json` is a static
+failure. No row is printed for a failed check.
+
+Diagnostics use original 1-based index line numbers and fixed category, role and
+field names; metadata and index values are not echoed. A static failure exits 2.
+A stably unreadable or malformed metadata payload also exits 2. If an
+established binding, safety attribute, trusted absence or payload version
+changes during the observation, including a same-size in-place rewrite,
+replacement, appearance after a trusted absence, or a later failure after an
+earlier slot was accepted, the command exits 3 and asks the caller to
+re-observe. Established workspace, sidecar, index, root, slot, metadata and
+`project/` evidence is closed again before either result, whether the check
+succeeds or stops at the first static failure. On success, standard output is
+one UTF-8 JSON array holding the original index fields plus `missing`, one
+trailing LF and empty standard error. Exit 2 and exit 3 leave standard output
+empty. Output write failures exit 1. The command is not an atomic snapshot,
+does not prove that the index is complete or durably committed, and is not
+deletion authorization.
+
+The configuration file is a control input with its own bounded observation
+window. Its final object is pinned first and must be a regular file of at most
+64 KiB; it is read once through the pinned object. The read is accepted only
+when the pinned object, the explicit `--config` path (including a stable alias
+to a regular file) and the content version are unchanged across that read. An
+observable rewrite, replacement or alias re-point during the window exits 3,
+including when the read itself failed. Once the window closes, the captured
+configuration is the control input for the rest of the command; later
+replacement of the file or its alias does not by itself change the result. The
+selected workspace and referenced roots are then re-observed for the duration
+of the check. The configuration and each metadata file are limited to 64 KiB;
+the index keeps its existing 10,000-line, 64 MiB total and 64 KiB per-line
+limits. An over-limit input exits 2 without truncation.
 
 ## Tree inventory
 

@@ -581,6 +581,7 @@ class _InventoryIndex:
     index_attrs: tuple | None = None
     signature: tuple | None = None
     index_missing: bool = False
+    records: list[dict] | None = None
     refs: dict[str, dict[str, list[dict]]] | None = None
     error: str | None = None
 
@@ -666,6 +667,7 @@ def _open_inventory_index(workspace_fd: int, roots: dict[str, tuple[Path, Path]]
         except ProjectStateCorrupt:
             view.error = "project tree index contains an invalid line"
             return view
+    view.records = records
     try:
         refs = _inventory_index_refs(records, roots)
     except ProjectStateCorrupt:
@@ -1121,6 +1123,512 @@ def tree_inventory(
         return rows
     finally:
         for view in root_views:
+            if view.fd is not None:
+                with suppress(BaseException):
+                    os.close(view.fd)
+        if index is not None:
+            if index.fd is not None:
+                with suppress(BaseException):
+                    os.close(index.fd)
+            if index.parent_fd is not None:
+                with suppress(BaseException):
+                    os.close(index.parent_fd)
+
+
+_TREE_META_SHARED_FIELDS = (
+    "role", "snapshot", "generation", "branch", "label",
+    "task_sha256", "session", "created_at", "writer", "pinned", "retention_until",
+)
+
+
+@dataclass
+class _MetaCheckRoot:
+    key: str
+    canonical: Path
+    configured: Path
+    marker: tuple | None = None
+    fd: int | None = None
+    attrs: tuple | None = None
+    binding: bool = False
+    error: str | None = None
+
+
+@dataclass
+class _MetaCheckSlot:
+    key: str
+    name: str
+    state: str = "unverifiable"
+    identity: tuple | None = None
+    attrs: tuple | None = None
+    meta_state: str | None = None
+    meta_identity: tuple | None = None
+    meta_attrs: tuple | None = None
+    meta_version: tuple | None = None
+    meta: dict | None = None
+    project: tuple | None = None
+    project_error: bool = False
+
+
+def _open_meta_check_root(key: str, canonical: Path, configured: Path) -> _MetaCheckRoot:
+    """Pin one referenced root without enumerating it or taking a lock."""
+    view = _MetaCheckRoot(key, canonical, configured)
+    try:
+        _inventory_text(str(canonical))
+    except ProjectInventoryError as exc:
+        view.error = str(exc)
+        return view
+    try:
+        marker, fd = _open_canonical(canonical)
+    except ProjectStateCorrupt:
+        view.error = "referenced tree root binding cannot be verified"
+        return view
+    view.marker = marker
+    if fd is None:
+        try:
+            _check_root_binding(canonical, configured)
+        except ProjectStateCorrupt:
+            view.error = "referenced tree root binding cannot be verified"
+        else:
+            view.binding = True
+            view.error = "referenced tree root is missing"
+        return view
+    view.fd = fd
+    try:
+        info = _fstat_entry(fd)
+        view.attrs = _inventory_dir_attrs(info)
+        if (
+            not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700
+        ):
+            view.error = "referenced tree root is unsafe"
+            return view
+        _check_root_binding(canonical, configured)
+        view.binding = True
+        path_info = os.stat(canonical)
+        if _entry_identity(path_info) != _entry_identity(info):
+            raise ProjectStateCorrupt()
+    except ProjectStateCorrupt:
+        view.error = view.error or "referenced tree root binding cannot be verified"
+    except OSError:
+        view.error = view.error or "referenced tree root cannot be observed"
+    return view
+
+
+def _recheck_meta_check_root(view: _MetaCheckRoot) -> None:
+    if view.marker is not None:
+        try:
+            _recheck_canonical(view.canonical, view.marker)
+        except ProjectStateCorrupt:
+            raise ProjectInventoryDrift("tree root binding changed during the observation") from None
+    if view.binding:
+        try:
+            _check_root_binding(view.canonical, view.configured)
+        except ProjectStateCorrupt:
+            raise ProjectInventoryDrift("configured tree root binding changed during the observation") from None
+    if view.fd is None:
+        return
+    try:
+        info = _fstat_entry(view.fd)
+    except ProjectStateCorrupt:
+        raise ProjectInventoryDrift("tree root cannot be rechecked") from None
+    if view.attrs is not None and _inventory_dir_attrs(info) != view.attrs:
+        raise ProjectInventoryDrift("tree root attributes changed during the observation")
+    if view.marker is not None and view.marker[0] == "present":
+        try:
+            current = os.stat(view.canonical)
+        except OSError:
+            raise ProjectInventoryDrift("tree root path no longer names the inspected object") from None
+        if _entry_identity(current) != view.marker[1]:
+            raise ProjectInventoryDrift("tree root path no longer names the inspected object")
+
+
+def _observe_meta_check_payload(slot: _MetaCheckSlot, slot_fd: int) -> None:
+    try:
+        info = os.stat(_TREE_META_NAME, dir_fd=slot_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        slot.meta_state = "missing"
+        return
+    except OSError:
+        slot.meta_state = "unverifiable"
+        return
+    slot.meta_identity = _entry_identity(info)
+    slot.meta_attrs = _inventory_attrs(info)
+    slot.meta_version = _inventory_index_signature(info)
+    if (
+        not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+    ):
+        slot.meta_state = "unsafe"
+        return
+    try:
+        meta_fd = os.open(_TREE_META_NAME, os.O_PATH | os.O_NOFOLLOW, dir_fd=slot_fd)
+    except FileNotFoundError:
+        raise ProjectInventoryDrift("tree metadata changed during the observation") from None
+    except OSError:
+        slot.meta_state = "unverifiable"
+        return
+    with _closing_fd(meta_fd):
+        try:
+            opened = _fstat_entry(meta_fd)
+        except ProjectStateCorrupt:
+            slot.meta_state = "unverifiable"
+            return
+        if (
+            _entry_identity(opened) != slot.meta_identity
+            or _inventory_attrs(opened) != slot.meta_attrs
+            or _inventory_index_signature(opened) != slot.meta_version
+        ):
+            raise ProjectInventoryDrift("tree metadata changed during the observation") from None
+        if info.st_size > MAX_JSON_BYTES:
+            slot.meta_state = "invalid"
+            return
+        try:
+            raw = _read_pinned_regular(meta_fd, MAX_JSON_BYTES)
+        except ProjectInventoryError:
+            slot.meta_state = "unreadable"
+            return
+        try:
+            after = _fstat_entry(meta_fd)
+        except ProjectStateCorrupt:
+            raise ProjectInventoryDrift("tree metadata changed during the observation") from None
+        if (
+            _inventory_attrs(after) != slot.meta_attrs
+            or _inventory_index_signature(after) != slot.meta_version
+        ):
+            raise ProjectInventoryDrift("tree metadata changed during the observation") from None
+        try:
+            _check_name_binding(_TREE_META_NAME, meta_fd, slot_fd)
+        except ProjectStateCorrupt:
+            raise ProjectInventoryDrift("tree metadata binding changed during the observation") from None
+        if len(raw) > MAX_JSON_BYTES:
+            slot.meta_state = "invalid"
+            return
+        try:
+            slot.meta = validate_tree_meta(_decode(raw))
+        except ProjectStateCorrupt:
+            slot.meta_state = "invalid"
+            return
+        slot.meta_state = "ok"
+
+
+def _observe_meta_check_slot(view: _MetaCheckRoot, name: str) -> _MetaCheckSlot:
+    """Observe one referenced slot and read only its pinned ``meta.json`` payload."""
+    slot = _MetaCheckSlot(view.key, name)
+    if view.fd is None:
+        return slot
+    try:
+        info = os.stat(name, dir_fd=view.fd, follow_symlinks=False)
+    except FileNotFoundError:
+        slot.state = "missing"
+        return slot
+    except OSError:
+        return slot
+    slot.identity = _entry_identity(info)
+    slot.attrs = _inventory_dir_attrs(info)
+    if (
+        not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        slot.state = "unsafe"
+        return slot
+    try:
+        slot_fd = os.open(name, _DIR_FLAGS, dir_fd=view.fd)
+    except FileNotFoundError:
+        raise ProjectInventoryDrift("tree slot changed during the observation") from None
+    except OSError:
+        return slot
+    with _closing_fd(slot_fd):
+        try:
+            opened = _fstat_entry(slot_fd)
+        except ProjectStateCorrupt:
+            return slot
+        if (
+            _entry_identity(opened) != slot.identity
+            or _inventory_dir_attrs(opened) != slot.attrs
+        ):
+            raise ProjectInventoryDrift("tree slot changed during the observation") from None
+        try:
+            _check_name_binding(name, slot_fd, view.fd)
+        except ProjectStateCorrupt:
+            raise ProjectInventoryDrift("tree slot binding changed during the observation") from None
+        slot.state = "present"
+        _observe_meta_check_payload(slot, slot_fd)
+        try:
+            slot.project = _observe_project(slot_fd)
+        except ProjectStateCorrupt:
+            slot.project = None
+            slot.project_error = True
+    return slot
+
+
+def _recheck_meta_check_slot(slot: _MetaCheckSlot, root: _MetaCheckRoot) -> None:
+    if root.fd is None:
+        return
+    if slot.state == "missing":
+        try:
+            os.stat(slot.name, dir_fd=root.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        except OSError:
+            raise ProjectInventoryDrift("tree slot cannot be rechecked") from None
+        raise ProjectInventoryDrift("tree slot appeared during the observation") from None
+    if slot.identity is None:
+        return
+    try:
+        named = os.stat(slot.name, dir_fd=root.fd, follow_symlinks=False)
+    except FileNotFoundError:
+        raise ProjectInventoryDrift("tree slot disappeared during the observation") from None
+    except OSError:
+        raise ProjectInventoryDrift("tree slot cannot be rechecked") from None
+    if (
+        _entry_identity(named) != slot.identity
+        or _inventory_dir_attrs(named) != slot.attrs
+    ):
+        raise ProjectInventoryDrift("tree slot changed during the observation")
+    if slot.state != "present":
+        return
+    try:
+        slot_fd = os.open(slot.name, _DIR_FLAGS, dir_fd=root.fd)
+    except OSError:
+        raise ProjectInventoryDrift("tree slot binding changed during the observation") from None
+    with _closing_fd(slot_fd):
+        try:
+            info = _fstat_entry(slot_fd)
+        except ProjectStateCorrupt:
+            raise ProjectInventoryDrift("tree slot cannot be rechecked") from None
+        if (
+            _entry_identity(info) != slot.identity
+            or _inventory_dir_attrs(info) != slot.attrs
+        ):
+            raise ProjectInventoryDrift("tree slot changed during the observation") from None
+        try:
+            _check_name_binding(slot.name, slot_fd, root.fd)
+        except ProjectStateCorrupt:
+            raise ProjectInventoryDrift("tree slot binding changed during the observation") from None
+        if slot.meta_state == "missing":
+            try:
+                os.stat(_TREE_META_NAME, dir_fd=slot_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                raise ProjectInventoryDrift("tree metadata cannot be rechecked") from None
+            else:
+                raise ProjectInventoryDrift(
+                    "tree metadata appeared after a trusted absence"
+                ) from None
+        elif slot.meta_identity is not None:
+            try:
+                meta_info = os.stat(_TREE_META_NAME, dir_fd=slot_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                raise ProjectInventoryDrift("tree metadata disappeared during the observation") from None
+            except OSError:
+                raise ProjectInventoryDrift("tree metadata cannot be rechecked") from None
+            if (
+                _entry_identity(meta_info) != slot.meta_identity
+                or _inventory_attrs(meta_info) != slot.meta_attrs
+                or _inventory_index_signature(meta_info) != slot.meta_version
+            ):
+                raise ProjectInventoryDrift("tree metadata changed during the observation")
+        if slot.project is not None:
+            try:
+                current = _observe_project(slot_fd)
+            except ProjectStateCorrupt:
+                raise ProjectInventoryDrift("tree project entry cannot be rechecked") from None
+            if current != slot.project:
+                raise ProjectInventoryDrift("tree project entry changed during the observation")
+
+
+def _metadata_check_recheck(
+    workspace: Path,
+    workspace_fd: int,
+    workspace_binding: tuple,
+    workspace_attrs: tuple,
+    index: _InventoryIndex | None,
+    roots: list[_MetaCheckRoot],
+    slots: list[tuple[_MetaCheckSlot, _MetaCheckRoot]],
+) -> None:
+    """Close every binding this check established, on success and failure alike."""
+    try:
+        _recheck_canonical(workspace, workspace_binding)
+    except ProjectStateCorrupt:
+        raise ProjectInventoryDrift("workspace binding changed during the observation") from None
+    try:
+        info = _fstat_entry(workspace_fd)
+    except ProjectStateCorrupt:
+        raise ProjectInventoryDrift("workspace cannot be rechecked") from None
+    if _inventory_dir_attrs(info) != workspace_attrs:
+        raise ProjectInventoryDrift("workspace attributes changed during the observation")
+    for view in roots:
+        _recheck_meta_check_root(view)
+    if index is not None:
+        _recheck_inventory_index(index, workspace_fd)
+    for slot, root in slots:
+        _recheck_meta_check_slot(slot, root)
+
+
+def _tree_role_conflict(records: list[dict], roots: dict[str, tuple[Path, Path]]) -> str | None:
+    roles: dict[tuple[str, str], dict[str, list[int]]] = {}
+    for line, record in enumerate(records, 1):
+        key = _TREE_ROLE_ROOT[record["role"]]
+        slot = _slot_name(record, roots[key][0])
+        roles.setdefault((key, slot), {}).setdefault(record["role"], []).append(line)
+    for by_role in roles.values():
+        if "read-tree" in by_role and "opencode" in by_role:
+            return (
+                "project tree index has a role conflict: "
+                f"read-tree at index line {by_role['read-tree'][0]}, "
+                f"opencode at index line {by_role['opencode'][0]}"
+            )
+    return None
+
+
+def _tree_meta_field_mismatch(record: dict, meta: dict) -> str | None:
+    for field in _TREE_META_SHARED_FIELDS:
+        if record[field] != meta[field]:
+            return field
+    return None
+
+
+def _meta_check_line_error(
+    root: _MetaCheckRoot, slot: _MetaCheckSlot, record: dict, line: int,
+) -> ProjectInventoryError | None:
+    if root.error is not None:
+        return ProjectInventoryError(f"{root.error} (index line {line})")
+    if slot.state == "missing":
+        return ProjectInventoryError(f"referenced tree slot is missing (index line {line})")
+    if slot.state == "unsafe":
+        return ProjectInventoryError(f"referenced tree slot is unsafe (index line {line})")
+    if slot.state != "present":
+        return ProjectInventoryError(f"referenced tree slot cannot be verified (index line {line})")
+    if slot.project_error:
+        return ProjectInventoryError(f"referenced tree project entry is unsafe (index line {line})")
+    if slot.meta_state == "missing":
+        return ProjectInventoryError(f"referenced tree metadata is missing (index line {line})")
+    if slot.meta_state == "unsafe":
+        return ProjectInventoryError(f"referenced tree metadata is unsafe (index line {line})")
+    if slot.meta_state == "unreadable":
+        return ProjectInventoryError(f"referenced tree metadata cannot be read (index line {line})")
+    if slot.meta_state == "invalid":
+        return ProjectInventoryError(f"referenced tree metadata is invalid (index line {line})")
+    if slot.meta_state != "ok" or slot.meta is None:
+        return ProjectInventoryError(f"referenced tree metadata cannot be verified (index line {line})")
+    field = _tree_meta_field_mismatch(record, slot.meta)
+    if field is not None:
+        return ProjectInventoryError(
+            f"tree metadata differs from index line {line} in field {field}"
+        )
+    return None
+
+
+def tree_metadata_check(
+    workspace_fd: int, *, workspace: Path, roots: dict[str, tuple[Path, Path]],
+) -> list[dict]:
+    """Validate the whole tree index and every referenced ``meta.json``.
+
+    The index is read without a lock and every valid line is checked before
+    any output or filter is applied. Only canonical roots and slots referenced
+    by valid index lines are observed; each referenced metadata payload is
+    compared field by field with its index line. Established bindings, trusted
+    absences and payload versions are closed again before the result, whether
+    the check succeeds or stops at a static failure. Global binding or version
+    changes are reported as ``ProjectInventoryDrift``.
+    """
+    try:
+        workspace_info = _fstat_entry(workspace_fd)
+    except ProjectStateCorrupt:
+        raise ProjectInventoryError("workspace cannot be observed") from None
+    if (
+        not stat.S_ISDIR(workspace_info.st_mode) or workspace_info.st_uid != os.getuid()
+        or stat.S_IMODE(workspace_info.st_mode) & 0o077
+    ):
+        raise ProjectInventoryError(
+            "workspace must be a directory owned by the current user without group or other access"
+        )
+    workspace_binding = ("present", _entry_identity(workspace_info))
+    workspace_attrs = _inventory_dir_attrs(workspace_info)
+    index = None
+    root_views: dict[str, _MetaCheckRoot] = {}
+    slot_views: dict[tuple[str, str], _MetaCheckSlot] = {}
+    try:
+        try:
+            index = _open_inventory_index(workspace_fd, roots)
+        except ProjectInventoryDrift:
+            _metadata_check_recheck(
+                workspace, workspace_fd, workspace_binding, workspace_attrs, None, [], [],
+            )
+            raise
+        if index.error is not None:
+            _metadata_check_recheck(
+                workspace, workspace_fd, workspace_binding, workspace_attrs,
+                index, list(root_views.values()), [],
+            )
+            raise ProjectInventoryError(index.error)
+        records = index.records or []
+        try:
+            conflict = _tree_role_conflict(records, roots)
+        except ProjectStateCorrupt:
+            _metadata_check_recheck(
+                workspace, workspace_fd, workspace_binding, workspace_attrs,
+                index, list(root_views.values()), [],
+            )
+            raise ProjectInventoryError(
+                "project tree index references a different root or slot"
+            ) from None
+        if conflict is not None:
+            _metadata_check_recheck(
+                workspace, workspace_fd, workspace_binding, workspace_attrs,
+                index, list(root_views.values()), [],
+            )
+            raise ProjectInventoryError(conflict)
+        first_error: ProjectInventoryError | None = None
+        try:
+            by_slot: dict[tuple[str, str], list[tuple[int, dict]]] = {}
+            for line, record in enumerate(records, 1):
+                key = _TREE_ROLE_ROOT[record["role"]]
+                slot_name = _slot_name(record, roots[key][0])
+                by_slot.setdefault((key, slot_name), []).append((line, record))
+        except ProjectStateCorrupt:
+            _metadata_check_recheck(
+                workspace, workspace_fd, workspace_binding, workspace_attrs,
+                index, list(root_views.values()), [],
+            )
+            raise ProjectInventoryError(
+                "project tree index references a different root or slot"
+            ) from None
+        rows_by_line: dict[int, dict] = {}
+        for (key, slot_name), entries in by_slot.items():
+            canonical, configured = roots[key]
+            root = root_views.get(key)
+            if root is None:
+                root = _open_meta_check_root(key, canonical, configured)
+                root_views[key] = root
+            if root.error is not None:
+                first_error = ProjectInventoryError(
+                    f"{root.error} (index line {entries[0][0]})"
+                )
+                break
+            slot = _observe_meta_check_slot(root, slot_name)
+            slot_views[(key, slot_name)] = slot
+            for line, record in entries:
+                first_error = _meta_check_line_error(root, slot, record, line)
+                if first_error is not None:
+                    break
+                rows_by_line[line] = {**record, "missing": slot.project == ("missing",)}
+            # Each group is compared once; do not retain metadata payloads for
+            # the rest of the observation.
+            slot.meta = None
+            if first_error is not None:
+                break
+        _metadata_check_recheck(
+            workspace, workspace_fd, workspace_binding, workspace_attrs,
+            index, list(root_views.values()),
+            [(slot, root_views[slot.key]) for slot in slot_views.values()],
+        )
+        if first_error is not None:
+            raise first_error
+        return [rows_by_line[line] for line in sorted(rows_by_line)]
+    finally:
+        for view in root_views.values():
             if view.fd is not None:
                 with suppress(BaseException):
                     os.close(view.fd)
