@@ -5,10 +5,14 @@ calls, inside one controlled boundary profile:
 
 * a bubblewrap sandbox with the host root read-only and a writable one-time
   workspace subtree;
-* private ``HOME``/``XDG_*``/``TMPDIR``/``CODEX_HOME``; the runtime host
-  ``HOME``/XDG and service/socket paths are hidden behind private tmpfs mounts;
-* a nested network namespace with loopback up, no default route and no
-  external reachability;
+* private ``HOME``/``XDG_*``/``TMPDIR``/``CODEX_HOME``; every runtime host
+  protected path (HOME, all XDG base directories, ``/run``, ``/tmp``,
+  ``/var/tmp``, ``/dev/shm``) is shadowed by an empty tmpfs, and only the
+  declared carve-outs (checkout, uv Python prefix, one-time test root) are
+  re-mounted after the shields;
+* a nested network namespace with loopback up and no default route; the
+  self-check verifies only loopback connectivity and never dials external
+  addresses;
 * a private kernel Unix socket under the disposable test workspace.
 
 Missing kernel, harness or isolation tooling skips every case in ordinary
@@ -34,6 +38,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from isolation_plan import (
+    BlockedPrerequisite,
+    MountPlan,
+    Remount,
+    path_expectations,
+    plan_mounts,
+)
 
 from molt.kernel_client import KernelClient
 
@@ -158,6 +169,10 @@ def _wait_file(path: Path, process: subprocess.Popen, timeout: float) -> None:
     raise AssertionError(f"timed out waiting for {path.name}")
 
 
+def _remount_flag(item: Remount) -> str:
+    return "--ro-bind" if item.readonly else "--bind"
+
+
 class IsolationTimeout(RuntimeError):
     def __init__(self, command: list[str], timeout: float, stdout: str, stderr: str):
         super().__init__(f"timeout after {timeout}s: {shlex.join(command)}")
@@ -168,13 +183,14 @@ class IsolationTimeout(RuntimeError):
 class Isolation:
     """One disposable controlled boundary shared by probes, molt and harnesses.
 
-    A bubblewrap sandbox makes the host root read-only, hides the content of
-    the runtime host ``HOME``/XDG and the service/socket directories behind
-    private tmpfs mounts, and re-exposes only the source checkout and Python
-    prefix (read-only) plus one-time workspace/test temporary subtrees
+    A bubblewrap sandbox makes the host root read-only, shadows every runtime
+    host protected path (``HOME``, all XDG base directories, ``/run``,
+    ``/tmp``, ``/var/tmp``, ``/dev/shm``) with an empty tmpfs, and re-exposes
+    only the declared carve-outs after the shields: the source checkout and uv
+    Python prefix (read-only) plus the one-time workspace/test root
     (writable). Host files outside those mounts stay visible read-only through
     ``--ro-bind / /``; isolation never claims to make them unreachable. A
-    nested user+network namespace with loopback up and no external route wraps
+    nested user+network namespace with loopback up and no default route wraps
     the actual command.
     """
 
@@ -199,21 +215,28 @@ class Isolation:
         self.counter = 0
         self.host_home = Path(os.environ.get("HOME") or Path.home()).resolve()
         self.host_xdg = self._host_xdg()
-        self.allowed_remounts = self._allowed_remounts()
+        self.remounts = self._remounts()
         self.protected = self._protected_paths()
-        self._assert_remount_overlap()
+        self.plan = self._plan()
         self.host_probes = self._host_probes()
-        self.hidden = self._hidden_paths()
+        self._assert_runtime_visible()
         _prerequisite("bwrap")
         _prerequisite("unshare")
         _prerequisite("ip")
 
-    def _allowed_remounts(self) -> tuple[Path, ...]:
-        """Paths re-exposed after the protective tmpfs mounts."""
-        paths = [self.repo, self.root]
+    def _remounts(self) -> tuple[Remount, ...]:
+        """Carve-outs re-exposed after every protective tmpfs shield.
+
+        The one-time test root is writable so molten workspaces, private
+        ``TMPDIR`` and harness scratch space work. The source checkout and the
+        uv Python prefix are read-only: Python (including a symlinked ``.venv``
+        interpreter), the stdlib and the test module have to stay readable,
+        but the host copies must not be modified.
+        """
+        items = [Remount(self.root, readonly=False), Remount(self.repo, readonly=True)]
         if self.uv_root is not None:
-            paths.append(self.uv_root)
-        return tuple(dict.fromkeys(paths))
+            items.append(Remount(self.uv_root, readonly=True))
+        return tuple(dict.fromkeys(items))
 
     def _protected_paths(self) -> tuple[Path, ...]:
         """Runtime host paths whose content must stay hidden in the sandbox."""
@@ -227,27 +250,34 @@ class Isolation:
         }
         return tuple(sorted((path.resolve() for path in paths), key=str))
 
-    def _assert_remount_overlap(self) -> None:
-        """Reject configurations where a remount re-exposes a protected path.
+    def _plan(self) -> MountPlan:
+        try:
+            return plan_mounts(self.protected, self.remounts)
+        except BlockedPrerequisite as error:
+            pytest.fail(str(error), pytrace=False)
 
-        ``--ro-bind / /`` is applied first, protected paths are hidden with
-        tmpfs next, and the checkout, Python prefix and per-test root are
-        remounted afterwards. A protected path inside one of those remount
-        targets stays readable after the remount, so the run must stop before
-        any binary starts. The declared remount targets themselves normally sit
-        below ``$HOME`` or ``/tmp``; that nesting is the carve-out mechanism,
-        and the post-remount probes verify that the rest of every protected
-        path stays hidden.
-        """
-        overlaps = []
-        for protected in self.protected:
-            for allowed in self.allowed_remounts:
-                if protected == allowed or allowed in protected.parents:
-                    overlaps.append(f"{protected} inside {allowed}")
-        if overlaps:
+    def _assert_runtime_visible(self) -> None:
+        """The interpreter, stdlib and checkout must survive the shields."""
+        needed = [
+            self.python,
+            self.resolved_python,
+            Path(sys.prefix).resolve(),
+            self.repo,
+        ]
+        hidden = []
+        for path in needed:
+            for shield in self.plan.shields:
+                if shield == path or shield in path.parents:
+                    if not any(
+                        item.path == path or item.path in path.parents
+                        for item in self.plan.remounts
+                    ):
+                        hidden.append(f"{path} hidden by {shield}")
+                    break
+        if hidden:
             pytest.fail(
-                "BLOCKED prerequisite: protected host path is re-exposed by a "
-                f"remount: {'; '.join(overlaps)}",
+                "BLOCKED prerequisite: runtime paths would be hidden by the "
+                f"protective shields: {'; '.join(hidden)}",
                 pytrace=False,
             )
 
@@ -298,30 +328,19 @@ class Isolation:
         ]
         return sorted({path for path in candidates if path.exists() and not self._exposed(path)})
 
-    def _hidden_paths(self) -> list[Path]:
-        """Runtime host paths hidden behind private tmpfs mounts."""
-        candidates = [self.host_home, Path("/run"), Path("/dev/shm"), Path("/tmp"), Path("/var/tmp")]
-        for path in self.host_xdg.values():
-            if path != self.host_home and self.host_home not in path.parents:
-                candidates.append(path)
-        hidden: list[Path] = []
-        for path in candidates:
-            if any(path == parent or parent in path.parents for parent in hidden):
-                continue
-            hidden.append(path)
-        return hidden
-
     def command(self, argv: list[str] | tuple[str, ...]) -> list[str]:
-        command = ["bwrap", "--ro-bind", "/", "/"]
-        for path in self.hidden:
+        command = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+        # Apply the carve-outs once, then shadow *every* protected host path,
+        # then apply the carve-outs again.  The first pass is fully covered by
+        # the shields; the second pass is the only one left visible, so a
+        # remount below HOME or /tmp cannot keep the rest of that protected
+        # tree readable.  bwrap applies mounts in order.
+        for item in self.plan.remounts:
+            command += [_remount_flag(item), str(item.path), str(item.path)]
+        for path in self.plan.shields:
             command += ["--tmpfs", str(path)]
-        command += [
-            "--dev", "/dev", "--proc", "/proc",
-            "--bind", str(self.root), str(self.root),
-            "--ro-bind", str(self.repo), str(self.repo),
-        ]
-        if self.uv_root is not None:
-            command += ["--ro-bind", str(self.uv_root), str(self.uv_root)]
+        for item in self.plan.remounts:
+            command += [_remount_flag(item), str(item.path), str(item.path)]
         command += [
             "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent",
             "--chdir", str(self.base / "cwd"),
@@ -567,120 +586,261 @@ def _assert_no_residue(root: Path) -> None:
     assert not found, f"residual processes referencing {root}: {found}"
 
 
+_ISOLATION_CHECK = """\
+import json
+import os
+import socket
+import sys
+
+spec = json.loads(sys.argv[1])
+problems = []
+observations = []
+
+
+def fail(message):
+    problems.append(message)
+
+
+def unescape(value):
+    out = []
+    index = 0
+    while index < len(value):
+        if (
+            value[index] == chr(92)
+            and index + 3 < len(value)
+            and all(char in "01234567" for char in value[index + 1:index + 4])
+        ):
+            out.append(chr(int(value[index + 1:index + 4], 8)))
+            index += 4
+        else:
+            out.append(value[index])
+            index += 1
+    return "".join(out)
+
+
+def mounts():
+    table = {}
+    with open("/proc/self/mountinfo", encoding="utf-8") as handle:
+        for line in handle:
+            left, separator, _right = line.partition(" - ")
+            if not separator:
+                continue
+            fields = left.split()
+            if len(fields) < 6:
+                continue
+            table.setdefault(unescape(fields[4]), []).append(fields[5].split(","))
+    return table
+
+
+table = mounts()
+root_entries = table.get("/", [])
+if not root_entries:
+    fail("no mount entry for /")
+elif any("ro" not in options for options in root_entries):
+    fail("root mount is not read-only: %r" % (root_entries,))
+
+for mount_point in spec["readonly"]:
+    entries = table.get(mount_point)
+    if not entries:
+        fail("no mount entry for %s" % mount_point)
+    elif "ro" not in entries[-1]:
+        fail("mount %s is not read-only: %r" % (mount_point, entries[-1]))
+
+for mount_point in spec["writable"]:
+    entries = table.get(mount_point)
+    if not entries:
+        fail("no mount entry for %s" % mount_point)
+    elif "ro" in entries[-1]:
+        fail("mount %s is read-only: %r" % (mount_point, entries[-1]))
+
+for probe in spec["absent"]:
+    if os.path.lexists(probe):
+        fail("host path is reachable: %s" % probe)
+
+for case in spec["paths"]:
+    path = case["path"]
+    try:
+        listed = sorted(os.listdir(path))
+    except FileNotFoundError:
+        listed = None
+    except OSError as error:
+        fail("cannot list %s: %s" % (path, error))
+        continue
+    if listed is None:
+        if case["entries"]:
+            fail("carve-out path is missing: %s" % path)
+            observations.append({"path": path, "state": "missing-carve-out"})
+        else:
+            observations.append({"path": path, "state": "ENOENT"})
+    else:
+        expected = sorted(case["entries"])
+        if listed != expected:
+            fail(
+                "protected path is not shadowed: %s lists %r, expected %r"
+                % (path, listed, expected)
+            )
+        observations.append({
+            "path": path,
+            "state": "empty" if not listed else "carve-out-chain",
+            "entries": listed,
+        })
+    for child in case["children"]:
+        child_path = child["path"]
+        try:
+            child_listed = sorted(os.listdir(child_path))
+        except OSError as error:
+            fail("cannot list carve-out chain %s: %s" % (child_path, error))
+            continue
+        expected = sorted(child["entries"])
+        if child_listed != expected:
+            fail(
+                "carve-out chain leaks at %s: %r, expected %r"
+                % (child_path, child_listed, expected)
+            )
+
+for probe in spec["writable_files"]:
+    try:
+        with open(probe, "w", encoding="utf-8") as handle:
+            handle.write("fixture-write-ok\\n")
+        os.unlink(probe)
+    except OSError as error:
+        fail("fixture path is not writable: %s: %s" % (probe, error))
+
+names = sorted(name for _, name in socket.if_nameindex())
+if names != ["lo"]:
+    fail("unexpected interfaces: %r" % (names,))
+
+default_route = False
+with open("/proc/net/route", encoding="utf-8") as handle:
+    handle.readline()
+    for line in handle:
+        fields = line.split()
+        if len(fields) > 7 and fields[1] == "00000000" and fields[7] == "00000000":
+            default_route = True
+if default_route:
+    fail("default route present")
+
+loopback = False
+server = socket.socket()
+try:
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    client = socket.create_connection(("127.0.0.1", server.getsockname()[1]), 2)
+    client.close()
+    loopback = True
+except OSError as error:
+    fail("loopback connect failed: %s" % error)
+finally:
+    server.close()
+
+print(json.dumps({
+    "problems": problems,
+    "root_mount_read_only": bool(root_entries)
+    and all("ro" in options for options in root_entries),
+    "readonly_mounts": spec["readonly"],
+    "writable_mounts": spec["writable"],
+    "protected": observations,
+    "absent_probes": spec["absent"],
+    "interfaces": names,
+    "default_route": default_route,
+    "loopback": loopback,
+    "external_connect": "not attempted",
+}, ensure_ascii=False))
+raise SystemExit(1 if problems else 0)
+"""
+
+
+def _isolation_spec(iso: Isolation) -> dict:
+    expectations = path_expectations(iso.protected, iso.plan.remounts)
+    return {
+        "paths": [
+            {
+                "path": str(case.path),
+                "entries": sorted(case.entries),
+                "children": [
+                    {"path": str(child), "entries": sorted(names)}
+                    for child, names in case.children
+                ],
+            }
+            for case in expectations
+        ],
+        "absent": [str(path) for path in iso.host_probes],
+        "readonly": [str(item.path) for item in iso.plan.remounts if item.readonly],
+        "writable": [str(item.path) for item in iso.plan.remounts if not item.readonly],
+        "writable_files": [
+            str(iso.base / "cwd/write-probe"),
+            str(iso.base / "tmp/private-probe"),
+        ],
+    }
+
+
 def _assert_isolation(iso: Isolation, test_name: str) -> dict:
-    snippet = (
-        "import socket\n"
-        "names = sorted(name for _, name in socket.if_nameindex())\n"
-        "if names != ['lo']:\n"
-        "    raise SystemExit('unexpected interfaces: %r' % (names,))\n"
-        "default = False\n"
-        "with open('/proc/net/route') as handle:\n"
-        "    next(handle)\n"
-        "    for line in handle:\n"
-        "        fields = line.split()\n"
-        "        if len(fields) > 7 and fields[1] == '00000000' and fields[7] == '00000000':\n"
-        "            default = True\n"
-        "if default:\n"
-        "    raise SystemExit('default route present')\n"
-        "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); p = s.getsockname()[1]\n"
-        "c = socket.create_connection(('127.0.0.1', p), 2); c.close(); s.close()\n"
-        "print('loopback-ok')\n"
-        "t = socket.socket(); t.settimeout(2)\n"
-        "try:\n"
-        "    t.connect(('192.0.2.1', 443)); print('external-reachable')\n"
-        "except OSError as exc:\n"
-        "    print('external-blocked', type(exc).__name__, str(exc))\n"
-    )
-    result = iso.run([str(iso.python), "-B", "-c", snippet], label="isolation-network")
+    """Non-writing isolation check inside the sandbox.
+
+    The check reads ``/proc/self/mountinfo`` and directory listings only. It
+    never writes, creates or removes a path under a host protected path, and it
+    does not dial external addresses. The only fixture write is a one-time
+    file under the disposable test root, removed by the check itself.
+    """
+    script = iso.base / "isolation-check.py"
+    script.write_text(_ISOLATION_CHECK, encoding="utf-8")
+    script.chmod(0o700)
+    try:
+        result = iso.run(
+            [str(iso.python), "-B", str(script), json.dumps(_isolation_spec(iso))],
+            label="isolation-check",
+        )
+    finally:
+        script.unlink(missing_ok=True)
+        for name in ("cwd/write-probe", "tmp/private-probe"):
+            (iso.base / name).unlink(missing_ok=True)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
-        pytest.fail(f"BLOCKED prerequisite: controlled isolation unavailable: {detail}")
-    assert "loopback-ok" in result.stdout, result.stdout
-    assert "external-blocked" in result.stdout, result.stdout
-    suffix = f"{os.getpid()}-{time.monotonic_ns()}"
-    sentinels: list[Path] = []
-    for path in iso.protected:
-        if not path.is_dir():
-            continue
-        sentinel = path / f".molt-host-sentinel-{suffix}"
-        try:
-            sentinel.write_text("host-only\n", encoding="utf-8")
-            sentinel.chmod(0o600)
-        except OSError:
-            # Unwritable host locations (/run) are covered by the emptiness
-            # probes below instead.
-            continue
-        sentinels.append(sentinel)
-    root_probe = Path("/molt-isolation-root-probe")
-    etc_probe = Path("/etc/molt-isolation-root-probe")
-    repo_probe = iso.repo / "molt-isolation-repo-probe"
+        pytest.fail(
+            "BLOCKED prerequisite: controlled isolation unavailable: "
+            f"{detail}; protected={[str(path) for path in iso.protected]}; "
+            f"shields={[str(path) for path in iso.plan.shields]}",
+            pytrace=False,
+        )
     try:
-        checks = [
-            f'test ! -e {shlex.quote(str(probe))}' for probe in iso.host_probes
-        ]
-        checks += [
-            *[f'test ! -e {shlex.quote(str(sentinel))}' for sentinel in sentinels],
-            'test ! -e /run/user',
-        ]
-        # Protected paths that are not the declared remount carve-outs must be
-        # empty after the tmpfs mounts; ancestors of a remount are covered by
-        # their sentinels instead.
-        for path in iso.protected:
-            if any(path == item or path in item.parents for item in iso.allowed_remounts):
-                continue
-            checks.append(
-                'test -z "$(find '
-                f"{shlex.quote(str(path))}"
-                ' -mindepth 1 -maxdepth 1 2>/dev/null)"'
-            )
-        checks += [
-            'test -z "$(find /run -mindepth 1 -maxdepth 1 2>/dev/null)"',
-            'test -z "$(find /dev/shm -mindepth 1 -maxdepth 1 2>/dev/null)"',
-            # The root mount itself must be read-only, not merely unwritable
-            # for the unmapped host uid.
-            """awk '$5 == "/" { seen = 1; if ($6 !~ /^ro(,|$)/) bad = 1 } """
-            """END { exit (seen && !bad) ? 0 : 1 }' /proc/self/mountinfo""",
-            f"if printf x > {shlex.quote(str(root_probe))} 2>/dev/null; then "
-            f"rm -f {shlex.quote(str(root_probe))}; exit 1; fi",
-            f"if printf x > {shlex.quote(str(etc_probe))} 2>/dev/null; then "
-            f"rm -f {shlex.quote(str(etc_probe))}; exit 1; fi",
-            f"if printf x > {shlex.quote(str(repo_probe))} 2>/dev/null; then "
-            f"rm -f {shlex.quote(str(repo_probe))}; exit 1; fi",
-            f'touch {shlex.quote(str(iso.base / "cwd/write-probe"))}',
-            f'touch {shlex.quote(str(iso.base / "tmp/private-probe"))}',
-            "echo hidden-ok",
-        ]
-        hidden = iso.run(["sh", "-c", " && ".join(checks)], label="isolation-paths")
-        if hidden.returncode != 0 or "hidden-ok" not in hidden.stdout:
-            detail = (hidden.stderr or hidden.stdout).strip()
-            pytest.fail(
-                "BLOCKED prerequisite: controlled isolation did not hide host paths: "
-                f"{detail}; probes={[str(path) for path in iso.host_probes]}; "
-                f"sentinels={[str(path) for path in sentinels]}"
-            )
-    finally:
-        for sentinel in sentinels:
-            sentinel.unlink(missing_ok=True)
+        facts = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        pytest.fail(
+            "BLOCKED prerequisite: isolation self-check emitted no report: "
+            f"stdout={result.stdout!r} stderr={result.stderr!r}",
+            pytrace=False,
+        )
+    problems = facts.pop("problems")
+    if problems:
+        pytest.fail(
+            "BLOCKED prerequisite: controlled isolation did not hide host paths: "
+            + "; ".join(problems),
+            pytrace=False,
+        )
     identity = iso.run(["sh", "-c", "id -u; id -g"], label="isolation-identity")
-    assert identity.returncode == 0, identity.stderr
+    if identity.returncode != 0:
+        pytest.fail(
+            f"BLOCKED prerequisite: cannot read namespace identity: {identity.stderr}",
+            pytrace=False,
+        )
     uid, gid = [line.strip() for line in identity.stdout.splitlines()[:2]]
-    facts = {
-        "mechanism": "bubblewrap ro-bind / + nested unshare -Urn",
+    facts.update({
+        "mechanism": (
+            "bubblewrap ro-bind / + tmpfs shields for every protected host path "
+            "+ carve-out remounts + nested unshare -Urn"
+        ),
         "host_uid": os.getuid(), "host_gid": os.getgid(),
         "namespace_uid": uid, "namespace_gid": gid,
-        "network": result.stdout.strip().splitlines(),
-        "hidden_paths": hidden.stdout.strip(),
         "host_probes": [str(path) for path in iso.host_probes],
         "protected_paths": [str(path) for path in iso.protected],
-        "allowed_remounts": [str(path) for path in iso.allowed_remounts],
-        "host_sentinels": [str(path) for path in sentinels],
-        "root_mount_read_only": True,
-        "hidden_mounts": [str(path) for path in iso.hidden],
+        "allowed_remounts": [str(item.path) for item in iso.plan.remounts],
+        "hidden_mounts": [str(path) for path in iso.plan.shields],
         "writable_root": str(iso.root),
         "repo": str(iso.repo), "root": str(iso.base),
         "kernel_source": str(iso.kernel_source),
         "kernel_sha256": _sha256(iso.kernel.read_bytes()),
-    }
+        "fixture_writes": "only under the one-time pytest test root",
+    })
     _record(test_name, "isolation.json", json.dumps(facts, ensure_ascii=False, indent=2))
     return facts
 
