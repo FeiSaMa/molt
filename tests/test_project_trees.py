@@ -449,12 +449,15 @@ def test_tree_warning_stream_failure_keeps_result(tmp_path, monkeypatch, capfd, 
     workspace, config = _setup(tmp_path, kernel)
     index = _index(workspace)
     writes = 0
+    real_write = os.write
 
     def fail(*_args):
         raise OSError("synthetic metadata failure")
 
-    def fail_write(data):
+    def fail_write(fd, data):
         nonlocal writes
+        if fd != 2:
+            return real_write(fd, data)
         writes += 1
         raise error
 
@@ -463,7 +466,7 @@ def test_tree_warning_stream_failure_keeps_result(tmp_path, monkeypatch, capfd, 
         index_before = index.read_bytes()
         with monkeypatch.context() as patch:
             patch.setattr(project_cli.Project, "_write_tree_meta", staticmethod(fail))
-            patch.setattr(project_cli, "_write_stderr", fail_write)
+            patch.setattr(project_cli.os, "write", fail_write)
             assert main(["project", "--config", str(config), "begin", "--label", "degraded"]) == 0
         captured = capfd.readouterr()
         result = json.loads(captured.out)
@@ -531,12 +534,16 @@ def test_tree_warnings_are_emitted_once_and_skip_missing_stderr(tmp_path, monkey
     project.tree_warnings = ["warning: synthetic once"]
     writes = []
 
-    def record(data):
+    real_write = os.write
+
+    def record(fd, data):
+        if fd != 2:
+            return real_write(fd, data)
         writes.append(bytes(data))
         return len(data)
 
     with monkeypatch.context() as patch:
-        patch.setattr(project_cli, "_write_stderr", record)
+        patch.setattr(project_cli.os, "write", record)
         project.emit_tree_warnings()
         project.emit_tree_warnings()
     assert writes == [b"warning: synthetic once\n"]
@@ -545,7 +552,7 @@ def test_tree_warnings_are_emitted_once_and_skip_missing_stderr(tmp_path, monkey
     project.tree_warnings = ["warning: dropped"]
     with monkeypatch.context() as patch:
         patch.setattr(project_cli.sys, "stderr", None)
-        patch.setattr(project_cli, "_write_stderr", record)
+        patch.setattr(project_cli.os, "write", record)
         project.emit_tree_warnings()
     assert project.tree_warnings == []
 
@@ -562,7 +569,11 @@ def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monke
         emitted = "".join(stream.chunks) + b"".join(warnings).decode("utf-8")
         launches.append((tree, arguments, emitted))
 
-    def record_warning(data):
+    real_write = os.write
+
+    def record_warning(fd, data):
+        if fd != 2:
+            return real_write(fd, data)
         warnings.append(bytes(data))
         return len(data)
 
@@ -574,7 +585,7 @@ def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monke
         index_before = index.read_bytes()
         with monkeypatch.context() as patch:
             patch.setattr(sys, "stderr", stream)
-            patch.setattr(project_cli, "_write_stderr", record_warning)
+            patch.setattr(project_cli.os, "write", record_warning)
             with index.open("rb") as reader:
                 fcntl.flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
                 assert main([
