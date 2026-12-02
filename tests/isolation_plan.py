@@ -18,17 +18,75 @@ A protected path that lies *inside* a carve-out is re-exposed by that remount
 and cannot be repaired by ordering; a protected path that is not a directory
 cannot carry a tmpfs mount.  Both reject startup with ``BLOCKED prerequisite``
 instead of silently degrading.
+
+Carve-outs below HOME, the default XDG base directories (``$HOME/...``) and
+the system ``/run``, ``/tmp``, ``/var/tmp``, ``/dev/shm`` trees are expected:
+the checkout, the uv prefix and the one-time test root legitimately live there.
+A *custom* XDG base directory (the variable is set to a non-default value) is
+different: it is user-selected private state, so a remount below it would pull
+part of that state back into the sandbox.  The planner therefore keeps the
+origin of every protected path and rejects a custom XDG path that is an
+ancestor of, or equal to, a remount source.
 """
 
 from __future__ import annotations
 
 import stat
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 
 class BlockedPrerequisite(RuntimeError):
     """The isolation cannot be built without exposing protected host state."""
+
+
+class PathOrigin(StrEnum):
+    """Where one protected host path comes from.
+
+    Only ``XDG_CUSTOM`` forbids carve-outs below it; the other origins are
+    ordinary runtime locations whose documented carve-outs are intentional.
+    """
+
+    HOME = "home"
+    XDG_DEFAULT = "xdg-default"
+    XDG_CUSTOM = "xdg-custom"
+    SYSTEM = "system"
+
+
+@dataclass(frozen=True)
+class ProtectedPath:
+    """A protected host path together with its origin."""
+
+    path: Path
+    origin: PathOrigin
+
+
+def normalize_path(path: Path) -> Path:
+    """Resolve a host path, turning normalization failures into a block."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError) as error:
+        raise BlockedPrerequisite(
+            f"BLOCKED prerequisite: cannot normalize host path {path}: {error}"
+        ) from error
+
+
+def _normalized_protections(
+    protected: tuple[ProtectedPath, ...] | list[ProtectedPath],
+) -> tuple[ProtectedPath, ...]:
+    """Resolve protected paths and merge duplicate paths.
+
+    A custom XDG classification is the strictest one: when the same host path
+    is also HOME or a default XDG directory, the custom origin wins so the
+    ancestor rule cannot be bypassed by duplicate entries.
+    """
+    merged: dict[Path, PathOrigin] = {}
+    for item in protected:
+        path = normalize_path(item.path)
+        if merged.get(path) is not PathOrigin.XDG_CUSTOM:
+            merged[path] = item.origin
+    return tuple(ProtectedPath(path, origin) for path, origin in merged.items())
 
 
 @dataclass(frozen=True)
@@ -65,7 +123,7 @@ class PathExpectation:
 
 
 def plan_mounts(
-    protected: tuple[Path, ...] | list[Path],
+    protected: tuple[ProtectedPath, ...] | list[ProtectedPath],
     remounts: tuple[Remount, ...] | list[Remount],
 ) -> MountPlan:
     """Plan shields and carve-outs, or reject an unsafe configuration.
@@ -75,23 +133,41 @@ def plan_mounts(
     extra mount-point directories inside the parent shield.  Protected paths
     that do not exist on the host need no shield and stay ENOENT inside the
     sandbox.
+
+    A protected path inside a remount is re-exposed by it.  The same holds
+    when a custom XDG path is an ancestor of (or equal to) a remount source:
+    unlike HOME, default XDG locations and system temp roots, a custom XDG
+    directory is user-selected private state, so a carve-out below it would
+    bring part of that state into the sandbox.  Both cases block startup.
     """
-    normalized = tuple(dict.fromkeys(path.resolve() for path in protected))
+    normalized = _normalized_protections(protected)
     ordered_remounts = tuple(
-        Remount(path=item.path.resolve(), readonly=item.readonly) for item in remounts
+        Remount(path=normalize_path(item.path), readonly=item.readonly) for item in remounts
     )
     reexposed = []
+    custom_xdg = []
     for item in ordered_remounts:
-        for path in normalized:
-            if path == item.path or item.path in path.parents:
+        for entry in normalized:
+            path = entry.path
+            if entry.origin is PathOrigin.XDG_CUSTOM and (
+                path == item.path or path in item.path.parents
+            ):
+                custom_xdg.append(f"{path} above {item.path}")
+            elif path == item.path or item.path in path.parents:
                 reexposed.append(f"{path} inside {item.path}")
+    if custom_xdg:
+        raise BlockedPrerequisite(
+            "BLOCKED prerequisite: custom XDG host path would be re-exposed by a "
+            f"remount: {'; '.join(custom_xdg)}"
+        )
     if reexposed:
         raise BlockedPrerequisite(
             "BLOCKED prerequisite: protected host path would be re-exposed by a "
             f"remount: {'; '.join(reexposed)}"
         )
     unshadowable = []
-    for path in normalized:
+    for entry in normalized:
+        path = entry.path
         if path == Path("/"):
             unshadowable.append("/ (the sandbox root)")
             continue
@@ -110,7 +186,8 @@ def plan_mounts(
             + ", ".join(unshadowable)
         )
     shields: list[Path] = []
-    for path in sorted(normalized, key=lambda item: (len(item.parts), str(item))):
+    for entry in sorted(normalized, key=lambda item: (len(item.path.parts), str(item.path))):
+        path = entry.path
         if not path.exists():
             continue
         if any(shield == path or shield in path.parents for shield in shields):
@@ -132,7 +209,7 @@ def path_expectations(
     below them must list nothing; ENOENT is accepted for them because the
     sandbox shield never creates paths the mount plan does not need.
     """
-    normalized = tuple(dict.fromkeys(path.resolve() for path in protected))
+    normalized = tuple(dict.fromkeys(normalize_path(path) for path in protected))
     direct: dict[Path, set[str]] = {path: set() for path in normalized}
     chains: dict[Path, set[str]] = {}
     for item in remounts:

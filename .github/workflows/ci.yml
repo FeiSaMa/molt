@@ -183,6 +183,10 @@ jobs:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run pytest -q -rs tests/test_opencode_adapter.py
+      - name: Isolation plan unit tests (no kernel or harness)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run pytest -q tests/test_harness_isolation_plan.py
       - name: Real harness module (per-case skips without harness)
         env:
           MOLT_KERNEL_BIN: target/debug/molt-kernel

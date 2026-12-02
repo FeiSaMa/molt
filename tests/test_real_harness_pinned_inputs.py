@@ -41,7 +41,10 @@ import pytest
 from isolation_plan import (
     BlockedPrerequisite,
     MountPlan,
+    PathOrigin,
+    ProtectedPath,
     Remount,
+    normalize_path,
     path_expectations,
     plan_mounts,
 )
@@ -173,9 +176,12 @@ def _remount_flag(item: Remount) -> str:
     return "--ro-bind" if item.readonly else "--bind"
 
 
-class IsolationTimeout(RuntimeError):
+class IsolationTimeout(BlockedPrerequisite):
     def __init__(self, command: list[str], timeout: float, stdout: str, stderr: str):
-        super().__init__(f"timeout after {timeout}s: {shlex.join(command)}")
+        super().__init__(
+            f"BLOCKED prerequisite: controlled isolation timed out after {timeout}s: "
+            f"{shlex.join(command)}"
+        )
         self.stdout = stdout
         self.stderr = stderr
 
@@ -213,11 +219,16 @@ class Isolation:
         self.kernel.chmod(0o700)
         self.commands: list[dict] = []
         self.counter = 0
-        self.host_home = Path(os.environ.get("HOME") or Path.home()).resolve()
-        self.host_xdg = self._host_xdg()
-        self.remounts = self._remounts()
-        self.protected = self._protected_paths()
-        self.plan = self._plan()
+        try:
+            self.host_home = normalize_path(Path(os.environ.get("HOME") or Path.home()))
+            self.host_xdg, self.xdg_origins = self._host_xdg()
+            self.uv_root = self._uv_root()
+            self.remounts = self._remounts()
+            self.protections = self._protected_paths()
+            self.protected = tuple(item.path for item in self.protections)
+            self.plan = self._plan()
+        except BlockedPrerequisite as error:
+            pytest.fail(str(error), pytrace=False)
         self.host_probes = self._host_probes()
         self._assert_runtime_visible()
         _prerequisite("bwrap")
@@ -238,23 +249,28 @@ class Isolation:
             items.append(Remount(self.uv_root, readonly=True))
         return tuple(dict.fromkeys(items))
 
-    def _protected_paths(self) -> tuple[Path, ...]:
-        """Runtime host paths whose content must stay hidden in the sandbox."""
-        paths = {
-            self.host_home,
-            Path("/run"),
-            Path("/tmp"),
-            Path("/var/tmp"),
-            Path("/dev/shm"),
-            *self.host_xdg.values(),
-        }
-        return tuple(sorted((path.resolve() for path in paths), key=str))
+    def _protected_paths(self) -> tuple[ProtectedPath, ...]:
+        """Runtime host paths whose content must stay hidden in the sandbox.
+
+        The origin is kept because only ordinary HOME/default-XDG/system
+        locations may carry the documented carve-outs; a custom XDG directory
+        above a remount is rejected by :func:`plan_mounts`.
+        """
+        entries = [
+            ProtectedPath(self.host_home, PathOrigin.HOME),
+            ProtectedPath(Path("/run"), PathOrigin.SYSTEM),
+            ProtectedPath(Path("/tmp"), PathOrigin.SYSTEM),
+            ProtectedPath(Path("/var/tmp"), PathOrigin.SYSTEM),
+            ProtectedPath(Path("/dev/shm"), PathOrigin.SYSTEM),
+        ]
+        entries.extend(
+            ProtectedPath(path, self.xdg_origins[variable])
+            for variable, path in self.host_xdg.items()
+        )
+        return tuple(sorted(entries, key=lambda item: str(item.path)))
 
     def _plan(self) -> MountPlan:
-        try:
-            return plan_mounts(self.protected, self.remounts)
-        except BlockedPrerequisite as error:
-            pytest.fail(str(error), pytrace=False)
+        return plan_mounts(self.protections, self.remounts)
 
     def _assert_runtime_visible(self) -> None:
         """The interpreter, stdlib and checkout must survive the shields."""
@@ -282,28 +298,52 @@ class Isolation:
             )
 
     def _uv_root(self) -> Path | None:
-        candidate = Path.home().resolve() / ".local/share/uv/python"
+        candidate = normalize_path(Path.home() / ".local/share/uv/python")
         if candidate == self.resolved_python or candidate in self.resolved_python.parents:
             return candidate
         return None
 
-    def _host_xdg(self) -> dict[str, Path]:
+    def _host_xdg(self) -> tuple[dict[str, Path], dict[str, PathOrigin]]:
+        """Return every XDG base directory and whether it is custom.
+
+        A variable that is unset or resolves to its default (``$HOME/...`` for
+        the four data directories, ``/run/user/<uid>`` for the runtime
+        directory) keeps the documented carve-out allowance.  Any other value
+        is user-selected private state and blocks remounts below it.
+        """
         defaults = {
             "XDG_CONFIG_HOME": ".config",
             "XDG_DATA_HOME": ".local/share",
             "XDG_STATE_HOME": ".local/state",
             "XDG_CACHE_HOME": ".cache",
         }
-        paths = {}
+        paths: dict[str, Path] = {}
+        origins: dict[str, PathOrigin] = {}
         for variable, default in defaults.items():
+            default_path = normalize_path(self.host_home / default)
             value = os.environ.get(variable)
-            paths[variable] = (
-                Path(value).resolve() if value else (self.host_home / default).resolve()
-            )
+            if value:
+                path = normalize_path(Path(value))
+                origin = (
+                    PathOrigin.XDG_DEFAULT
+                    if path == default_path
+                    else PathOrigin.XDG_CUSTOM
+                )
+            else:
+                path, origin = default_path, PathOrigin.XDG_DEFAULT
+            paths[variable] = path
+            origins[variable] = origin
         runtime = os.environ.get("XDG_RUNTIME_DIR")
         if runtime:
-            paths["XDG_RUNTIME_DIR"] = Path(runtime).resolve()
-        return paths
+            path = normalize_path(Path(runtime))
+            default_runtime = normalize_path(Path("/run/user") / str(os.getuid()))
+            paths["XDG_RUNTIME_DIR"] = path
+            origins["XDG_RUNTIME_DIR"] = (
+                PathOrigin.XDG_DEFAULT
+                if path == default_runtime
+                else PathOrigin.XDG_CUSTOM
+            )
+        return paths, origins
 
     def _exposed(self, path: Path) -> bool:
         for base in (self.repo, self.uv_root, self.root):
@@ -391,10 +431,17 @@ class Isolation:
         environment = self.env(env)
         command = self.command(argv)
         started = time.monotonic()
-        process = subprocess.Popen(
-            command, cwd=str(self.base), env=environment,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-        )
+        try:
+            process = subprocess.Popen(
+                command, cwd=str(self.base), env=environment,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
+            )
+        except OSError as error:
+            raise BlockedPrerequisite(
+                "BLOCKED prerequisite: cannot start controlled isolation: "
+                f"{shlex.join(command)}: {error}"
+            ) from error
         timed_out = False
         try:
             stdout, stderr = process.communicate(timeout=timeout)
@@ -786,10 +833,14 @@ def _assert_isolation(iso: Isolation, test_name: str) -> dict:
     script.write_text(_ISOLATION_CHECK, encoding="utf-8")
     script.chmod(0o700)
     try:
-        result = iso.run(
-            [str(iso.python), "-B", str(script), json.dumps(_isolation_spec(iso))],
-            label="isolation-check",
-        )
+        try:
+            spec = _isolation_spec(iso)
+            result = iso.run(
+                [str(iso.python), "-B", str(script), json.dumps(spec)],
+                label="isolation-check",
+            )
+        except BlockedPrerequisite as error:
+            pytest.fail(str(error), pytrace=False)
     finally:
         script.unlink(missing_ok=True)
         for name in ("cwd/write-probe", "tmp/private-probe"):
@@ -833,6 +884,9 @@ def _assert_isolation(iso: Isolation, test_name: str) -> dict:
         "namespace_uid": uid, "namespace_gid": gid,
         "host_probes": [str(path) for path in iso.host_probes],
         "protected_paths": [str(path) for path in iso.protected],
+        "protected_origins": {
+            str(item.path): item.origin.value for item in iso.protections
+        },
         "allowed_remounts": [str(item.path) for item in iso.plan.remounts],
         "hidden_mounts": [str(path) for path in iso.plan.shields],
         "writable_root": str(iso.root),
