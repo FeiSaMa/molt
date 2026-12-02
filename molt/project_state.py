@@ -428,6 +428,12 @@ def _observe_tree_at(record: dict, root: Path) -> _TreeObservation:
             # A stable parent must confirm the absent slot at round end too.
             _recheck_canonical(root, root_binding)
             _check_name_absent(slot, root_fd)
+            # The absence probe ran on the pinned descriptor. If the root path
+            # was swapped for another root that does carry the slot after the
+            # probe, the old descriptor alone cannot tell; require the parent
+            # path to still bind to the same root before keeping the missing
+            # conclusion.
+            _recheck_canonical(root, root_binding)
             return _TreeObservation(root_binding, ("missing",), None, None)
         except OSError:
             raise ProjectStateCorrupt() from None

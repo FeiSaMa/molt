@@ -1265,6 +1265,34 @@ def test_project_drift_inside_second_observation_exits_2(tmp_path, monkeypatch, 
     assert "corrupt or unsafe" in captured.err
 
 
+def test_missing_slot_rechecks_root_after_absence_probe(tmp_path, monkeypatch, capfd):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    root = tmp_path / "edit"
+    project = root / "molt-tree-missing" / "project"
+    _write_index(workspace, [_record_for(project)])
+
+    check_absent = project_state._check_name_absent
+    calls = 0
+
+    def absent_then_swap(name, parent_fd):
+        nonlocal calls
+        check_absent(name, parent_fd)
+        calls += 1
+        if calls == 2:
+            root.rename(tmp_path / "edit-moved")
+            root.mkdir(mode=0o700)
+            slot = root / "molt-tree-missing"
+            slot.mkdir(mode=0o700)
+            (slot / "project").mkdir(mode=0o700)
+
+    monkeypatch.setattr(project_state, "_check_name_absent", absent_then_swap)
+    assert main(["project", "--config", str(config), "trees"]) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "corrupt or unsafe" in captured.err
+
+
 def test_root_binding_checks_identity_of_present_final_component(tmp_path):
     canonical = tmp_path / "real"
     canonical.mkdir(mode=0o700)
