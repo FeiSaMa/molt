@@ -194,9 +194,10 @@ class Project:
             if key == "workspace":
                 paths.append(path)
             else:
-                # Keep the configured spelling, but collapse lexical `..` so
-                # the missing-root check does not depend on a strict resolve.
-                configured[key] = Path(os.path.normpath(path.absolute()))
+                # Keep the configured spelling (including `..` or ancestor
+                # aliases); the missing-root check resolves its parent strictly
+                # and compares the final component with the canonical root.
+                configured[key] = path.absolute()
                 try:
                     resolved = path.resolve(strict=not allow_missing_roots)
                 except RuntimeError:
