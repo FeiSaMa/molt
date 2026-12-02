@@ -2692,9 +2692,13 @@ def test_open_inventory_index_global_diagnostics(project, monkeypatch):
     good = canonical_json_bytes(record) + b"\n"
 
     monkeypatch.setattr(project_state, "MAX_TREE_RECORDS", 1)
-    error = _index_error_for(project, good + good)
+    # The record limit must win over a partial trailing line: an oversized
+    # index cannot be reported (or truncated) as a line-local fault.
+    error = _index_error_for(project, good + good + b"{")
     assert error is not None
     assert error.line is None and error.category == "state"
+    assert "record limit" in str(error)
+    assert "partial" not in str(error)
     assert "index line" not in str(error)
     monkeypatch.undo()
 
