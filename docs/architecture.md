@@ -48,7 +48,7 @@ broker 将快照及其父节点、分支引用、活动快照和证据索引纳�
 - `off` 是协作式工作流约束，不是权限系统：它约束 `save` 的提交路径，显式 `--mode on` 可覆盖，独立的 `project promote --id` 仍可运行；不能阻止调用方绕过这些命令直接操作。`--actor human` 是调用方自报字段，无法验证身份或实际授权。
 - `advise` 对调用方输入应用确定性规则。判断依据限于所提供的输入，真实变化须另行核实。
 - 本地 sidecar 及其 audit 哈希链可用于复核记录，其保证范围不含防篡改（tamper-proof）。
-- 树元数据与索引写入为 best-effort。`trees.jsonl` 独立于 sidecar 的 audit 哈希链。导出树当前没有 GC、去重或删除机制，`opencode` 生成的树在作业启动前写入同一索引。[项目本地状态契约](operations/project-state.md#tree-metadata-and-index) 生命周期与 GC 安全语义见 [Tree Lifecycle 提案](research/tree-lifecycle.md)。
+- 树元数据与索引写入为 best-effort。`trees.jsonl` 独立于 sidecar 的 audit 哈希链。导出树当前没有 GC、去重或删除机制，`opencode` 生成的树在作业启动前写入同一索引。`trees` 提供索引视图，`tree-inventory` 只读盘点 `edits` / `exports` 根下的 slot、`preparing` / `project` / `meta.json` 与索引引用，`trees --check-metadata` 严格核对整个索引与其引用的 meta 载荷；三者都是只读观察，不实现 GC、删除或保留判断，`missing` 不代表可删除。字段与检查语义见[项目本地状态契约](operations/project-state.md#tree-metadata-and-index)、[元数据检查](operations/project-state.md#tree-metadata-check)与[只读盘点](operations/project-state.md#tree-inventory)。生命周期与 GC 安全语义见 [Tree Lifecycle 提案](research/tree-lifecycle.md)。
 
 ## 兼容性与边界
 
