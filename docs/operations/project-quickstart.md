@@ -75,9 +75,15 @@ node /usr/share/molt/examples/project-reader.mjs /usr/bin/molt ./project.json se
 
 ### From source / 使用源码
 
-Install [Rust](https://rustup.rs/) to build with the repository's pinned toolchain.
+Install [Rust](https://rustup.rs/) to build with the repository's selected
+`stable` toolchain. `rust-toolchain.toml` requests the stable channel and only
+takes effect when rustup is installed. Rust 1.100.1 with cargo 1.100.1 is the
+historical validated value; a newer stable also works as long as the build
+succeeds.
 Clone the repository and run the following in Bash.
-安装 Rust 后克隆仓库，在 Bash 中执行以下命令。
+安装 Rust 后克隆仓库，在 Bash 中执行以下命令。仓库选择 `stable` 工具链；
+`rust-toolchain.toml` 请求 stable 通道，仅在安装 rustup 时生效。1.100.1 +
+cargo 1.100.1 是历史验证值；更新的 stable 只要构建通过也可用。
 
 ```bash
 unset molt_demo_cli molt_demo_kernel molt_demo_reader
@@ -114,10 +120,13 @@ The script prints two results after rollback. The previously pinned job reads
 `Use the full report format`。
 
 The script stops its kernel on exit. The printed demo directory holds the save
-receipts, the two pinned exports, the audit result, and `kernel.log`. Choose a
-short temporary path if you change `TMPDIR`, as the kernel uses a Unix socket.
+receipts, the two fixed export trees (a fixed export tree is unrelated to the
+retention `pinned` flag in `meta.json` and `trees.jsonl`), the audit result, and
+`kernel.log`. Choose a short temporary path if you change `TMPDIR`, as the kernel
+uses a Unix socket.
 
-脚本退出时停止本次启动的 kernel。输出中的示例目录保留提交回执、两棵固定导出树、
+脚本退出时停止本次启动的 kernel。输出中的示例目录保留提交回执、两棵固定导出树
+（fixed export tree，与 `meta.json`、`trees.jsonl` 里的 retention `pinned` 字段无关）、
 审计结果和 `kernel.log`。如需自定义 `TMPDIR`，请使用短路径以容纳 Unix socket。
 
 ## Connect your own reader / 接入自己的读者
@@ -213,7 +222,10 @@ demo and any real project are not touched.
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  v init --kernel "$kernel" --synthetic
+  if ! v init --kernel "$kernel" --synthetic 2>"$demo/init.err"; then
+    printf 'Reader demo initialization failed. See %s/init.err\n' "$demo" >&2
+    exit 1
+  fi
   "$molt" version --workspace "$demo/w" serve --kernel "$kernel" \
     >"$demo/kernel.log" 2>&1 &
   kernel_pid=$!
@@ -228,7 +240,7 @@ demo and any real project are not touched.
     sleep .05
   done
   if (( ! ready )); then
-    printf 'Reader demo did not start. See %s/kernel.log and %s/status.err\n' "$demo" >&2
+    printf 'Reader demo did not start. See %s/kernel.log and %s/status.err\n' "$demo" "$demo" >&2
     exit 1
   fi
 
@@ -251,7 +263,10 @@ JSON
 
 The block prints `Reader demo directory:` first, `init` prints its own status
 line in between, and the last two lines are the file contents the reader
-returned:
+returned. `init.err` records initialization diagnostics before the kernel
+starts, `kernel.log` holds the foreground kernel server output, and
+`status.err` holds the last readiness probe error; any of them may be empty
+when that step succeeded. The expected tail of the output is:
 
 ```
 Reader demo directory: /tmp/molt-reader.<random>
@@ -260,14 +275,14 @@ Write a summary
 ```
 
 `reader.json` in that directory holds the full result: `snapshot` is the saved
-snapshot ID, `tree` is the absolute path of the pinned export, and `files` maps
-each requested relative path to its UTF-8 text, including the newline written by
-`printf`:
+snapshot ID, `tree` is the absolute path of the fixed export tree (unrelated to
+the retention `pinned` flag), and `files` maps each requested relative path to
+its UTF-8 text, including the newline written by `printf`:
 
 ```json
 {
   "snapshot": "<snapshot ID>",
-  "tree": "<absolute pinned export path>",
+  "tree": "<absolute fixed export tree path>",
   "files": {
     "settings.json": "{\"mode\":\"short\"}\n",
     "prompt.txt": "Write a summary\n"
@@ -278,15 +293,17 @@ each requested relative path to its UTF-8 text, including the newline written by
 Any failing command stops the block. On success, failure, `Ctrl-C` or `TERM`,
 the trap stops only the kernel this block started and removes its socket; the
 earlier demos and any real project stay untouched. The temporary directory is
-kept for inspection (`kernel.log`, `saved.json`, `reader.json`); delete it by
-hand when done.
+kept for inspection (`init.err`, `kernel.log`, `status.err`, `saved.json`,
+`reader.json`); delete it by hand when done.
 
 代码块先打印 `Reader demo directory:`，`init` 在中间打印自己的状态行，最后两行是读者
-读回的文件内容。`reader.json` 保存完整结果：`snapshot` 为快照 ID，`tree` 为固定导出
-的绝对路径，`files` 把每个请求的相对路径映射到其 UTF-8 文本（含 `printf` 写入的
-换行）。任何一步失败都会停止该代码块；无论成功、失败、`Ctrl-C` 还是 `TERM`，trap 只
+读回的文件内容。`init.err` 记录 kernel 启动前的初始化诊断，`kernel.log` 保存前台 kernel
+服务输出，`status.err` 保存最后一次就绪探测的错误；对应步骤成功时这些文件可能为空。
+`reader.json` 保存完整结果：`snapshot` 为快照 ID，`tree` 为固定导出树的
+绝对路径（与 retention `pinned` 字段无关），`files` 把每个请求的相对路径映射到其 UTF-8 文本
+（含 `printf` 写入的换行）。任何一步失败都会停止该代码块；无论成功、失败、`Ctrl-C` 还是 `TERM`，trap 只
 停止本代码块启动的 kernel 并移除其 socket，之前的示例与真实项目不受影响。临时目录
-保留供查看（`kernel.log`、`saved.json`、`reader.json`），看完请手工删除。
+保留供查看（`init.err`、`kernel.log`、`status.err`、`saved.json`、`reader.json`），看完请手工删除。
 
 An application can import the function and parse its own file formats.
 应用可以导入函数并按自己的格式解析文件。

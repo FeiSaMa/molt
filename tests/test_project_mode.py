@@ -219,6 +219,41 @@ def test_mode_file_does_not_change_draft_or_promote_flow(tmp_path):
     assert _mode_path(workspace).exists()
 
 
+def test_off_does_not_block_direct_promote_and_appends_no_override(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        session = _project(config, "begin")
+        (Path(session["edit"]) / "opencode.json").write_bytes(b"captured candidate")
+        draft = _project(config, "draft", "--reason", "captured draft")
+        assert _project(config, "mode", "set", "off", "--actor", "human")["mode"] == "off"
+        assert _project(config, "mode", "show") == {
+            "mode": "off", "source": "mode-file", "policy_mode": "auto",
+        }
+        session_path = workspace / "project-session.json"
+        before_session = session_path.read_bytes()
+        before_mode = _mode_path(workspace).read_bytes()
+        before = _cli(workspace, "status")
+        promoted = _project(config, "promote", "--id", draft["id"])
+        after = _cli(workspace, "status")
+
+    assert promoted["kind"] == "promoted" and promoted["changed"] is True
+    assert promoted["draft_id"] == draft["id"]
+    assert after["generation"] == before["generation"] + 1 == promoted["generation"]
+    assert after["active"] == promoted["snapshot"] and after["active"] != before["active"]
+    assert _project(config, "mode", "show")["mode"] == "off"
+    assert _mode_path(workspace).read_bytes() == before_mode
+    assert session_path.read_bytes() == before_session
+    on_disk = json.loads(before_session)
+    assert on_disk["head"] == session["head"] and on_disk["generation"] == session["generation"]
+
+    assert _project(config, "why", "--last")["record"]["kind"] == "promoted"
+    assert _project(config, "why", "--event", promoted["event"])["record"] == promoted
+    audit = workspace / "project-state" / "audit.jsonl"
+    kinds = [json.loads(line)["kind"] for line in audit.read_bytes().splitlines()]
+    assert kinds == ["draft", "promoted"]
+
+
 def test_mode_file_takes_precedence_over_policy(tmp_path):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)

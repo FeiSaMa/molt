@@ -17,6 +17,7 @@ from test_version_cli import _cli
 from molt import project_cli, project_state
 from molt.cli import main
 from molt.core.hash import canonical_json_bytes, sha256_bytes
+from molt.core.store import StateStore
 from molt.kernel_client import KernelClient
 from molt.project_advise import FORMAT_POLICY, advise
 from molt.version_files import MAX_FILE_BYTES
@@ -530,10 +531,26 @@ def test_project_lock_keeps_legacy_state_read_only(edit_project):
     _, workspace, config, _, _ = edit_project
     lock = workspace / "project-session.lock"
     lock.rename(workspace.parent / "previous-project-lock")
-    (workspace.parent / "runs").mkdir()
+    StateStore(workspace.parent).ensure()
+    assert not (workspace.parent / "current.json").exists()
+    assert not (workspace.parent / "lock").exists()
+    before = _tree(workspace)
     assert "v1 state is read-only" in _project(config, "skip", "--reason", "blocked", expected=1)
     assert not lock.exists()
     assert not _audit(workspace).exists()
+    assert _tree(workspace) == before
+
+
+def test_archive_only_ancestor_allows_init_and_skip(tmp_path):
+    kernel = _binary()
+    (tmp_path / "archive").mkdir()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        edit = Path(_project(config, "begin")["edit"])
+        (edit / "opencode.json").write_bytes(b"archived")
+        record = _project(config, "skip", "--reason", "archive-only ancestor")
+    assert record["kind"] == "skipped" and record["files"] == ["opencode.json"]
+    assert _audit(workspace).is_file()
 
 
 @pytest.mark.parametrize("kind", ["unsafe-mode", "fifo", "hardlink"])

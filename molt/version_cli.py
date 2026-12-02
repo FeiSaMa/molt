@@ -218,7 +218,12 @@ def cmd_version(args: argparse.Namespace) -> int:
             result = project.execute(args)
             if arguments is not None:
                 print(json.dumps(result, ensure_ascii=False), file=sys.stderr, flush=True)
+                # The pin above stays the first stderr line; index warnings follow
+                # before OpenCode takes over the process.
+                project.emit_tree_warnings()
                 run_opencode(Path(result["tree"]), arguments)
+            else:
+                project.emit_tree_warnings()
         else:
             result = _dispatch(args)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))

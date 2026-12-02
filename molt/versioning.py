@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from molt.core.fsutil import atomic_write_bytes, exclusive_lock
+from molt.core.fsutil import _reject_read_only_state, atomic_write_bytes, exclusive_lock
 from molt.core.hash import canonical_json_bytes, sha256_bytes
 from molt.kernel_client import KernelClient
 from molt.version_files import capture, publish_tree, validate_paths, validate_sizes
@@ -140,10 +140,14 @@ class VersionSandbox:
     def initialize(
         cls, directory: Path, binary: Path, *, provenance: str = "synthetic",
     ) -> VersionSandbox:
+        directory = Path(directory)
         if provenance not in {"synthetic", "local"}:
             raise ValueError("unsupported workspace provenance")
         if len(os.fsencode(directory.resolve() / "state" / "kernel.sock")) >= 108:
             raise ValueError("workspace path is too long for the Linux Unix socket")
+        if directory.exists() or directory.is_symlink():
+            raise FileExistsError(f"workspace already exists: {directory}")
+        _reject_read_only_state(directory)
         directory.mkdir(mode=0o700)
         directory = directory.resolve(strict=True)
         state = directory / "state"

@@ -14,14 +14,15 @@ import pytest
 from test_kernel_transactions import _binary, _run, _server
 
 from molt.core.fsutil import exclusive_lock
+from molt.versioning import VersionSandbox
 
 pytestmark = pytest.mark.integration
 
 
-def _cli(workspace, *args, expected=0):
+def _cli(workspace, *args, expected=0, env=None):
     process = subprocess.run(
         [sys.executable, "-m", "molt", "version", "--workspace", workspace, *map(str, args)],
-        check=False, capture_output=True, text=True, timeout=15,
+        check=False, capture_output=True, text=True, timeout=15, env=env,
     )
     assert process.returncode == expected, process.stderr
     return json.loads(process.stdout) if expected == 0 else process.stderr
@@ -382,3 +383,129 @@ def test_managed_reader_survives_switch_restart_and_failed_preparation(tmp_path,
         active = _cli(workspace, "read-tree", "--into", exports)
         assert active["snapshot"] == old and read(Path(active["tree"])) == ("old", "old")
     assert read(edits) == ("dirty", "dirty")
+
+
+def _legacy_root(tmp_path):
+    root = tmp_path / "legacy"
+    # The v1 signature is the full six-directory layout; build it directly so this
+    # helper also works with the installed wheel (which excludes molt.core.store).
+    for name in ("runs", "genomes", "ledger", "results", "decisions", "events"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _kernel_stub(tmp_path):
+    marker = tmp_path / "kernel-invoked"
+    stub = tmp_path / "kernel-stub"
+    stub.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    stub.chmod(0o755)
+    return stub, marker
+
+
+def _tree_paths(root):
+    entries = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            value = os.readlink(path)
+        elif path.is_file():
+            value = path.read_bytes()
+        else:
+            value = None
+        entries.append((str(path.relative_to(root)), value))
+    return entries
+
+
+def test_init_new_target_in_v1_root_is_rejected_without_kernel_call(tmp_path):
+    legacy = _legacy_root(tmp_path)
+    workspace = legacy / "workspace"
+    stub, invoked = _kernel_stub(tmp_path)
+    before = _tree_paths(legacy)
+    error = _cli(workspace, "init", "--kernel", stub, expected=1)
+    assert "v1 state is read-only" in error
+    assert not workspace.exists() and not invoked.exists()
+    assert _tree_paths(legacy) == before
+
+
+@pytest.mark.parametrize("kind", ["directory", "file", "dangling-symlink"])
+def test_init_existing_target_wins_over_v1_gate(tmp_path, kind):
+    legacy = _legacy_root(tmp_path)
+    target = legacy / "existing"
+    if kind == "directory":
+        target.mkdir()
+    elif kind == "file":
+        target.write_text("keep")
+    else:
+        target.symlink_to(tmp_path / "missing")
+    stub, invoked = _kernel_stub(tmp_path)
+    before = _tree_paths(legacy)
+    error = _cli(target, "init", "--kernel", stub, expected=2)
+    assert "already exists" in error
+    assert not invoked.exists()
+    assert _tree_paths(legacy) == before
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_init_socket_length_precedes_existence_and_v1_gate(tmp_path, existing):
+    legacy = _legacy_root(tmp_path)
+    workspace = legacy / ("w" * 120)
+    if existing:
+        workspace.mkdir()
+    stub, invoked = _kernel_stub(tmp_path)
+    error = _cli(workspace, "init", "--kernel", stub, expected=2)
+    assert "too long" in error
+    assert not invoked.exists()
+
+
+def test_init_kernel_lookup_precedes_socket_and_layout(tmp_path):
+    workspace = tmp_path / ("w" * 120)
+    empty_bin = tmp_path / "empty-bin"
+    empty_bin.mkdir()
+    env = {**os.environ, "PATH": str(empty_bin)}
+    error = _cli(workspace, "init", expected=2, env=env)
+    assert "PATH 找不到 molt-kernel" in error
+    assert not workspace.exists()
+    missing = tmp_path / "missing-kernel"
+    error = _cli(workspace, "init", "--kernel", missing, expected=1)
+    assert "missing-kernel" in error
+    assert not workspace.exists()
+
+
+def test_invalid_provenance_precedes_existing_target(tmp_path):
+    workspace = tmp_path / "existing"
+    workspace.mkdir()
+    with pytest.raises(ValueError, match="unsupported workspace provenance"):
+        VersionSandbox.initialize(workspace, tmp_path / "missing-kernel", provenance="invalid")
+    assert list(workspace.iterdir()) == []
+
+
+def test_export_rejects_v1_signature_into_directory(tmp_path):
+    kernel = _binary()
+    workspace = tmp_path / "v"
+    _cli(workspace, "init", "--kernel", kernel)
+    signature = ("runs", "genomes", "ledger", "results", "decisions", "events")
+    v1 = tmp_path / "v1"
+    v1.mkdir(mode=0o700)
+    for name in signature:
+        (v1 / name).mkdir(mode=0o700)
+    before = sorted(path.name for path in v1.iterdir())
+    with _server(kernel, workspace / "state"):
+        root = tmp_path / "files"
+        root.mkdir(mode=0o700)
+        (root / "a.txt").write_text("a", encoding="utf-8")
+        manifest = tmp_path / "manifest.json"
+        manifest.write_text('["a.txt"]', encoding="utf-8")
+        committed = _cli(
+            workspace, "commit-files", "--root", root, "--manifest", manifest,
+            "--expect-generation", 0, "--activate",
+        )
+        process = subprocess.run(
+            [
+                sys.executable, "-m", "molt", "version", "--workspace", str(workspace),
+                "export", committed["snapshot"], "--into", str(v1),
+            ],
+            capture_output=True, text=True, timeout=15,
+        )
+    assert process.returncode == 1, process.stderr
+    assert process.stdout == ""
+    assert "v1 state is read-only" in process.stderr
+    assert sorted(path.name for path in v1.iterdir()) == before

@@ -159,32 +159,100 @@ writer attempts to remove the new file before closing its descriptor. If a later
 append fails after obtaining the original length, the writer attempts to truncate
 the index back to that length and sync it again. The writer attempts rollback and
 descriptor close even after an interruption. The original error takes precedence
-over any cleanup error. An append is silently skipped if the lock is busy or if
-it would exceed 10,000 index lines or the shared 64 MiB sidecar limit. The slot
-metadata remains.
+over any cleanup error. The slot metadata remains after any index outcome.
 
-Metadata and index writes are best effort. `--label`, `--task` and `--session`
+Metadata and index writes are best effort and never change the command result or
+exit status. `--label`, `--task` and `--session`
 must be valid UTF-8 text. An explicit `--task` value must contain at least one
 non-whitespace character. The command exits 2 on invalid values before writing
 anything.
-If `meta.json` or the index append fails, `begin` and `read-tree` return their
-normal output and `opencode` proceeds to launch. The index is skipped when
-metadata cannot be written. An invalid OpenCode invocation rejected by the CLI
+Each tree record attempt ends in one of three reportable outcomes. The command
+writes at most one single-line `warning:` per affected tree to standard error,
+for terminals and redirected streams alike, and states only what is known:
+
+- Metadata could not be written (`OSError` or `ProjectStateCorrupt`): the index
+  append was not attempted, and a readable index will not list this tree.
+- `append_tree` returned `None`: the append did not happen this time because the
+  nonblocking lock was busy or the append would exceed 10,000 index lines or the
+  shared 64 MiB sidecar limit. The warning does not assert which one, and a
+  readable index will not list this tree.
+- The append raised `OSError` or `ProjectStateCorrupt`: confirmation is
+  unavailable, so even a readable index may or may not contain this tree.
+
+The warning also states that the published tree remains usable and that the tree
+index is best-effort. A failure to write or flush the warning is not retried and
+does not change the command result.
+`begin` and `read-tree` keep their normal standard output and exit 0; the
+`begin` session still points at this tree. `opencode` keeps its pin as the first
+standard error line; a warning, if any, is the second line and is written before
+OpenCode starts. `trees` still reads only the index, so a tree covered by a
+warning is not guaranteed to be listed. Capacity disposition is described in
+[Capacity and failure](#capacity-and-failure).
+
+An invalid OpenCode invocation rejected by the CLI
 or a failed `read-tree` or `opencode` export exits before writing metadata or
 appending an index record.
 
 `trees` reads the index without loading the project session, creating the
-workspace session lock, or connecting to the kernel. It returns the records in
-file order, each with `missing: true` when the absolute `tree` path no longer
-exists, including when the configured edit or export root is missing. It applies
-optional exact `--label` and `--role` filters. `trees` uses a shared lock and
-leaves files untouched. If a writer holds the index lock, `trees` immediately
-reports `project tree index is busy` and exits 3. A missing `trees.jsonl` returns
-an empty array. A bad line, bad schema, or unsafe index file yields
-`ProjectStateCorrupt` and exit 2. `trees.jsonl` may
-exist without `audit.jsonl`; sidecar inventory, mode, draft and audit
-operations accept its presence. There is no garbage collection, deduplication,
-or deletion for exported trees.
+workspace session lock, or connecting to the kernel. It applies optional exact
+`--label` and `--role` filters and returns the records in file order, each with
+a `missing` flag. `trees` uses a shared lock and leaves files untouched. If a
+writer holds the index lock, `trees` immediately reports
+`project tree index is busy` and exits 3. A missing `trees.jsonl` returns an
+empty array. A bad line, bad schema, or unsafe index file yields
+`ProjectStateCorrupt` and exit 2. `trees.jsonl` may exist without `audit.jsonl`;
+sidecar inventory, mode, draft and audit operations accept its presence. There
+is no garbage collection, deduplication, or deletion for exported trees.
+
+`trees` implements the read-only C1 ownership and identity check at the query
+boundary. A `begin` record's `tree` must be the `project/` directory of a slot
+directly under the current configured `edits` root; a `read-tree` or `opencode`
+record must be under the current `exports` root. The slot basename must match
+`molt-tree-<non-empty suffix>`. `tree` must equal exactly
+`<canonical root>/<slot>/project` and `meta` exactly
+`<canonical root>/<slot>/meta.json`, compared as canonical absolute path
+strings. Aliases, `..` components and string-prefix neighbours do not match even
+when they resolve to the same object. The roots are the resolved project
+configuration paths; a configured root alias still works because it resolves
+before the comparison. When the configured path differs from the canonical
+root, the check strictly resolves its parent before and after each record and
+compares the resulting final component with the canonical root. A missing final
+component under a stable parent is reported as `missing`; a dangling or
+circular alias, a parent that cannot be resolved, a resolution that cannot be
+verified, an alias re-pointed during the read, or a present object with a
+different identity is an error and not `missing`.
+
+The check opens every root component without following symbolic links and
+verifies the root and slot are real directories owned by the current user with
+mode `0700`; a slot must not be a symbolic link. `meta.json` must be a regular
+file owned by the current user with mode `0600` and one link. When present,
+`project/` must be a real directory and not a symbolic link. The check does not
+read or authenticate the `meta.json` content or the `project/` contents. The
+whole index is checked before `--label` or `--role` filtering and before any
+output, so one bad record rejects the query with `ProjectStateCorrupt` and exit
+2, with empty standard output.
+
+`missing: true` means that a verified, stably bound parent confirms a required
+root component, the slot, or `project/` is absent at observation time. A present
+slot with a missing or unsafe `meta.json`, a root or slot that exists with the
+wrong type, owner or mode, or a `project/` that exists with the wrong type, is
+an error and not missing. Before finishing each record, `trees` re-opens and
+re-identifies the root, slot and metadata object, re-checks a `project/` first
+observed to exist, and re-confirms a missing conclusion. An observed object
+disappearing, being renamed, becoming a symbolic link or being replaced by a
+different object rejects the query with exit 2; a readable old descriptor does
+not count. This is a read-only binding check, not an atomic snapshot and not a
+guarantee that an object remains after the command returns. It is not deletion
+authorization, does not authenticate object contents, and does not provide a
+post-return lifecycle guarantee.
+
+If the same workspace later uses different canonical roots, rows recorded under
+the old roots no longer match and `trees` exits 2 with empty standard output;
+they are not reported as missing. Filtering does not hide them, and creating or
+not creating the new roots does not change the result. Writers still publish and
+append under the new roots. An index that mixes both root sets is not guaranteed
+to be queryable after restoring the original configuration. Nothing migrates,
+rewrites, prunes or ignores the old rows.
 
 生命周期与 GC 安全语义提案见 [Tree Lifecycle](../research/tree-lifecycle.md)。
 
@@ -208,6 +276,9 @@ Blob and metadata writes fsync a private temporary file, rename it into
 place, and fsync the containing directory. Each audit append fsyncs the
 file and then the sidecar directory. Directory creation also syncs the
 parent directory. If a write or sync fails, the command returns an error.
+Tree metadata and tree index writes are the exception: they are best effort,
+report a warning, and do not change the command result
+(see [Tree metadata and index](#tree-metadata-and-index)).
 A complete audit line may remain visible after a sync error. A draft failure
 can leave unreferenced blobs or metadata. Abrupt shutdown can also leave a
 temporary file, which requires manual inspection before writes can resume.

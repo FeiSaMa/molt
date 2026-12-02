@@ -27,6 +27,7 @@ from molt.project_state import (
     ProjectState,
     ProjectStateCorrupt,
     is_reserved_project_path,
+    tree_missing_flags,
     validate_tree_index,
     validate_tree_meta,
 )
@@ -36,6 +37,29 @@ from molt.versioning import RecoveryRequired, VersionConflict, VersionSandbox
 WORKSPACE_READER_CONTRACT = "molt.workspace-reader/1"
 _SESSION = "project-session.json"
 _LOCK = "project-session.lock"
+
+# Internal outcomes of _record_tree. Only the known outcome is reported.
+TREE_INDEX_RECORDED = "recorded"
+TREE_INDEX_METADATA_FAILED = "metadata-failed"
+TREE_INDEX_SKIPPED = "skipped"
+TREE_INDEX_UNCONFIRMED = "unconfirmed"
+
+_TREE_INDEX_WARNINGS = {
+    TREE_INDEX_METADATA_FAILED: (
+        "warning: the tree is usable, but its metadata could not be written; "
+        "the index append was not attempted and this tree will not be listed by `trees`; "
+        "the tree index is best-effort"
+    ),
+    TREE_INDEX_SKIPPED: (
+        "warning: the tree is usable, but it was not appended to the index this time "
+        "(the index may be locked or at capacity); it will not be listed by `trees`; "
+        "the tree index is best-effort"
+    ),
+    TREE_INDEX_UNCONFIRMED: (
+        "warning: the tree is usable, but the index append could not be confirmed; "
+        "it may or may not be listed by `trees`; the tree index is best-effort"
+    ),
+}
 
 
 def add_project_parser(commands) -> None:
@@ -107,6 +131,11 @@ def add_project_parser(commands) -> None:
     opencode.add_argument("arguments", nargs=argparse.REMAINDER)
 
 
+def _write_stderr(data: bytes) -> int:
+    """Unbuffered best-effort stderr write used by CLI warning paths."""
+    return os.write(2, data)
+
+
 def _fingerprints(contents: dict[str, bytes]) -> dict[str, str]:
     return {name: sha256_bytes(data) for name, data in contents.items()}
 
@@ -157,15 +186,32 @@ class Project:
         if set(config) != {"workspace", "edits", "exports", "files"}:
             raise ValueError("项目配置需要 workspace、edits、exports 和 files")
         paths = []
+        configured = {}
         for key in ("workspace", "edits", "exports"):
             if not isinstance(config[key], str) or not config[key]:
                 raise ValueError(f"{key} 必须是目录路径")
             path = config_path.absolute().parent / config[key]
-            paths.append(path if key == "workspace" else path.resolve(strict=not allow_missing_roots))
+            if key == "workspace":
+                paths.append(path)
+            else:
+                # Keep the configured spelling (including `..` or ancestor
+                # aliases); the missing-root check resolves its parent strictly
+                # and compares the final component with the canonical root.
+                configured[key] = path.absolute()
+                try:
+                    resolved = path.resolve(strict=not allow_missing_roots)
+                except RuntimeError:
+                    raise ValueError(f"{key} 无法解析为稳定目录") from None
+                except OSError:
+                    if allow_missing_roots:
+                        raise ValueError(f"{key} 无法解析为稳定目录") from None
+                    raise
+                paths.append(resolved)
         for i, path in enumerate(paths):
             if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths[:i]):
                 raise ValueError("workspace、edits 和 exports 必须是互相独立的目录")
         self.workspace, self.edits, self.exports = paths
+        self.configured_roots = configured
         self.files = config["files"]
         if not isinstance(self.files, list) or not self.files:
             raise ValueError("files 必须是非空相对路径数组")
@@ -175,6 +221,7 @@ class Project:
         self.config = config
         self.config_path = config_path
         self.identity = sha256_bytes(canonical_json_bytes([str(self.edits), str(self.exports), sorted(self.files)]))
+        self.tree_warnings: list[str] = []
 
     def _load(self) -> dict | None:
         try:
@@ -414,8 +461,12 @@ class Project:
 
     def _record_tree(self, role: str, tree: str, *, snapshot: str | None, generation: int,
                      branch: str | None, label: str | None, task_sha256: str | None,
-                     session: str | None) -> None:
-        """Best-effort tree metadata and index write; never blocks the command."""
+                     session: str | None) -> str:
+        """Best-effort tree metadata and index write; never blocks the command.
+
+        Returns one of the TREE_INDEX_* outcomes so the CLI output boundary can
+        report only what is known about this tree.
+        """
         try:
             meta, index = self._tree_metadata(
                 role, tree, snapshot=snapshot, generation=generation, branch=branch,
@@ -423,11 +474,37 @@ class Project:
             )
             self._write_tree_meta(Path(index["meta"]), meta)
         except (OSError, ProjectStateCorrupt):
-            return
+            return TREE_INDEX_METADATA_FAILED
         try:
-            self.project_state.append_tree(index)
+            appended = self.project_state.append_tree(index)
         except (OSError, ProjectStateCorrupt):
-            pass
+            return TREE_INDEX_UNCONFIRMED
+        return TREE_INDEX_RECORDED if appended is not None else TREE_INDEX_SKIPPED
+
+    def _note_tree(self, outcome: str) -> None:
+        warning = _TREE_INDEX_WARNINGS.get(outcome)
+        if warning is not None:
+            self.tree_warnings.append(warning)
+
+    def emit_tree_warnings(self) -> None:
+        """Write each queued warning once; a failing stderr never fails the command.
+
+        This path is deliberately unbuffered: the process may exec a harness or
+        exit immediately afterwards, so buffered stderr has no guaranteed flush.
+        """
+        warnings, self.tree_warnings = self.tree_warnings, []
+        if sys.stderr is None:
+            return
+        for warning in warnings:
+            data = memoryview((warning + "\n").encode("utf-8"))
+            try:
+                while data:
+                    written = _write_stderr(bytes(data))
+                    if written <= 0:
+                        return
+                    data = data[written:]
+            except (OSError, ValueError):
+                return
 
     def begin(self, session: dict | None, branch: str, *, keep_old: bool, tree_fields: dict) -> dict:
         self._check_edit(session, keep_old=keep_old)
@@ -450,10 +527,10 @@ class Project:
             "generation": status["generation"], "baseline": baseline,
         }
         self._write(current)
-        self._record_tree(
+        self._note_tree(self._record_tree(
             "begin", tree, snapshot=head, generation=status["generation"],
             branch=branch, **tree_fields,
-        )
+        ))
         return {
             "edit": tree, "branch": branch, "head": head, "generation": status["generation"],
             "previous_edit": session["edit"] if session else None,
@@ -554,11 +631,18 @@ class Project:
                 return self.begin(session, args.branch, keep_old=args.keep_old, tree_fields=tree_fields)
             case "trees":
                 records = self.project_state.trees()
-                if args.label is not None:
-                    records = [record for record in records if record["label"] == args.label]
-                if args.role is not None:
-                    records = [record for record in records if record["role"] == args.role]
-                return [{**record, "missing": not Path(record["tree"]).exists()} for record in records]
+                # Validate every record before any filter is applied, and never
+                # emit a partial result for an index with a bad line.
+                flags = tree_missing_flags(records, roots={
+                    "edits": (self.edits, self.configured_roots["edits"]),
+                    "exports": (self.exports, self.configured_roots["exports"]),
+                })
+                return [
+                    {**record, "missing": missing}
+                    for record, missing in zip(records, flags, strict=True)
+                    if (args.label is None or record["label"] == args.label)
+                    and (args.role is None or record["role"] == args.role)
+                ]
             case "preview" | "save" | "skip" | "draft":
                 if session is None:
                     raise ValueError("请先运行 project begin")
@@ -592,21 +676,22 @@ class Project:
                 return self.box.switch(args.branch, expected=status["generation"], expected_head=head)
             case "read-tree":
                 result = self.box.export_tree_with_generation(self.exports)
-                self._record_tree(
+                self._note_tree(self._record_tree(
                     "read-tree", result["tree"], snapshot=result["snapshot"],
                     generation=result["generation"], branch=None, **tree_fields,
-                )
+                ))
                 return {"contract": WORKSPACE_READER_CONTRACT, "snapshot": result["snapshot"], "tree": result["tree"]}
             case "opencode":
                 result = self.box.export_tree_with_generation(self.exports)
-                self._record_tree(
+                self._note_tree(self._record_tree(
                     "opencode", result["tree"], snapshot=result["snapshot"],
                     generation=result["generation"], branch=None, **tree_fields,
-                )
+                ))
                 return {"snapshot": result["snapshot"], "tree": result["tree"]}
         raise AssertionError(f"unexpected project command {args.project_command}")
 
     def execute(self, args: argparse.Namespace) -> dict | list[dict]:
+        self.tree_warnings = []
         with open_directory(self.workspace) as workspace_fd:
             box = VersionSandbox(Path(f"/proc/self/fd/{workspace_fd}"))
             _reject_read_only_state(box.directory)
