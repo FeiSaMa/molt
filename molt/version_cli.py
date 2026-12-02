@@ -167,14 +167,20 @@ def _inventory_json_file(path: Path) -> dict:
     return result
 
 
-def _emit_inventory(payload: bytes) -> None:
-    buffer = getattr(sys.stdout, "buffer", None)
-    if buffer is not None:
-        buffer.write(payload)
-        buffer.flush()
-    else:
-        sys.stdout.write(payload.decode("utf-8"))
-        sys.stdout.flush()
+def _write_inventory(payload: bytes) -> None:
+    """Write inventory bytes directly to fd 1 without a Python text buffer.
+
+    Using ``sys.stdout.buffer`` leaves a buffered writer that CPython retries
+    during interpreter shutdown; a closed pipe can then change an explicit
+    exit 1 into 120. This path is deliberately unbuffered: there is no second
+    flush of the payload. A short or failed write is reported to the caller.
+    """
+    data = memoryview(payload)
+    while data:
+        written = os.write(1, data)
+        if written <= 0:
+            raise OSError("short write to stdout")
+        data = data[written:]
 
 
 def _project_tree_inventory(args: argparse.Namespace) -> int:
@@ -200,7 +206,7 @@ def _project_tree_inventory(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     try:
-        _emit_inventory(payload)
+        _write_inventory(payload)
     except (OSError, ValueError):
         print("error: cannot write tree inventory output", file=sys.stderr)
         return 1

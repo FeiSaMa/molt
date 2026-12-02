@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from molt import project_state
+from molt import project_state, version_cli
 from molt.cli import main
 from molt.core.hash import canonical_json_bytes
 from molt.project_state import ProjectInventoryDrift, ProjectInventoryError
@@ -735,8 +736,6 @@ def test_tree_inventory_does_not_lock_the_index_or_write(project):
     index = _write_index(workspace, [_record(slot / "project", role="read-tree")])
     before = _snapshot(tmp_path)
     with index.open("rb") as handle:
-        import fcntl
-
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         process = _inventory(config)
     assert process.returncode == 0, process.stderr
@@ -795,25 +794,79 @@ def test_tree_inventory_budgets_are_enforced(project, monkeypatch, capfd):
     assert captured.out == ""
 
 
-@pytest.mark.parametrize("failure", ["write", "flush"])
-def test_tree_inventory_output_failure_is_exit_1(project, monkeypatch, failure):
+@pytest.mark.parametrize("error", [
+    BrokenPipeError(32, "broken pipe"),
+    BlockingIOError(11, "try again"),
+])
+def test_tree_inventory_output_errors_map_to_exit_1(project, monkeypatch, capfd, error):
     tmp_path, workspace, edits, exports, config = project
     _slot(edits, "molt-tree-alpha")
 
-    class Broken:
-        def write(self, _data):
-            if failure == "write":
-                raise BlockingIOError(11, "try again")
+    def fail(_payload):
+        raise error
 
-        def flush(self):
-            if failure == "flush":
-                raise BlockingIOError(11, "try again")
-
-    class Output:
-        buffer = Broken()
-
-    monkeypatch.setattr(sys, "stdout", Output())
+    monkeypatch.setattr(version_cli, "_write_inventory", fail)
     assert main(["project", "--config", str(config), "tree-inventory"]) == 1
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "cannot write tree inventory output" in captured.err
+
+
+def test_tree_inventory_closed_stdout_pipe_exits_1(project):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-alpha")
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    try:
+        process = subprocess.run(
+            [sys.executable, "-m", "molt", "project", "--config", str(config),
+             "tree-inventory"],
+            stdout=write_fd, stderr=subprocess.PIPE, timeout=20, env=_offline_env(),
+        )
+    finally:
+        os.close(write_fd)
+    assert process.returncode == 1, process.stderr
+    assert b"cannot write tree inventory output" in process.stderr
+    assert b"Exception ignored" not in process.stderr
+    assert b"BrokenPipeError" not in process.stderr
+
+
+def test_tree_inventory_stdout_backpressure_exits_1(project):
+    tmp_path, workspace, edits, exports, config = project
+    for index in range(200):
+        _slot(edits, f"molt-tree-{index:03d}-" + "x" * 120, project=False, meta=False)
+    read_fd, write_fd = os.pipe()
+    fcntl.fcntl(read_fd, fcntl.F_SETPIPE_SZ, 4096)
+    code = (
+        "import os, sys\n"
+        "os.set_blocking(1, False)\n"
+        "from molt.cli import main\n"
+        "sys.exit(main(['project', '--config', sys.argv[1], 'tree-inventory']))\n"
+    )
+    try:
+        process = subprocess.run(
+            [sys.executable, "-c", code, str(config)],
+            stdout=write_fd, stderr=subprocess.PIPE, timeout=20, env=_offline_env(),
+        )
+    finally:
+        os.close(write_fd)
+        os.close(read_fd)
+    assert process.returncode == 1, process.stderr
+    assert b"cannot write tree inventory output" in process.stderr
+    assert b"Exception ignored" not in process.stderr
+
+
+def test_tree_inventory_rejects_index_alias_spelling(project):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-alpha")
+    (tmp_path / "edit-link").symlink_to(edits, target_is_directory=True)
+    aliased = tmp_path / "project-alias.json"
+    _write_config(aliased, edits="edit-link")
+    _write_index(workspace, [_record(tmp_path / "edit-link" / "molt-tree-alpha" / "project")])
+    process = _inventory(aliased)
+    assert process.returncode == 2
+    assert process.stdout == b""
+    assert b"different root or slot" in process.stderr
 
 
 def test_tree_inventory_never_data_opens_slot_components(project, monkeypatch, capfd):

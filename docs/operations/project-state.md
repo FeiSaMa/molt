@@ -354,16 +354,17 @@ runs.
 
 On success standard output is one UTF-8 JSON array, possibly `[]`, with one
 trailing LF and empty standard error. Bytes do not depend on the locale or
-`PYTHONIOENCODING`. Invalid input, an over-limit observation, an unrepresentable
+`PYTHONIOENCODING`. Inventory bytes are written unbuffered, so there is no
+buffered payload for interpreter shutdown to flush again. A detected short
+write, `BrokenPipeError` or `BlockingIOError` exits 1; already-written bytes
+are not withdrawn. Invalid input, an over-limit observation, an unrepresentable
 or control-character slot path, or a static safety failure exits 2 with a
 diagnostic on standard error. An observed global binding or index version
 change exits 3 with a diagnostic and no standard output; re-observe rather
-than treating it as a lock conflict. A detected write or flush failure of the
-inventory output exits 1, including `BlockingIOError`; already-written bytes
-are not withdrawn. Other outer failures exit 1. Local conditions are reported
-only in the array. The command does not report `deletable`, `garbage`,
-`orphan` or `active`, and `missing` does not mean deleted, collected or safe
-to remove.
+than treating it as a lock conflict. Other outer failures exit 1. Local
+conditions are reported only in the array. The command does not report
+`deletable`, `garbage`, `orphan` or `active`, and `missing` does not mean
+deleted, collected or safe to remove.
 
 生命周期与 GC 安全语义提案见 [Tree Lifecycle](../research/tree-lifecycle.md)。
 
