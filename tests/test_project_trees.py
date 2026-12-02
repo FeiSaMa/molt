@@ -1336,8 +1336,9 @@ def test_trees_circular_configured_root_alias_is_not_missing(tmp_path):
     aliased = tmp_path / "project-alias.json"
     aliased.write_text(json.dumps({**json.loads(config.read_text()), "edits": "loop-a"}))
     process = _trees_process(aliased)
-    assert process.returncode != 0
+    assert process.returncode == 2, process.stderr
     assert process.stdout == ""
+    assert "error:" in process.stderr
 
 
 def test_configured_root_alias_repoint_mid_read_is_corrupt(tmp_path, monkeypatch, capfd):

@@ -197,7 +197,15 @@ class Project:
                 # Keep the configured spelling, but collapse lexical `..` so
                 # the missing-root check does not depend on a strict resolve.
                 configured[key] = Path(os.path.normpath(path.absolute()))
-                paths.append(path.resolve(strict=not allow_missing_roots))
+                try:
+                    resolved = path.resolve(strict=not allow_missing_roots)
+                except RuntimeError:
+                    raise ValueError(f"{key} 无法解析为稳定目录") from None
+                except OSError:
+                    if allow_missing_roots:
+                        raise ValueError(f"{key} 无法解析为稳定目录") from None
+                    raise
+                paths.append(resolved)
         for i, path in enumerate(paths):
             if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths[:i]):
                 raise ValueError("workspace、edits 和 exports 必须是互相独立的目录")
