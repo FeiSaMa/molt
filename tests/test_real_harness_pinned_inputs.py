@@ -11,11 +11,11 @@ calls, inside one controlled boundary profile:
   external reachability;
 * a private kernel Unix socket under the disposable test workspace.
 
-Missing kernel, harness or isolation tooling skips the module in ordinary
-regression runs.  With ``MOLT_REQUIRE_REAL_HARNESS=1`` a missing prerequisite
-fails collection.  Probe errors, isolation failures and timeouts fail; they
-never degrade to a skip.  The existing ``tests/test_opencode_adapter.py`` skip
-rules are not used.
+Missing kernel, harness or isolation tooling skips every case in ordinary
+regression runs, so the module entry exits 0.  With
+``MOLT_REQUIRE_REAL_HARNESS=1`` a missing prerequisite fails collection.
+Probe errors, isolation failures and timeouts fail; they never degrade to a
+skip.  The existing ``tests/test_opencode_adapter.py`` skip rules are not used.
 """
 
 from __future__ import annotations
@@ -56,16 +56,10 @@ def _missing_prerequisite() -> str | None:
 
 
 _missing = _missing_prerequisite()
-if _missing is not None:
-    if REQUIRE_REAL:
-        pytest.fail(
-            f"BLOCKED prerequisite: {_missing} (MOLT_REQUIRE_REAL_HARNESS=1)",
-            pytrace=False,
-        )
-    pytest.skip(
-        f"real harness prerequisites unavailable: {_missing}; "
-        "set MOLT_REQUIRE_REAL_HARNESS=1 to require them",
-        allow_module_level=True,
+if _missing is not None and REQUIRE_REAL:
+    pytest.fail(
+        f"BLOCKED prerequisite: {_missing} (MOLT_REQUIRE_REAL_HARNESS=1)",
+        pytrace=False,
     )
 
 MANAGED_FILES = ["opencode.json", ".opencode/agents/demo.md", "a-only.txt"]
@@ -76,6 +70,22 @@ B_AGENT = "---\ndescription: Pinned B agent\nmode: subagent\n---\nPinned B input
 A_ONLY = b"pinned-A-only-object\n"
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(scope="module", autouse=True)
+def require_real_harness_prerequisites():
+    """Skip case by case so the ordinary entry exits 0, not pytest's 5.
+
+    A module-level ``pytest.skip`` collects no tests, which pytest reports as
+    exit code 5.  The CI step treats 5 as a failure because it also covers a
+    mistyped path or broken collection, so the ordinary missing-prerequisite
+    path skips every collected case instead.
+    """
+    if _missing is not None:
+        pytest.skip(
+            f"real harness prerequisites unavailable: {_missing}; "
+            "set MOLT_REQUIRE_REAL_HARNESS=1 to require them"
+        )
 
 
 def _sha256(data: bytes) -> str:

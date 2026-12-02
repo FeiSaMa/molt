@@ -43,9 +43,9 @@ appropriate checks against existing state. For package changes, follow the
 the resulting package from outside the repository checkout.
 
 `pytest -q` is the ordinary regression entry: `tests/test_real_harness_pinned_inputs.py`
-skips at module level when `MOLT_KERNEL_BIN`, the `opencode`/`codex` binaries, or
-the isolation tools are unavailable, and `-rs` prints the reason. Real-harness
-acceptance is a strict entry and must not degrade to a skip: run
+skips each case when `MOLT_KERNEL_BIN`, the `opencode`/`codex` binaries, or the
+isolation tools are unavailable, so the module entry exits 0 and `-rs` prints the
+reason. Real-harness acceptance is a strict entry and must not degrade to a skip: run
 `MOLT_KERNEL_BIN=<built-kernel> MOLT_REQUIRE_REAL_HARNESS=1 uv run --locked --extra dev pytest -q -rs tests/test_real_harness_pinned_inputs.py`.
 A missing prerequisite fails collection; an isolation self-check failure reports
 `BLOCKED prerequisite` and fails the test. See
