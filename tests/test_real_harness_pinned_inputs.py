@@ -158,11 +158,14 @@ class IsolationTimeout(RuntimeError):
 class Isolation:
     """One disposable controlled boundary shared by probes, molt and harnesses.
 
-    A bubblewrap sandbox makes the host root read-only, hides the host
-    ``HOME``/XDG and service/socket paths behind private tmpfs mounts, and
-    exposes only the one-time workspace (writable) plus the source checkout and
-    Python prefix (read-only). A nested user+network namespace with loopback up
-    and no external route wraps the actual command.
+    A bubblewrap sandbox makes the host root read-only, hides the content of
+    the runtime host ``HOME``/XDG and the service/socket directories behind
+    private tmpfs mounts, and re-exposes only the source checkout and Python
+    prefix (read-only) plus one-time workspace/test temporary subtrees
+    (writable). Host files outside those mounts stay visible read-only through
+    ``--ro-bind / /``; isolation never claims to make them unreachable. A
+    nested user+network namespace with loopback up and no external route wraps
+    the actual command.
     """
 
     def __init__(self, base: Path, source_kernel: Path):
@@ -186,11 +189,57 @@ class Isolation:
         self.counter = 0
         self.host_home = Path(os.environ.get("HOME") or Path.home()).resolve()
         self.host_xdg = self._host_xdg()
+        self.allowed_remounts = self._allowed_remounts()
+        self.protected = self._protected_paths()
+        self._assert_remount_overlap()
         self.host_probes = self._host_probes()
         self.hidden = self._hidden_paths()
         _prerequisite("bwrap")
         _prerequisite("unshare")
         _prerequisite("ip")
+
+    def _allowed_remounts(self) -> tuple[Path, ...]:
+        """Paths re-exposed after the protective tmpfs mounts."""
+        paths = [self.repo, self.root]
+        if self.uv_root is not None:
+            paths.append(self.uv_root)
+        return tuple(dict.fromkeys(paths))
+
+    def _protected_paths(self) -> tuple[Path, ...]:
+        """Runtime host paths whose content must stay hidden in the sandbox."""
+        paths = {
+            self.host_home,
+            Path("/run"),
+            Path("/tmp"),
+            Path("/var/tmp"),
+            Path("/dev/shm"),
+            *self.host_xdg.values(),
+        }
+        return tuple(sorted((path.resolve() for path in paths), key=str))
+
+    def _assert_remount_overlap(self) -> None:
+        """Reject configurations where a remount re-exposes a protected path.
+
+        ``--ro-bind / /`` is applied first, protected paths are hidden with
+        tmpfs next, and the checkout, Python prefix and per-test root are
+        remounted afterwards. A protected path inside one of those remount
+        targets stays readable after the remount, so the run must stop before
+        any binary starts. The declared remount targets themselves normally sit
+        below ``$HOME`` or ``/tmp``; that nesting is the carve-out mechanism,
+        and the post-remount probes verify that the rest of every protected
+        path stays hidden.
+        """
+        overlaps = []
+        for protected in self.protected:
+            for allowed in self.allowed_remounts:
+                if protected == allowed or allowed in protected.parents:
+                    overlaps.append(f"{protected} inside {allowed}")
+        if overlaps:
+            pytest.fail(
+                "BLOCKED prerequisite: protected host path is re-exposed by a "
+                f"remount: {'; '.join(overlaps)}",
+                pytrace=False,
+            )
 
     def _uv_root(self) -> Path | None:
         candidate = Path.home().resolve() / ".local/share/uv/python"
@@ -539,25 +588,56 @@ def _assert_isolation(iso: Isolation, test_name: str) -> dict:
     assert "loopback-ok" in result.stdout, result.stdout
     assert "external-blocked" in result.stdout, result.stdout
     suffix = f"{os.getpid()}-{time.monotonic_ns()}"
-    sentinels = [
-        Path("/tmp") / f"molt-host-sentinel-{suffix}",
-        Path("/var/tmp") / f"molt-host-sentinel-{suffix}",
-        Path("/dev/shm") / f"molt-host-sentinel-{suffix}",
-    ]
-    for sentinel in sentinels:
-        sentinel.write_text("host-only\n", encoding="utf-8")
-        sentinel.chmod(0o600)
+    sentinels: list[Path] = []
+    for path in iso.protected:
+        if not path.is_dir():
+            continue
+        sentinel = path / f".molt-host-sentinel-{suffix}"
+        try:
+            sentinel.write_text("host-only\n", encoding="utf-8")
+            sentinel.chmod(0o600)
+        except OSError:
+            # Unwritable host locations (/run) are covered by the emptiness
+            # probes below instead.
+            continue
+        sentinels.append(sentinel)
+    root_probe = Path("/molt-isolation-root-probe")
+    etc_probe = Path("/etc/molt-isolation-root-probe")
+    repo_probe = iso.repo / "molt-isolation-repo-probe"
     try:
         checks = [
             f'test ! -e {shlex.quote(str(probe))}' for probe in iso.host_probes
         ]
         checks += [
             *[f'test ! -e {shlex.quote(str(sentinel))}' for sentinel in sentinels],
-            "test ! -e /run/user",
+            'test ! -e /run/user',
+        ]
+        # Protected paths that are not the declared remount carve-outs must be
+        # empty after the tmpfs mounts; ancestors of a remount are covered by
+        # their sentinels instead.
+        for path in iso.protected:
+            if any(path == item or path in item.parents for item in iso.allowed_remounts):
+                continue
+            checks.append(
+                'test -z "$(find '
+                f"{shlex.quote(str(path))}"
+                ' -mindepth 1 -maxdepth 1 2>/dev/null)"'
+            )
+        checks += [
             'test -z "$(find /run -mindepth 1 -maxdepth 1 2>/dev/null)"',
             'test -z "$(find /dev/shm -mindepth 1 -maxdepth 1 2>/dev/null)"',
-            'if touch /molt-isolation-root-probe 2>/dev/null; then rm -f /molt-isolation-root-probe; exit 1; fi',
+            # The root mount itself must be read-only, not merely unwritable
+            # for the unmapped host uid.
+            """awk '$5 == "/" { seen = 1; if ($6 !~ /^ro(,|$)/) bad = 1 } """
+            """END { exit (seen && !bad) ? 0 : 1 }' /proc/self/mountinfo""",
+            f"if printf x > {shlex.quote(str(root_probe))} 2>/dev/null; then "
+            f"rm -f {shlex.quote(str(root_probe))}; exit 1; fi",
+            f"if printf x > {shlex.quote(str(etc_probe))} 2>/dev/null; then "
+            f"rm -f {shlex.quote(str(etc_probe))}; exit 1; fi",
+            f"if printf x > {shlex.quote(str(repo_probe))} 2>/dev/null; then "
+            f"rm -f {shlex.quote(str(repo_probe))}; exit 1; fi",
             f'touch {shlex.quote(str(iso.base / "cwd/write-probe"))}',
+            f'touch {shlex.quote(str(iso.base / "tmp/private-probe"))}',
             "echo hidden-ok",
         ]
         hidden = iso.run(["sh", "-c", " && ".join(checks)], label="isolation-paths")
@@ -565,7 +645,8 @@ def _assert_isolation(iso: Isolation, test_name: str) -> dict:
             detail = (hidden.stderr or hidden.stdout).strip()
             pytest.fail(
                 "BLOCKED prerequisite: controlled isolation did not hide host paths: "
-                f"{detail}; probes={[str(path) for path in iso.host_probes]}"
+                f"{detail}; probes={[str(path) for path in iso.host_probes]}; "
+                f"sentinels={[str(path) for path in sentinels]}"
             )
     finally:
         for sentinel in sentinels:
@@ -580,6 +661,10 @@ def _assert_isolation(iso: Isolation, test_name: str) -> dict:
         "network": result.stdout.strip().splitlines(),
         "hidden_paths": hidden.stdout.strip(),
         "host_probes": [str(path) for path in iso.host_probes],
+        "protected_paths": [str(path) for path in iso.protected],
+        "allowed_remounts": [str(path) for path in iso.allowed_remounts],
+        "host_sentinels": [str(path) for path in sentinels],
+        "root_mount_read_only": True,
         "hidden_mounts": [str(path) for path in iso.hidden],
         "writable_root": str(iso.root),
         "repo": str(iso.repo), "root": str(iso.base),
