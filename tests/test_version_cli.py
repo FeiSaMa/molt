@@ -14,7 +14,6 @@ import pytest
 from test_kernel_transactions import _binary, _run, _server
 
 from molt.core.fsutil import exclusive_lock
-from molt.core.store import StateStore
 from molt.versioning import VersionSandbox
 
 pytestmark = pytest.mark.integration
@@ -388,7 +387,10 @@ def test_managed_reader_survives_switch_restart_and_failed_preparation(tmp_path,
 
 def _legacy_root(tmp_path):
     root = tmp_path / "legacy"
-    StateStore(root).ensure()
+    # The v1 signature is the full six-directory layout; build it directly so this
+    # helper also works with the installed wheel (which excludes molt.core.store).
+    for name in ("runs", "genomes", "ledger", "results", "decisions", "events"):
+        (root / name).mkdir(parents=True, exist_ok=True)
     return root
 
 
