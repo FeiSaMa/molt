@@ -192,6 +192,10 @@ jobs:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run pytest -q -rs tests/test_real_harness_pinned_inputs.py
+      - name: Gate armed handshake race (no kernel or harness)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: env -u MOLT_KERNEL_BIN uv run pytest -q tests/test_gate_armed_race.py
       - name: Project advise policy and rules
         env:
           PYTHONDONTWRITEBYTECODE: "1"
