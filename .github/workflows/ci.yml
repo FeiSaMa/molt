@@ -157,6 +157,11 @@ jobs:
         env:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
         run: uv run pytest -q tests/test_kernel_client.py tests/test_kernel_cli_contract.py tests/test_kernel_transactions.py
+      - name: External integration and synthetic booking
+        env:
+          MOLT_KERNEL_BIN: target/debug/molt-kernel
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run pytest -q -rs tests/test_external_integration.py tests/test_synthetic_booking.py
       - name: Build kernel for project CLI recovery tests
         run: cargo build -p molt-kernel --features fault-injection
       - name: Project CLI pinned reads, dirty edits and request recovery
