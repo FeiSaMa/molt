@@ -66,6 +66,10 @@ def _inventory_json(config: Path, *, env: dict | None = None) -> list[dict]:
     return json.loads(process.stdout)
 
 
+def _inventory_main(config: Path | str) -> int:
+    return main(["project", "--config", str(config), "tree-inventory"])
+
+
 def _snapshot(root: Path) -> dict:
     entries = {}
     root = Path(root)
@@ -1167,6 +1171,305 @@ def test_tree_inventory_internal_errors_are_typed(project):
     )
     assert process.returncode == 2 and process.stdout == b""
     assert ProjectInventoryError is not ProjectInventoryDrift
+
+
+@pytest.mark.parametrize("mode", [
+    "in-place", "replace", "alias-repoint", "path-missing",
+    "fd-unavailable", "read-error", "bad-json", "oversized-result",
+])
+def test_tree_inventory_config_window_change_exits_3(project, monkeypatch, capfd, mode):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    _write_index(workspace, [_record(slot / "project")])
+    alias = tmp_path / "config-link.json"
+    alias.symlink_to(config)
+    other = tmp_path / "other-config.json"
+    _write_config(other, workspace="missing", edits="missing-edit", exports="missing-export")
+    mirror = tmp_path / "mirror-config.json"
+    mirror.write_bytes(config.read_bytes())
+    mirror.chmod(0o600)
+    if mode == "bad-json":
+        config.write_bytes(b"{")
+    argument = alias if mode == "alias-repoint" else config
+    before = _snapshot(tmp_path)
+    state: dict = {}
+    original = version_cli._read_bound_regular
+    real_fstat = os.fstat
+
+    def read_then_change(fd, limit):
+        data = original(fd, limit)
+        state["at_read"] = _snapshot(tmp_path)
+        if mode == "in-place":
+            with config.open("r+b") as handle:
+                handle.write(b"X")
+            info = config.stat()
+            os.utime(config, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+        elif mode == "replace":
+            temporary = tmp_path / ".config-new"
+            temporary.write_bytes(other.read_bytes())
+            temporary.chmod(0o600)
+            os.replace(temporary, config)
+        elif mode == "alias-repoint":
+            alias.unlink()
+            alias.symlink_to(mirror)
+        elif mode == "path-missing":
+            config.unlink()
+        elif mode == "fd-unavailable":
+            state["fd"] = fd
+        elif mode == "read-error":
+            with config.open("r+b") as handle:
+                handle.write(b"X")
+            state["after_change"] = _snapshot(tmp_path)
+            raise OSError("simulated read failure")
+        elif mode == "bad-json":
+            with config.open("r+b") as handle:
+                handle.write(b"[")
+        elif mode == "oversized-result":
+            with config.open("r+b") as handle:
+                handle.write(b"X")
+            data = b"x" * 65537
+        state["after_change"] = _snapshot(tmp_path)
+        return data
+
+    def fstat_or_fail(fd):
+        if state.get("fd") == fd:
+            state["fd"] = None
+            raise OSError("simulated recheck failure")
+        return real_fstat(fd)
+
+    monkeypatch.setattr(version_cli, "_read_bound_regular", read_then_change)
+    monkeypatch.setattr(version_cli.os, "fstat", fstat_or_fail)
+    assert _inventory_main(argument) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "configuration changed" in captured.err
+    assert "re-observe" in captured.err
+    assert state["at_read"] == before
+    assert _snapshot(tmp_path) == state["after_change"]
+
+
+def test_tree_inventory_ignores_config_signature_change_after_last_sample(
+    project, monkeypatch, capfd,
+):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    _write_index(workspace, [_record(slot / "project")])
+    before = _snapshot(tmp_path)
+    state: dict = {}
+    original = version_cli._read_bound_regular
+    real_stat = os.stat
+    real_fstat = os.fstat
+
+    def read_then_arm(fd, limit):
+        data = original(fd, limit)
+        state["at_read"] = _snapshot(tmp_path)
+        state["armed"] = True
+        return data
+
+    def record_post_read_fstat(fd):
+        info = real_fstat(fd)
+        if state.get("armed"):
+            state["post_read_fstat"] = True
+        return info
+
+    def stat_then_rewrite(path, *args, **kwargs):
+        if (
+            state.get("armed")
+            and kwargs.get("follow_symlinks", True)
+            and isinstance(path, (str, os.PathLike))
+            and Path(path) == config
+        ):
+            assert state.get("post_read_fstat")
+            state["armed"] = False
+            with config.open("r+b") as handle:
+                handle.write(b"Y")
+            info = real_stat(config)
+            os.utime(config, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+            state["after_change"] = _snapshot(tmp_path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(version_cli, "_read_bound_regular", read_then_arm)
+    monkeypatch.setattr(version_cli.os, "fstat", record_post_read_fstat)
+    monkeypatch.setattr(version_cli.os, "stat", stat_then_rewrite)
+    assert _inventory_main(config) == 0
+    captured = capfd.readouterr()
+    assert captured.err == ""
+    rows = json.loads(captured.out)
+    assert rows and rows[0]["slot"] == str(slot)
+    assert state["post_read_fstat"] is True
+    assert state["at_read"] == before
+    assert _snapshot(tmp_path) == state["after_change"]
+
+
+def test_tree_inventory_config_read_error_without_drift_is_static(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-alpha")
+    before = _snapshot(tmp_path)
+
+    def fail_read(fd, limit):
+        raise OSError("simulated read failure")
+
+    monkeypatch.setattr(version_cli, "_read_bound_regular", fail_read)
+    assert _inventory_main(config) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "simulated read failure" in captured.err
+    assert _snapshot(tmp_path) == before
+
+
+def test_tree_inventory_config_result_over_limit_is_static(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-alpha")
+    before = _snapshot(tmp_path)
+
+    def oversized_read(fd, limit):
+        return b"x" * 65537
+
+    monkeypatch.setattr(version_cli, "_read_bound_regular", oversized_read)
+    assert _inventory_main(config) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "64 KiB" in captured.err
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("mode", ["replace-config", "repoint-alias"])
+def test_tree_inventory_keeps_captured_config_after_its_window(project, monkeypatch, capfd, mode):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    _write_index(workspace, [_record(slot / "project")])
+    alias = tmp_path / "config-link.json"
+    alias.symlink_to(config)
+    other = tmp_path / "other-config.json"
+    _write_config(other, workspace="missing", edits="missing-edit", exports="missing-export")
+    argument = config if mode == "replace-config" else alias
+    original = version_cli._bounded_control_json
+
+    def read_then_replace(path):
+        captured = original(path)
+        if mode == "replace-config":
+            config.write_bytes(other.read_bytes())
+        else:
+            alias.unlink()
+            alias.symlink_to(other)
+        return captured
+
+    monkeypatch.setattr(version_cli, "_bounded_control_json", read_then_replace)
+    assert _inventory_main(argument) == 0
+    captured = capfd.readouterr()
+    assert captured.err == ""
+    rows = json.loads(captured.out)
+    assert rows and rows[0]["slot"] == str(slot)
+
+
+def test_tree_inventory_resolves_relative_config_from_explicit_spelling(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    explicit = tmp_path / "explicit"
+    target = tmp_path / "target"
+    for base in (explicit, target):
+        base.mkdir(mode=0o700)
+        for name in ("ws", "ed", "ex"):
+            (base / name).mkdir(mode=0o700)
+    explicit_slot = _slot(explicit / "ed", "molt-tree-explicit")
+    export_slot = _slot(
+        explicit / "ex", "molt-tree-export", project=False, meta=False, preparing=True,
+    )
+    _write_index(explicit / "ws", [
+        _record(explicit_slot / "project", role="begin"),
+        _record(export_slot / "project", role="read-tree"),
+    ])
+    decoy_slot = _slot(target / "ed", "molt-tree-decoy")
+    _write_index(target / "ws", [_record(decoy_slot / "project")])
+    content = json.dumps({
+        "workspace": "ws", "edits": "ed", "exports": "ex", "files": ["a.txt"],
+    })
+    (target / "project.json").write_text(content)
+    (explicit / "project.json").symlink_to(target / "project.json")
+
+    monkeypatch.chdir(tmp_path)
+    assert _inventory_main("explicit/project.json") == 0
+    captured = capfd.readouterr()
+    assert captured.err == ""
+    rows = _row_by_slot(json.loads(captured.out))
+    assert str(explicit_slot) in rows
+    assert rows[str(explicit_slot)]["root"] == "edits"
+    assert rows[str(explicit_slot)]["index_refs"] == [{"line": 1, "role": "begin"}]
+    assert str(export_slot) in rows
+    assert rows[str(export_slot)]["root"] == "exports"
+    assert rows[str(export_slot)]["index_refs"] == [{"line": 2, "role": "read-tree"}]
+    assert str(decoy_slot) not in rows
+
+
+@pytest.mark.parametrize("kind", ["fifo", "fifo-alias", "directory"])
+def test_tree_inventory_never_data_opens_config_special_nodes(
+    project, monkeypatch, capfd, kind,
+):
+    tmp_path, workspace, edits, exports, config = project
+    target = tmp_path / "config-special"
+    if kind == "directory":
+        target.mkdir(mode=0o700)
+        argument = target
+    else:
+        os.mkfifo(target, mode=0o600)
+        alias = tmp_path / "config-special-link.json"
+        alias.symlink_to(target)
+        argument = target if kind == "fifo" else alias
+    data_opens = []
+
+    def fail_read(fd, limit):
+        data_opens.append(fd)
+        raise AssertionError("configuration special node was opened as data")
+
+    monkeypatch.setattr(version_cli, "_read_bound_regular", fail_read)
+    assert _inventory_main(argument) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert captured.err
+    assert data_opens == []
+
+
+def test_tree_inventory_enforces_config_byte_limit(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    base = json.dumps({
+        "workspace": "v", "edits": "edit", "exports": "export", "files": ["a.txt"],
+    }, separators=(",", ":")).encode("utf-8")
+    config.write_bytes(base + b" " * (65536 - len(base)))
+    process = _inventory(config)
+    assert process.returncode == 0, process.stderr.decode()
+    assert process.stderr == b""
+    assert json.loads(process.stdout)[0]["slot"] == str(slot)
+
+    config.write_bytes(base + b" " * (65537 - len(base)))
+    process = _inventory(config)
+    assert process.returncode == 2
+    assert process.stdout == b""
+    assert b"64 KiB" in process.stderr
+
+
+def test_tree_inventory_config_depth_exhaustion_is_an_outer_failure(project):
+    tmp_path, workspace, edits, exports, config = project
+    depth = 10_000
+    config.write_bytes(b"[" * depth + b"]" * depth)
+    process = _inventory(config)
+    assert process.returncode == 1
+    assert process.stdout == b""
+    assert b"recursion" in process.stderr.lower()
+
+
+def test_tree_inventory_rejects_ordinary_config_json_failures(project):
+    tmp_path, workspace, edits, exports, config = project
+    invalid = tmp_path / "invalid.json"
+    invalid.write_bytes(b"{")
+    process = _inventory(invalid)
+    assert process.returncode == 2 and process.stdout == b""
+    assert process.stderr
+
+    non_object = tmp_path / "non-object.json"
+    non_object.write_bytes(b"[]")
+    process = _inventory(non_object)
+    assert process.returncode == 2 and process.stdout == b""
+    assert b"JSON" in process.stderr
 
 
 def _tree_meta(record: dict, **overrides) -> dict:

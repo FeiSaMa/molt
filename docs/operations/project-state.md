@@ -354,18 +354,31 @@ guarantee. `trees` and the publishing commands are unchanged.
 
 The command takes only the project configuration and has no filter
 arguments. Relative `workspace`, `edits` and `exports` values are resolved
-from the configuration file directory. Only `edits` and `exports` accept
+from the directory of the explicit `--config` spelling, not from the parent
+of a resolved alias target. Only `edits` and `exports` accept
 stable configured aliases, as in `trees`: final or ancestor symbolic links
 are resolved for the explicit configuration spelling, then all observation
 and output use the canonical root. A missing root under a stable parent is
 reported as missing; a dangling or circular alias, a relative root with an
-unverified component, or a binding that cannot be verified exits 2. The
-explicit configuration file may itself remain an alias to a regular file; it
-is pinned and type-checked before its bytes are read as control input. A
-special node is never opened as data. If an established
-configuration-to-root, workspace, root, sidecar or index binding changes, or
-the index appears, disappears or changes version during the observation, the
-command exits 3 and emits no standard output.
+unverified component, or a binding that cannot be verified exits 2.
+
+The explicit configuration file may itself remain an alias to a regular
+file. Its final object is pinned first and must be a regular file of at most
+64 KiB whose bytes decode to a JSON object; it is read once through the
+pinned object. The pinned file's
+identity and content version are compared before and after the read attempt,
+including when the read itself failed. The initially resolved path and the
+explicit `--config` path are then checked only for the same regular-file
+identity; those checks do not resample the content version. A failed recheck
+or a sampled mismatch exits 3 with no standard output and asks the caller to
+re-observe. A same-inode rewrite that follows the post-read sample is not
+promised to be observed, even if it persists through the path recheck. A
+special node is never opened as data. After a
+successful check the captured configuration is used; later replacement of
+the file or its alias does not by itself change the result. If an
+established configuration-to-root, workspace, root, sidecar or index binding
+changes, or the index appears, disappears or changes version during the
+observation, the command exits 3 and emits no standard output.
 
 The observation set for each root is the matching `molt-tree-<non-empty
 suffix>` direct names first seen under the canonical root plus the slots
@@ -439,12 +452,17 @@ trailing LF and empty standard error. Bytes do not depend on the locale or
 `PYTHONIOENCODING`. Inventory bytes are written unbuffered, so there is no
 buffered payload for interpreter shutdown to flush again. A detected short
 write, `BrokenPipeError` or `BlockingIOError` exits 1; already-written bytes
-are not withdrawn. Invalid input, an over-limit observation, an unrepresentable
-or control-character slot path, or a static safety failure exits 2 with a
-diagnostic on standard error. An observed global binding or index version
-change exits 3 with a diagnostic and no standard output; re-observe rather
-than treating it as a lock conflict. Other outer failures exit 1. Local
-conditions are reported only in the array. The command does not report
+are not withdrawn. Invalid input, an over-limit observation, an
+unrepresentable or control-character slot path, or a static safety failure
+exits 2 with a diagnostic on standard error. This includes an ordinary
+configuration read error, an over-limit configuration, ordinary JSON
+rejection, and a rejected non-object or configuration structure. An observed
+configuration read-window mismatch or failed recheck, and an observed global
+binding or index version change, exit 3 with a diagnostic and no standard
+output; re-observe rather than treating it as a lock conflict. JSON decoding
+that exhausts the recursion limit remains an outer failure (exit 1), as do
+other outer failures. Local conditions are reported only in the array. The
+command does not report
 `deletable`, `garbage`, `orphan` or `active`, and `missing` does not mean
 deleted, collected or safe to remove.
 

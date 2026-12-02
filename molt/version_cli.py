@@ -118,56 +118,6 @@ def _json_file(path: Path) -> dict:
     return result
 
 
-def _inventory_json_file(path: Path) -> dict:
-    """Load the control config without data-opening a non-regular node.
-
-    Existing aliases to regular files still work. The final object is pinned
-    first; only a pinned regular file is read through procfs.
-    """
-    try:
-        resolved = path.resolve(strict=True)
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise ProjectInventoryError(f"{path}: {exc}") from None
-    try:
-        fd = os.open(resolved, os.O_PATH | os.O_NOFOLLOW)
-    except (OSError, ValueError) as exc:
-        raise ProjectInventoryError(f"{path}: {exc}") from None
-    try:
-        try:
-            info = os.fstat(fd)
-        except OSError as exc:
-            raise ProjectInventoryError(f"{path}: {exc}") from None
-        if not stat.S_ISREG(info.st_mode):
-            raise ProjectInventoryError(f"{path}: 配置必须是普通文件，不打开特殊节点")
-        if info.st_size > 65536:
-            raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB")
-        try:
-            reader = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_NONBLOCK)
-        except OSError as exc:
-            raise ProjectInventoryError(f"{path}: {exc}") from None
-        try:
-            handle = os.fdopen(reader, "rb")
-        except OSError as exc:
-            os.close(reader)
-            raise ProjectInventoryError(f"{path}: {exc}") from None
-        try:
-            with handle:
-                data = handle.read(65537)
-        except OSError as exc:
-            raise ProjectInventoryError(f"{path}: {exc}") from None
-    finally:
-        os.close(fd)
-    if len(data) > 65536:
-        raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB")
-    try:
-        result = json.loads(data)
-    except ValueError as exc:
-        raise ProjectInventoryError(f"{path}: {exc}") from None
-    if not isinstance(result, dict):
-        raise ProjectInventoryError(f"{path}: 需要 JSON 对象")
-    return result
-
-
 def _read_bound_regular(fd: int, limit: int) -> bytes:
     """Read a pinned regular file through procfs, never through its name."""
     try:
@@ -288,7 +238,7 @@ def _project_tree_inventory(args: argparse.Namespace) -> int:
     try:
         if args.config is None:
             raise ProjectInventoryError("project 子命令需要 --config")
-        config = _inventory_json_file(args.config)
+        config = _bounded_control_json(args.config)
         try:
             project = Project(args.config, config, allow_missing_roots=True)
         except (OSError, ValueError) as exc:
