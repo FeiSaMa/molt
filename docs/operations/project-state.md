@@ -294,6 +294,13 @@ readable, and is not hidden by an earlier missing or unsafe slot. Different
 canonical roots with the same slot basename do not conflict. Identical duplicate
 lines are preserved in file order; each line is compared separately.
 
+Line-local textual failures — a partial trailing line, an empty or oversized
+line, non-canonical JSON, a schema failure, or a `tree`/`meta` path outside the
+role's canonical root and slot — report the smallest original 1-based line
+number with an ` (index line N)` suffix. Index-global safety or limit failures
+(unsafe workspace, sidecar or index, the index byte limit and the record limit)
+carry no line number and are decided before any line-local failure.
+
 For each referenced slot, the root must be a real `0700` directory owned by the
 current user, or a stable configured alias to one. The slot must be a real
 `0700` directory and `meta.json` a current-user `0600` single-link regular file.
@@ -308,23 +315,36 @@ per record type and is not compared across types. `tree` and `meta` exist only
 on the index line; `meta.json` has no such fields. `missing: true` is returned
 only when the slot and metadata match and a stably bound parent confirms
 `project/` is absent; a missing or unsafe root, slot or `meta.json` is a static
-failure. No row is printed for a failed check.
+failure. Opening `project/` for the first time must itself succeed: for a
+referenced line an unsafe or unidentifiable first observation is a static
+failure (exit 2). Once `project/` has been opened, any later failure to recheck
+it — name binding, identity read, disappearance or replacement — is observed
+drift (exit 3), not a static failure. Ordinary `trees` keeps its existing
+binding status for both cases. No row is printed for a failed check.
 
 Diagnostics use original 1-based index line numbers and fixed category, role and
 field names; metadata and index values are not echoed. A static failure exits 2.
-A stably unreadable or malformed metadata payload also exits 2. If an
-established binding, safety attribute, trusted absence or payload version
-changes during the observation, including a same-size in-place rewrite,
-replacement, appearance after a trusted absence, or a later failure after an
-earlier slot was accepted, the command exits 3 and asks the caller to
-re-observe. Established workspace, sidecar, index, root, slot, metadata and
+A stably unreadable or malformed metadata payload also exits 2. Global safety
+and limit failures are decided before line-local text failures; line-local text
+failures take the smallest line number; the role conflict is decided before any
+slot is observed; observation stops at the first failing line. If an established
+binding, safety attribute, trusted absence or payload version changes during the
+observation, including a same-size in-place rewrite, replacement, appearance
+after a trusted absence, or a later failure after an earlier slot was accepted,
+the command exits 3 and asks the caller to re-observe. Every observed line keeps
+its own binding and version evidence for the closing recheck, so a metadata
+version, identity or attribute change between duplicate lines for one slot is
+drift even when the later line itself compares clean. Drift overrides every
+static result. Established workspace, sidecar, index, root, slot, metadata and
 `project/` evidence is closed again before either result, whether the check
 succeeds or stops at the first static failure. On success, standard output is
 one UTF-8 JSON array holding the original index fields plus `missing`, one
 trailing LF and empty standard error. Exit 2 and exit 3 leave standard output
-empty. Output write failures exit 1. The command is not an atomic snapshot,
-does not prove that the index is complete or durably committed, and is not
-deletion authorization.
+empty. A failure before the first output byte also exits 1 with empty standard
+output; a write failure after output began exits 1 and may leave an
+already-written prefix, which is not retracted or retried. The command is not an
+atomic snapshot, does not prove that the index is complete or durably
+committed, and is not deletion authorization.
 
 The configuration file is a control input with its own bounded observation
 window. Its final object is pinned first and must be a regular file of at most
@@ -443,9 +463,10 @@ opened as data, and a special node is never opened as data.
 The index is read with the existing 10,000-line and 64 MiB limits and a
 64 KiB limit per line. Each root scan is limited to 20,000 direct entries
 including non-matching names, and each slot scan to 100,000 direct entries
-including known and unknown names. These are bounded observations, not
-truncated output: exceeding a limit exits 2. No recursion or implicit cleanup
-runs.
+including known and unknown names. A scan stops as soon as one entry beyond its
+limit is pulled, so the full directory is never materialized. These are bounded
+observations, not truncated output: exceeding a limit exits 2. No recursion or
+implicit cleanup runs.
 
 On success standard output is one UTF-8 JSON array, possibly `[]`, with one
 trailing LF and empty standard error. Bytes do not depend on the locale or

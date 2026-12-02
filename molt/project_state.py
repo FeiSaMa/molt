@@ -60,6 +60,14 @@ class ProjectStateCorrupt(ValueError):
         super().__init__("project-state is corrupt or unsafe")
 
 
+class _ProjectEntryChanged(ProjectStateCorrupt):
+    """``project/`` changed after it was opened in this observation.
+
+    A subclass keeps the legacy message and exit code for ordinary ``trees``;
+    only the strict metadata check reclassifies it as observed drift.
+    """
+
+
 def is_reserved_project_path(path: str) -> bool:
     return path.split("/", 1)[0] == STATE_NAME
 
@@ -368,8 +376,11 @@ def _observe_project(slot_fd: int) -> tuple:
     except OSError:
         raise ProjectStateCorrupt() from None
     with _closing_fd(fd):
-        _check_name_binding(_TREE_PROJECT_NAME, fd, slot_fd)
-        return ("present", _entry_identity(_fstat_entry(fd)))
+        try:
+            _check_name_binding(_TREE_PROJECT_NAME, fd, slot_fd)
+            return ("present", _entry_identity(_fstat_entry(fd)))
+        except ProjectStateCorrupt:
+            raise _ProjectEntryChanged() from None
 
 
 def _check_root_binding(canonical: Path, configured: Path) -> None:
@@ -500,7 +511,18 @@ _TEMPORARY_META_PREFIX = ".meta-"
 
 
 class ProjectInventoryError(ValueError):
-    """Invalid inventory input, budget or static safety view (CLI exit 2)."""
+    """Invalid inventory input, budget or static safety view (CLI exit 2).
+
+    ``line`` is the original 1-based index line for line-local diagnostics and
+    ``None`` for index-global failures. ``category`` is one of ``state``
+    (global), ``line`` (encoding/schema), ``reference`` (root/slot path),
+    ``conflict`` (role conflict) and ``observation`` (per-line observation).
+    """
+
+    def __init__(self, message: str, *, line: int | None = None, category: str = "state"):
+        super().__init__(message)
+        self.line = line
+        self.category = category
 
 
 class ProjectInventoryDrift(Exception):
@@ -521,22 +543,41 @@ def _inventory_dir_attrs(info: os.stat_result) -> tuple[int, int, int]:
 
 def _inventory_text(value: str) -> None:
     if not isinstance(value, str) or not value:
-        raise ProjectInventoryError("inventory path is empty")
+        raise ProjectInventoryError("inventory path is empty", category="state")
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
-        raise ProjectInventoryError("inventory path is not valid UTF-8") from None
+        raise ProjectInventoryError(
+            "inventory path is not valid UTF-8", category="state",
+        ) from None
     if any(unicodedata.category(char) == "Cc" for char in value):
-        raise ProjectInventoryError("inventory path contains a control character")
+        raise ProjectInventoryError(
+            "inventory path contains a control character", category="state",
+        )
 
 
 def _inventory_names(fd: int, limit: int, what: str) -> list[str]:
+    """Enumerate at most ``limit`` direct names, stopping at ``limit + 1``.
+
+    The directory is never materialized: as soon as one entry beyond the
+    inclusive limit is pulled the scan fails, so an oversized directory costs
+    no more enumeration than the bound itself.
+    """
     try:
-        names = os.listdir(fd)
+        iterator = os.scandir(fd)
     except OSError:
-        raise ProjectInventoryError(f"cannot list {what}") from None
-    if len(names) > limit:
-        raise ProjectInventoryError(f"{what} exceeds the inventory entry budget")
+        raise ProjectInventoryError(f"cannot list {what}", category="state") from None
+    names: list[str] = []
+    try:
+        with iterator:
+            for entry in iterator:
+                names.append(entry.name)
+                if len(names) > limit:
+                    raise ProjectInventoryError(
+                        f"{what} exceeds the inventory entry budget", category="state",
+                    )
+    except OSError:
+        raise ProjectInventoryError(f"cannot list {what}", category="state") from None
     return names
 
 
@@ -555,18 +596,26 @@ def _read_pinned_regular(fd: int, limit: int = MAX_STATE_BYTES) -> bytes:
     try:
         reader = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
-        raise ProjectInventoryError("cannot read the bound regular file") from None
+        raise ProjectInventoryError(
+            "cannot read the bound regular file", category="state",
+        ) from None
     try:
         try:
             info = os.fstat(reader)
         except OSError:
-            raise ProjectInventoryError("cannot read the bound regular file") from None
+            raise ProjectInventoryError(
+                "cannot read the bound regular file", category="state",
+            ) from None
         if not stat.S_ISREG(info.st_mode):
-            raise ProjectInventoryError("bound object is not a regular file")
+            raise ProjectInventoryError(
+                "bound object is not a regular file", category="state",
+            )
         with os.fdopen(reader, "rb", closefd=False) as handle:
             return handle.read(limit + 1)
     except OSError:
-        raise ProjectInventoryError("cannot read the bound regular file") from None
+        raise ProjectInventoryError(
+            "cannot read the bound regular file", category="state",
+        ) from None
     finally:
         with suppress(BaseException):
             os.close(reader)
@@ -581,18 +630,16 @@ class _InventoryIndex:
     index_attrs: tuple | None = None
     signature: tuple | None = None
     index_missing: bool = False
+    lines: list[int] | None = None
     records: list[dict] | None = None
     refs: dict[str, dict[str, list[dict]]] | None = None
-    error: str | None = None
+    error: ProjectInventoryError | None = None
 
 
-def _inventory_index_refs(records: list[dict], roots: dict[str, tuple[Path, Path]]) -> dict:
-    refs: dict[str, dict[str, list[dict]]] = {key: {} for key in _INVENTORY_ROOT_KEYS}
-    for line_number, record in enumerate(records, 1):
-        key = _TREE_ROLE_ROOT[record["role"]]
-        slot = _slot_name(record, roots[key][0])
-        refs[key].setdefault(slot, []).append({"line": line_number, "role": record["role"]})
-    return refs
+def _index_line_error(
+    message: str, line: int, category: str = "line",
+) -> ProjectInventoryError:
+    return ProjectInventoryError(f"{message} (index line {line})", line=line, category=category)
 
 
 def _open_inventory_index(workspace_fd: int, roots: dict[str, tuple[Path, Path]]) -> _InventoryIndex:
@@ -603,7 +650,9 @@ def _open_inventory_index(workspace_fd: int, roots: dict[str, tuple[Path, Path]]
         view.parent_missing = True
         return view
     except OSError:
-        view.error = "project-state sidecar cannot be observed"
+        view.error = ProjectInventoryError(
+            "project-state sidecar cannot be observed", category="state",
+        )
         return view
     try:
         info = _fstat_entry(parent_fd)
@@ -613,7 +662,9 @@ def _open_inventory_index(workspace_fd: int, roots: dict[str, tuple[Path, Path]]
     except ProjectStateCorrupt:
         with suppress(BaseException):
             os.close(parent_fd)
-        view.error = "project-state sidecar is unsafe or cannot be verified"
+        view.error = ProjectInventoryError(
+            "project-state sidecar is unsafe or cannot be verified", category="state",
+        )
         return view
     view.parent_fd = parent_fd
     try:
@@ -622,7 +673,9 @@ def _open_inventory_index(workspace_fd: int, roots: dict[str, tuple[Path, Path]]
         view.index_missing = True
         return view
     except OSError:
-        view.error = "project tree index cannot be observed"
+        view.error = ProjectInventoryError(
+            "project tree index cannot be observed", category="state",
+        )
         return view
     view.fd = fd
     try:
@@ -632,15 +685,17 @@ def _open_inventory_index(workspace_fd: int, roots: dict[str, tuple[Path, Path]]
         _check_entry(info)
         _check_name_binding(TREES_NAME, fd, parent_fd)
     except ProjectStateCorrupt:
-        view.error = "project tree index is unsafe"
+        view.error = ProjectInventoryError("project tree index is unsafe", category="state")
         return view
     if view.signature[0] > MAX_STATE_BYTES:
-        view.error = "project tree index exceeds the byte limit"
+        view.error = ProjectInventoryError(
+            "project tree index exceeds the byte limit", category="state",
+        )
         return view
     try:
         raw = _read_pinned_regular(fd)
     except ProjectInventoryError as exc:
-        view.error = str(exc)
+        view.error = exc
         return view
     try:
         after = _inventory_index_signature(_fstat_entry(fd))
@@ -649,30 +704,52 @@ def _open_inventory_index(workspace_fd: int, roots: dict[str, tuple[Path, Path]]
     if after != view.signature:
         raise ProjectInventoryDrift("project tree index changed during the observation")
     if len(raw) > MAX_STATE_BYTES:
-        view.error = "project tree index exceeds the byte limit"
+        view.error = ProjectInventoryError(
+            "project tree index exceeds the byte limit", category="state",
+        )
         return view
-    if raw and not raw.endswith(b"\n"):
-        view.error = "project tree index has a partial line"
-        return view
+    # Index-global limits are decided before any line-local fault so that an
+    # oversized index never hides behind a partial trailing line.
     if raw.count(b"\n") > MAX_TREE_RECORDS:
-        view.error = "project tree index exceeds the record limit"
+        view.error = ProjectInventoryError(
+            "project tree index exceeds the record limit", category="state",
+        )
         return view
-    records = []
-    for line in raw.split(b"\n")[:-1]:
+    lines: list[int] = []
+    records: list[dict] = []
+    refs: dict[str, dict[str, list[dict]]] = {key: {} for key in _INVENTORY_ROOT_KEYS}
+    for line_number, line in enumerate(raw.split(b"\n")[:-1], 1):
         if not line or len(line) + 1 > MAX_JSON_BYTES:
-            view.error = "project tree index contains an invalid line"
+            view.error = _index_line_error(
+                "project tree index contains an invalid line", line_number,
+            )
             return view
         try:
-            records.append(validate_tree_index(_decode(line)))
+            record = validate_tree_index(_decode(line))
         except ProjectStateCorrupt:
-            view.error = "project tree index contains an invalid line"
+            view.error = _index_line_error(
+                "project tree index contains an invalid line", line_number,
+            )
             return view
-    view.records = records
-    try:
-        refs = _inventory_index_refs(records, roots)
-    except ProjectStateCorrupt:
-        view.error = "project tree index references a different root or slot"
+        key = _TREE_ROLE_ROOT[record["role"]]
+        try:
+            slot = _slot_name(record, roots[key][0])
+        except ProjectStateCorrupt:
+            view.error = _index_line_error(
+                "project tree index references a different root or slot",
+                line_number, "reference",
+            )
+            return view
+        lines.append(line_number)
+        records.append(record)
+        refs[key].setdefault(slot, []).append({"line": line_number, "role": record["role"]})
+    if raw and not raw.endswith(b"\n"):
+        view.error = _index_line_error(
+            "project tree index has a partial line", len(lines) + 1,
+        )
         return view
+    view.lines = lines
+    view.records = records
     view.refs = refs
     return view
 
@@ -1058,9 +1135,9 @@ def _collect_inventory_rows(
     rows = []
     for view in roots:
         if view.error is not None:
-            raise ProjectInventoryError(view.error)
+            raise ProjectInventoryError(view.error, category="state")
         if view.entries is None:
-            raise ProjectInventoryError("root view is unavailable")
+            raise ProjectInventoryError("root view is unavailable", category="state")
         refs = {} if index.refs is None else index.refs.get(view.key, {})
         seen = {
             name for name in view.entries
@@ -1091,13 +1168,14 @@ def tree_inventory(
     try:
         workspace_info = _fstat_entry(workspace_fd)
     except ProjectStateCorrupt:
-        raise ProjectInventoryError("workspace cannot be observed") from None
+        raise ProjectInventoryError("workspace cannot be observed", category="state") from None
     if (
         not stat.S_ISDIR(workspace_info.st_mode) or workspace_info.st_uid != os.getuid()
         or stat.S_IMODE(workspace_info.st_mode) & 0o077
     ):
         raise ProjectInventoryError(
-            "workspace must be a directory owned by the current user without group or other access"
+            "workspace must be a directory owned by the current user without group or other access",
+            category="state",
         )
     workspace_binding = ("present", _entry_identity(workspace_info))
     workspace_attrs = _inventory_dir_attrs(workspace_info)
@@ -1110,7 +1188,7 @@ def tree_inventory(
             root_views.append(_open_inventory_root(key, canonical, configured))
         try:
             if index.error is not None:
-                raise ProjectInventoryError(index.error)
+                raise index.error
             rows = _collect_inventory_rows(root_views, index)
         except ProjectInventoryError:
             _inventory_recheck(
@@ -1355,6 +1433,10 @@ def _observe_meta_check_slot(view: _MetaCheckRoot, name: str) -> _MetaCheckSlot:
         _observe_meta_check_payload(slot, slot_fd)
         try:
             slot.project = _observe_project(slot_fd)
+        except _ProjectEntryChanged:
+            raise ProjectInventoryDrift(
+                "tree project entry changed during the observation"
+            ) from None
         except ProjectStateCorrupt:
             slot.project = None
             slot.project_error = True
@@ -1466,7 +1548,9 @@ def _metadata_check_recheck(
         _recheck_meta_check_slot(slot, root)
 
 
-def _tree_role_conflict(records: list[dict], roots: dict[str, tuple[Path, Path]]) -> str | None:
+def _tree_role_conflict(
+    records: list[dict], roots: dict[str, tuple[Path, Path]],
+) -> ProjectInventoryError | None:
     roles: dict[tuple[str, str], dict[str, list[int]]] = {}
     for line, record in enumerate(records, 1):
         key = _TREE_ROLE_ROOT[record["role"]]
@@ -1474,10 +1558,14 @@ def _tree_role_conflict(records: list[dict], roots: dict[str, tuple[Path, Path]]
         roles.setdefault((key, slot), {}).setdefault(record["role"], []).append(line)
     for by_role in roles.values():
         if "read-tree" in by_role and "opencode" in by_role:
-            return (
+            # A conflict is a relationship between two lines: no single line
+            # number is attributable, and the message keeps both line numbers.
+            return ProjectInventoryError(
                 "project tree index has a role conflict: "
                 f"read-tree at index line {by_role['read-tree'][0]}, "
-                f"opencode at index line {by_role['opencode'][0]}"
+                f"opencode at index line {by_role['opencode'][0]}",
+                line=None,
+                category="conflict",
             )
     return None
 
@@ -1492,31 +1580,32 @@ def _tree_meta_field_mismatch(record: dict, meta: dict) -> str | None:
 def _meta_check_line_error(
     root: _MetaCheckRoot, slot: _MetaCheckSlot, record: dict, line: int,
 ) -> ProjectInventoryError | None:
+    def error(message: str) -> ProjectInventoryError:
+        return ProjectInventoryError(message, line=line, category="observation")
+
     if root.error is not None:
-        return ProjectInventoryError(f"{root.error} (index line {line})")
+        return error(f"{root.error} (index line {line})")
     if slot.state == "missing":
-        return ProjectInventoryError(f"referenced tree slot is missing (index line {line})")
+        return error(f"referenced tree slot is missing (index line {line})")
     if slot.state == "unsafe":
-        return ProjectInventoryError(f"referenced tree slot is unsafe (index line {line})")
+        return error(f"referenced tree slot is unsafe (index line {line})")
     if slot.state != "present":
-        return ProjectInventoryError(f"referenced tree slot cannot be verified (index line {line})")
+        return error(f"referenced tree slot cannot be verified (index line {line})")
     if slot.project_error:
-        return ProjectInventoryError(f"referenced tree project entry is unsafe (index line {line})")
+        return error(f"referenced tree project entry is unsafe (index line {line})")
     if slot.meta_state == "missing":
-        return ProjectInventoryError(f"referenced tree metadata is missing (index line {line})")
+        return error(f"referenced tree metadata is missing (index line {line})")
     if slot.meta_state == "unsafe":
-        return ProjectInventoryError(f"referenced tree metadata is unsafe (index line {line})")
+        return error(f"referenced tree metadata is unsafe (index line {line})")
     if slot.meta_state == "unreadable":
-        return ProjectInventoryError(f"referenced tree metadata cannot be read (index line {line})")
+        return error(f"referenced tree metadata cannot be read (index line {line})")
     if slot.meta_state == "invalid":
-        return ProjectInventoryError(f"referenced tree metadata is invalid (index line {line})")
+        return error(f"referenced tree metadata is invalid (index line {line})")
     if slot.meta_state != "ok" or slot.meta is None:
-        return ProjectInventoryError(f"referenced tree metadata cannot be verified (index line {line})")
+        return error(f"referenced tree metadata cannot be verified (index line {line})")
     field = _tree_meta_field_mismatch(record, slot.meta)
     if field is not None:
-        return ProjectInventoryError(
-            f"tree metadata differs from index line {line} in field {field}"
-        )
+        return error(f"tree metadata differs from index line {line} in field {field}")
     return None
 
 
@@ -1532,23 +1621,31 @@ def tree_metadata_check(
     absences and payload versions are closed again before the result, whether
     the check succeeds or stops at a static failure. Global binding or version
     changes are reported as ``ProjectInventoryDrift``.
+
+    Because duplicate index lines for one slot are each compared, a payload is
+    re-read per line (worst case ``10,000`` lines x ``64 KiB``); payload memory
+    stays O(1). After its line is compared only the compact identity, attribute,
+    version, state and ``project/`` evidence is retained, so retained evidence
+    is O(lines). Retaining payloads per slot instead would keep up to
+    ``distinct slots x 64 KiB`` resident.
     """
     try:
         workspace_info = _fstat_entry(workspace_fd)
     except ProjectStateCorrupt:
-        raise ProjectInventoryError("workspace cannot be observed") from None
+        raise ProjectInventoryError("workspace cannot be observed", category="state") from None
     if (
         not stat.S_ISDIR(workspace_info.st_mode) or workspace_info.st_uid != os.getuid()
         or stat.S_IMODE(workspace_info.st_mode) & 0o077
     ):
         raise ProjectInventoryError(
-            "workspace must be a directory owned by the current user without group or other access"
+            "workspace must be a directory owned by the current user without group or other access",
+            category="state",
         )
     workspace_binding = ("present", _entry_identity(workspace_info))
     workspace_attrs = _inventory_dir_attrs(workspace_info)
     index = None
     root_views: dict[str, _MetaCheckRoot] = {}
-    slot_views: dict[tuple[str, str], _MetaCheckSlot] = {}
+    observed_views: list[_MetaCheckSlot] = []
     try:
         try:
             index = _open_inventory_index(workspace_fd, roots)
@@ -1562,7 +1659,8 @@ def tree_metadata_check(
                 workspace, workspace_fd, workspace_binding, workspace_attrs,
                 index, list(root_views.values()), [],
             )
-            raise ProjectInventoryError(index.error)
+            raise index.error
+        lines = index.lines or []
         records = index.records or []
         try:
             conflict = _tree_role_conflict(records, roots)
@@ -1572,61 +1670,54 @@ def tree_metadata_check(
                 index, list(root_views.values()), [],
             )
             raise ProjectInventoryError(
-                "project tree index references a different root or slot"
+                "project tree index references a different root or slot",
+                category="reference",
             ) from None
         if conflict is not None:
             _metadata_check_recheck(
                 workspace, workspace_fd, workspace_binding, workspace_attrs,
                 index, list(root_views.values()), [],
             )
-            raise ProjectInventoryError(conflict)
+            raise conflict
         first_error: ProjectInventoryError | None = None
-        try:
-            by_slot: dict[tuple[str, str], list[tuple[int, dict]]] = {}
-            for line, record in enumerate(records, 1):
-                key = _TREE_ROLE_ROOT[record["role"]]
+        rows: list[dict] = []
+        for line, record in zip(lines, records, strict=False):
+            key = _TREE_ROLE_ROOT[record["role"]]
+            try:
                 slot_name = _slot_name(record, roots[key][0])
-                by_slot.setdefault((key, slot_name), []).append((line, record))
-        except ProjectStateCorrupt:
-            _metadata_check_recheck(
-                workspace, workspace_fd, workspace_binding, workspace_attrs,
-                index, list(root_views.values()), [],
-            )
-            raise ProjectInventoryError(
-                "project tree index references a different root or slot"
-            ) from None
-        rows_by_line: dict[int, dict] = {}
-        for (key, slot_name), entries in by_slot.items():
+            except ProjectStateCorrupt:
+                first_error = ProjectInventoryError(
+                    "project tree index references a different root or slot",
+                    line=line, category="reference",
+                )
+                break
             canonical, configured = roots[key]
             root = root_views.get(key)
             if root is None:
                 root = _open_meta_check_root(key, canonical, configured)
                 root_views[key] = root
             if root.error is not None:
-                first_error = ProjectInventoryError(
-                    f"{root.error} (index line {entries[0][0]})"
+                first_error = _meta_check_line_error(
+                    root, _MetaCheckSlot(key, slot_name), record, line,
                 )
                 break
             slot = _observe_meta_check_slot(root, slot_name)
-            slot_views[(key, slot_name)] = slot
-            for line, record in entries:
-                first_error = _meta_check_line_error(root, slot, record, line)
-                if first_error is not None:
-                    break
-                rows_by_line[line] = {**record, "missing": slot.project == ("missing",)}
-            # Each group is compared once; do not retain metadata payloads for
-            # the rest of the observation.
-            slot.meta = None
+            observed_views.append(slot)
+            first_error = _meta_check_line_error(root, slot, record, line)
             if first_error is not None:
                 break
+            rows.append({**record, "missing": slot.project == ("missing",)})
+            # The payload has been compared; retain only compact evidence for
+            # the closing recheck and never carry it across lines.
+            slot.meta = None
         _metadata_check_recheck(
             workspace, workspace_fd, workspace_binding, workspace_attrs,
             index, list(root_views.values()),
-            [(slot, root_views[slot.key]) for slot in slot_views.values()],
+            [(view, root_views[view.key]) for view in observed_views],
         )
         if first_error is not None:
             raise first_error
-        return [rows_by_line[line] for line in sorted(rows_by_line)]
+        return rows
     finally:
         for view in root_views.values():
             if view.fd is not None:

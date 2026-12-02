@@ -157,20 +157,22 @@ def _bounded_control_json(path: Path) -> dict:
     try:
         resolved = path.resolve(strict=True)
     except (OSError, RuntimeError, ValueError) as exc:
-        raise ProjectInventoryError(f"{path}: {exc}") from None
+        raise ProjectInventoryError(f"{path}: {exc}", category="state") from None
     try:
         fd = os.open(resolved, os.O_PATH | os.O_NOFOLLOW)
     except (OSError, ValueError) as exc:
-        raise ProjectInventoryError(f"{path}: {exc}") from None
+        raise ProjectInventoryError(f"{path}: {exc}", category="state") from None
     try:
         try:
             info = os.fstat(fd)
         except OSError as exc:
-            raise ProjectInventoryError(f"{path}: {exc}") from None
+            raise ProjectInventoryError(f"{path}: {exc}", category="state") from None
         if not stat.S_ISREG(info.st_mode):
-            raise ProjectInventoryError(f"{path}: 配置必须是普通文件，不打开特殊节点")
+            raise ProjectInventoryError(
+                f"{path}: 配置必须是普通文件，不打开特殊节点", category="state",
+            )
         if info.st_size > 65536:
-            raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB")
+            raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB", category="state")
         identity = (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
         before = _control_signature(info)
         read_error: ProjectInventoryError | None = None
@@ -178,7 +180,7 @@ def _bounded_control_json(path: Path) -> dict:
         try:
             data = _read_bound_regular(fd, 65536)
         except OSError as exc:
-            read_error = ProjectInventoryError(f"{path}: {exc}")
+            read_error = ProjectInventoryError(f"{path}: {exc}", category="state")
         drift = False
         try:
             after_info = os.fstat(fd)
@@ -208,13 +210,13 @@ def _bounded_control_json(path: Path) -> dict:
     if read_error is not None:
         raise read_error
     if len(data) > 65536:
-        raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB")
+        raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB", category="state")
     try:
         result = json.loads(data)
     except ValueError as exc:
-        raise ProjectInventoryError(f"{path}: {exc}") from None
+        raise ProjectInventoryError(f"{path}: {exc}", category="state") from None
     if not isinstance(result, dict):
-        raise ProjectInventoryError(f"{path}: 需要 JSON 对象")
+        raise ProjectInventoryError(f"{path}: 需要 JSON 对象", category="state")
     return result
 
 
@@ -237,12 +239,12 @@ def _write_inventory(payload: bytes) -> None:
 def _project_tree_inventory(args: argparse.Namespace) -> int:
     try:
         if args.config is None:
-            raise ProjectInventoryError("project 子命令需要 --config")
+            raise ProjectInventoryError("project 子命令需要 --config", category="state")
         config = _bounded_control_json(args.config)
         try:
             project = Project(args.config, config, allow_missing_roots=True)
         except (OSError, ValueError) as exc:
-            raise ProjectInventoryError(str(exc)) from None
+            raise ProjectInventoryError(str(exc), category="state") from None
         result = project.inventory()
         payload = (
             json.dumps(result, ensure_ascii=False, allow_nan=False) + "\n"
@@ -267,12 +269,12 @@ def _project_tree_inventory(args: argparse.Namespace) -> int:
 def _project_tree_metadata_check(args: argparse.Namespace) -> int:
     try:
         if args.config is None:
-            raise ProjectInventoryError("project 子命令需要 --config")
+            raise ProjectInventoryError("project 子命令需要 --config", category="state")
         config = _bounded_control_json(args.config)
         try:
             project = Project(args.config, config, allow_missing_roots=True)
         except (OSError, ValueError) as exc:
-            raise ProjectInventoryError(str(exc)) from None
+            raise ProjectInventoryError(str(exc), category="state") from None
         result = project.metadata_check(label=args.label, role=args.role)
         payload = (
             json.dumps(result, ensure_ascii=False, allow_nan=False) + "\n"

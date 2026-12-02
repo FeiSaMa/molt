@@ -128,13 +128,14 @@ def add_project_parser(commands) -> None:
         "trees",
         help="列出本地树元数据索引；--check-metadata 严格核对引用的 meta.json"
         "（默认不读取 meta 载荷，过滤不缩小检查范围）",
+        formatter_class=lambda prog: argparse.HelpFormatter(prog, width=160),
     )
     trees.add_argument("--label")
     trees.add_argument("--role", choices=TREE_ROLES)
     trees.add_argument(
         "--check-metadata", action="store_true",
         help="核对索引引用的 meta.json；默认 trees 不读取 meta 载荷，过滤不缩小检查范围；"
-        "失败时 stdout 为空",
+        "输出开始前失败时 stdout 为空；输出写入失败以 1 退出且可能已写出前缀",
     )
     actions.add_parser("tree-inventory", help="只读盘点本地树槽与索引引用")
     opencode = actions.add_parser("opencode", help="在固定目录运行前台 OpenCode 作业")
@@ -710,13 +711,18 @@ class Project:
             try:
                 workspace_fd = stack.enter_context(open_directory(workspace))
             except (OSError, ValueError) as exc:
-                raise ProjectInventoryError(f"cannot open workspace: {exc}") from None
+                raise ProjectInventoryError(
+                    f"cannot open workspace: {exc}", category="state",
+                ) from None
             info = os.fstat(workspace_fd)
             if (
                 not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
                 or stat.S_IMODE(info.st_mode) & 0o077
             ):
-                raise ProjectInventoryError("workspace must be private and owned by the current user")
+                raise ProjectInventoryError(
+                    "workspace must be private and owned by the current user",
+                    category="state",
+                )
             return tree_inventory(
                 workspace_fd,
                 workspace=workspace,
@@ -737,13 +743,18 @@ class Project:
             try:
                 workspace_fd = stack.enter_context(open_directory(workspace))
             except (OSError, ValueError) as exc:
-                raise ProjectInventoryError(f"cannot open workspace: {exc}") from None
+                raise ProjectInventoryError(
+                    f"cannot open workspace: {exc}", category="state",
+                ) from None
             info = os.fstat(workspace_fd)
             if (
                 not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
                 or stat.S_IMODE(info.st_mode) & 0o077
             ):
-                raise ProjectInventoryError("workspace must be private and owned by the current user")
+                raise ProjectInventoryError(
+                    "workspace must be private and owned by the current user",
+                    category="state",
+                )
             records = tree_metadata_check(
                 workspace_fd,
                 workspace=workspace,

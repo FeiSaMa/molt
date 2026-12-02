@@ -2518,3 +2518,446 @@ def test_tree_metadata_check_read_does_not_make_publisher_skip_append(
     assert captured.out == ""
     assert "re-observe" in captured.err
     assert len(observed) == 1
+
+
+# --- branch-review-remediation: strict project drift, line diagnostics ---
+
+
+def _index_roots(edits: Path, exports: Path) -> dict[str, tuple[Path, Path]]:
+    return {"edits": (edits, edits), "exports": (exports, exports)}
+
+
+def _open_index_view(project, raw: bytes):
+    tmp_path, workspace, edits, exports, config = project
+    state = workspace / "project-state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    state.chmod(0o700)
+    index = state / "trees.jsonl"
+    index.write_bytes(raw)
+    index.chmod(0o600)
+    fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return project_state._open_inventory_index(fd, _index_roots(edits, exports))
+    finally:
+        os.close(fd)
+
+
+def _close_index_view(view) -> None:
+    if view is None:
+        return
+    for fd in (view.fd, view.parent_fd):
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _index_error_for(project, raw: bytes):
+    view = _open_index_view(project, raw)
+    try:
+        return view.error
+    finally:
+        _close_index_view(view)
+
+
+def _good_record(project) -> tuple[Path, dict]:
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha", meta=False)
+    return slot, _record(slot / "project")
+
+
+@pytest.mark.parametrize("kind", ["project-file", "project-symlink"])
+def test_tree_metadata_check_initial_project_failure_is_static(project, kind, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot, record = _valid_index_case(workspace, edits)
+    project_path = slot / "project"
+    if kind == "project-file":
+        project_path.rename(tmp_path / "project-moved")
+        project_path.write_bytes(b"not a directory")
+    else:
+        project_path.rename(tmp_path / "project-real")
+        project_path.symlink_to(tmp_path / "project-real", target_is_directory=True)
+
+    assert _check_main(config) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "project entry is unsafe" in captured.err
+    assert "index line 1" in captured.err
+
+
+def test_tree_metadata_check_project_replaced_after_open_is_drift(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot, record = _valid_index_case(workspace, edits)
+    project_path = slot / "project"
+    original = project_state._check_name_binding
+    state = {"replaced": False}
+
+    def replace_then_check(name, fd, parent_fd):
+        if name == "project" and not state["replaced"]:
+            state["replaced"] = True
+            project_path.rename(tmp_path / "project-moved")
+            project_path.mkdir(mode=0o700)
+        return original(name, fd, parent_fd)
+
+    monkeypatch.setattr(project_state, "_check_name_binding", replace_then_check)
+    assert _check_main(config) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "re-observe" in captured.err
+
+
+def test_tree_metadata_check_project_disappearance_after_observation_is_drift(
+    project, monkeypatch, capfd,
+):
+    tmp_path, workspace, edits, exports, config = project
+    slot, record = _valid_index_case(workspace, edits)
+    original = project_state._observe_meta_check_slot
+
+    def observe_then_remove(root, name):
+        observed = original(root, name)
+        (slot / "project").rmdir()
+        return observed
+
+    monkeypatch.setattr(project_state, "_observe_meta_check_slot", observe_then_remove)
+    assert _check_main(config) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "re-observe" in captured.err
+
+
+def test_tree_metadata_check_project_identity_read_failure_is_drift(
+    project, monkeypatch, capfd,
+):
+    tmp_path, workspace, edits, exports, config = project
+    slot, record = _valid_index_case(workspace, edits)
+    original_check = project_state._check_name_binding
+    original_fstat = project_state._fstat_entry
+    project_fds: set[int] = set()
+
+    def check(name, fd, parent_fd):
+        if name == "project":
+            project_fds.add(fd)
+        return original_check(name, fd, parent_fd)
+
+    def fstat(fd):
+        if fd in project_fds:
+            raise project_state.ProjectStateCorrupt()
+        return original_fstat(fd)
+
+    monkeypatch.setattr(project_state, "_check_name_binding", check)
+    monkeypatch.setattr(project_state, "_fstat_entry", fstat)
+    assert _check_main(config) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "re-observe" in captured.err
+
+
+def test_open_inventory_index_line_diagnostics(project):
+    slot, record = _good_record(project)
+    tmp_path, workspace, edits, exports, config = project
+    good = canonical_json_bytes(record)
+    wrong_root = canonical_json_bytes({**record, "tree": str(exports / slot.name / "project")})
+    wrong_schema = canonical_json_bytes({**record, "format": "molt.tree-index/0"})
+    cases = [
+        ("bad-json", good + b"\n" + b"{" + b"\n" + good + b"\n", 2, "line"),
+        ("bad-schema", good + b"\n" + wrong_schema + b"\n" + good + b"\n", 2, "line"),
+        ("reference", good + b"\n" + wrong_root + b"\n" + good + b"\n", 2, "reference"),
+        ("partial", good + b"\n" + good + b"\n" + b"{", 3, "line"),
+        ("empty", good + b"\n\n" + good + b"\n", 2, "line"),
+    ]
+    for kind, raw, line, category in cases:
+        error = _index_error_for(project, raw)
+        assert error is not None, kind
+        assert isinstance(error, ProjectInventoryError), kind
+        assert error.line == line, kind
+        assert error.category == category, kind
+        assert f"index line {line}" in str(error), kind
+
+
+def test_open_inventory_index_overlong_line_diagnostic(project, monkeypatch):
+    slot, record = _good_record(project)
+    good = canonical_json_bytes(record)
+    monkeypatch.setattr(project_state, "MAX_JSON_BYTES", len(good) + 1)
+    raw = good + b"\n" + b"x" * (len(good) + 10) + b"\n" + good + b"\n"
+    error = _index_error_for(project, raw)
+    assert error is not None
+    assert error.line == 2 and error.category == "line"
+    assert "index line 2" in str(error)
+
+
+def test_open_inventory_index_global_diagnostics(project, monkeypatch):
+    slot, record = _good_record(project)
+    tmp_path, workspace, edits, exports, config = project
+    good = canonical_json_bytes(record) + b"\n"
+
+    monkeypatch.setattr(project_state, "MAX_TREE_RECORDS", 1)
+    error = _index_error_for(project, good + good)
+    assert error is not None
+    assert error.line is None and error.category == "state"
+    assert "index line" not in str(error)
+    monkeypatch.undo()
+
+    monkeypatch.setattr(project_state, "MAX_STATE_BYTES", 16)
+    error = _index_error_for(project, good)
+    assert error is not None
+    assert error.line is None and error.category == "state"
+    assert "index line" not in str(error)
+    monkeypatch.undo()
+
+    state = workspace / "project-state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    state.chmod(0o755)
+    fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        view = project_state._open_inventory_index(fd, _index_roots(edits, exports))
+    finally:
+        os.close(fd)
+    try:
+        assert view.error is not None
+        assert view.error.line is None and view.error.category == "state"
+        assert "index line" not in str(view.error)
+    finally:
+        _close_index_view(view)
+
+
+def test_tree_role_conflict_is_structured(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(exports, "molt-tree-alpha", meta=False)
+    records = [
+        _record(slot / "project", role="read-tree"),
+        _record(slot / "project", role="opencode"),
+    ]
+    error = project_state._tree_role_conflict(records, _index_roots(edits, exports))
+    assert isinstance(error, ProjectInventoryError)
+    assert error.line is None and error.category == "conflict"
+    assert "index line 1" in str(error) and "index line 2" in str(error)
+
+
+def test_meta_check_line_error_is_structured(project):
+    tmp_path, workspace, edits, exports, config = project
+    record = _record(edits / "molt-tree-alpha" / "project")
+    root = project_state._MetaCheckRoot("edits", edits, edits)
+    slot = project_state._MetaCheckSlot("edits", "molt-tree-alpha")
+    slot.state = "missing"
+
+    error = project_state._meta_check_line_error(root, slot, record, 7)
+    assert error is not None and error.line == 7 and error.category == "observation"
+    assert "index line 7" in str(error)
+
+    root.error = "referenced tree root is missing"
+    slot.state = "present"
+    error = project_state._meta_check_line_error(root, slot, record, 8)
+    assert error is not None and error.line == 8 and error.category == "observation"
+    assert "index line 8" in str(error)
+
+
+def test_tree_metadata_check_interleaved_duplicate_slots_report_first_line(
+    project, capfd,
+):
+    tmp_path, workspace, edits, exports, config = project
+    alpha = _slot(edits, "molt-tree-alpha", meta=False)
+    beta = _slot(edits, "molt-tree-beta", meta=False)
+    good = _record(alpha / "project")
+    _write_tree_meta(alpha, _tree_meta(good))
+    mismatched = _record(alpha / "project", label="different")
+    missing = _record(beta / "project")
+
+    _write_index(workspace, [good, missing, mismatched])
+    assert _check_main(config) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "index line 2" in captured.err
+    assert "metadata is missing" in captured.err
+    assert "index line 3" not in captured.err
+
+    _write_index(workspace, [mismatched, missing, good])
+    assert _check_main(config) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "index line 1" in captured.err
+    assert "index line 3" not in captured.err
+
+
+def test_tree_metadata_check_duplicate_rows_keep_evidence(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha", meta=False)
+    record = _record(slot / "project")
+    _write_tree_meta(slot, _tree_meta(record))
+    _write_index(workspace, [record, record])
+
+    process = _check_metadata(config)
+    assert process.returncode == 0, process.stderr.decode()
+    assert process.stderr == b""
+    assert json.loads(process.stdout) == [
+        {**record, "missing": False}, {**record, "missing": False},
+    ]
+
+    original = project_state._observe_meta_check_slot
+    meta_path = slot / "meta.json"
+    calls = {"count": 0}
+
+    def observe_then_rewrite(root, name):
+        observed = original(root, name)
+        calls["count"] += 1
+        if calls["count"] == 1:
+            meta_path.write_bytes(meta_path.read_bytes())
+            meta_path.chmod(0o600)
+            info = meta_path.stat()
+            os.utime(meta_path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+        return observed
+
+    monkeypatch.setattr(project_state, "_observe_meta_check_slot", observe_then_rewrite)
+    assert _check_main(config) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "re-observe" in captured.err
+
+
+def test_tree_metadata_check_duplicate_rows_detect_slot_replacement(
+    project, monkeypatch, capfd,
+):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha", meta=False)
+    record = _record(slot / "project")
+    _write_tree_meta(slot, _tree_meta(record))
+    _write_index(workspace, [record, record])
+    original = project_state._observe_meta_check_slot
+    calls = {"count": 0}
+
+    def observe_then_replace(root, name):
+        observed = original(root, name)
+        calls["count"] += 1
+        if calls["count"] == 1:
+            slot.rename(tmp_path / "slot-old")
+            replacement = _slot(edits, "molt-tree-alpha", meta=False)
+            _write_tree_meta(replacement, _tree_meta(record))
+        return observed
+
+    monkeypatch.setattr(project_state, "_observe_meta_check_slot", observe_then_replace)
+    assert _check_main(config) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "re-observe" in captured.err
+
+
+class _CountingScandir:
+    def __init__(self, iterator, counter: dict):
+        self._iterator = iterator
+        self._counter = counter
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        entry = next(self._iterator)
+        self._counter["pulls"] += 1
+        return entry
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._iterator.close()
+
+    def close(self) -> None:
+        self._iterator.close()
+
+
+def _counting_scandir(monkeypatch, target: Path, counter: dict) -> None:
+    real = os.scandir
+    target_text = str(target)
+
+    def counting(fd):
+        iterator = real(fd)
+        try:
+            resolved = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            return iterator
+        if resolved == target_text:
+            return _CountingScandir(iterator, counter)
+        return iterator
+
+    monkeypatch.setattr(project_state.os, "scandir", counting)
+
+
+def test_tree_inventory_stops_root_enumeration_at_budget(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    for name in ("molt-tree-a", "molt-tree-b", "molt-tree-c", "molt-tree-d"):
+        _slot(edits, name)
+    monkeypatch.setattr(project_state, "MAX_INVENTORY_ROOT_ENTRIES", 2)
+    counter = {"pulls": 0}
+    _counting_scandir(monkeypatch, edits, counter)
+
+    assert _inventory_main(config) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert counter["pulls"] == 3
+
+    for name in ("molt-tree-c", "molt-tree-d"):
+        (edits / name / "meta.json").unlink()
+        (edits / name / "project").rmdir()
+        (edits / name).rmdir()
+    counter["pulls"] = 0
+    assert _inventory_main(config) == 0
+    capfd.readouterr()
+    assert counter["pulls"] == 2
+
+
+def test_tree_inventory_stops_slot_enumeration_at_budget(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    (slot / "extra").write_bytes(b"x")
+    monkeypatch.setattr(project_state, "MAX_INVENTORY_SLOT_ENTRIES", 2)
+    counter = {"pulls": 0}
+    _counting_scandir(monkeypatch, slot, counter)
+
+    assert _inventory_main(config) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert counter["pulls"] == 3
+
+
+def test_tree_metadata_check_help_states_output_window(project):
+    tmp_path, workspace, edits, exports, config = project
+    help_process = subprocess.run(
+        [sys.executable, "-m", "molt", "project", "trees", "--help"],
+        capture_output=True, text=True, timeout=15, env=_offline_env(),
+    )
+    assert help_process.returncode == 0
+    assert "输出开始前" in help_process.stdout
+    assert "前缀" in help_process.stdout
+    assert "meta.json" in help_process.stdout
+    assert "不读取 meta 载荷" in help_process.stdout
+    assert "过滤不缩小检查范围" in help_process.stdout
+
+
+def test_tree_metadata_check_prefix_write_failure_exits_1(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    _valid_index_case(workspace, edits)
+
+    def write_prefix(payload):
+        os.write(1, payload[:1])
+        raise BlockingIOError(11, "try again")
+
+    monkeypatch.setattr(version_cli, "_write_inventory", write_prefix)
+    assert _check_main(config) == 1
+    captured = capfd.readouterr()
+    assert captured.out == "["
+    assert "cannot write tree metadata check output" in captured.err
+
+
+def test_tree_metadata_check_success_bytes_are_stable(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot, record = _valid_index_case(workspace, edits)
+    stored = _read_index(workspace)[0]
+    expected = (
+        json.dumps(
+            [{**stored, "missing": False}], ensure_ascii=False, allow_nan=False,
+        ) + "\n"
+    ).encode("utf-8")
+
+    process = _check_metadata(config)
+    assert process.returncode == 0, process.stderr.decode()
+    assert process.stderr == b""
+    assert process.stdout == expected
