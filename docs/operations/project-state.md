@@ -159,17 +159,37 @@ writer attempts to remove the new file before closing its descriptor. If a later
 append fails after obtaining the original length, the writer attempts to truncate
 the index back to that length and sync it again. The writer attempts rollback and
 descriptor close even after an interruption. The original error takes precedence
-over any cleanup error. An append is silently skipped if the lock is busy or if
-it would exceed 10,000 index lines or the shared 64 MiB sidecar limit. The slot
-metadata remains.
+over any cleanup error. The slot metadata remains after any index outcome.
 
-Metadata and index writes are best effort. `--label`, `--task` and `--session`
+Metadata and index writes are best effort and never change the command result or
+exit status. `--label`, `--task` and `--session`
 must be valid UTF-8 text. An explicit `--task` value must contain at least one
 non-whitespace character. The command exits 2 on invalid values before writing
 anything.
-If `meta.json` or the index append fails, `begin` and `read-tree` return their
-normal output and `opencode` proceeds to launch. The index is skipped when
-metadata cannot be written. An invalid OpenCode invocation rejected by the CLI
+Each tree record attempt ends in one of three reportable outcomes. The command
+writes at most one single-line `warning:` per affected tree to standard error,
+for terminals and redirected streams alike, and states only what is known:
+
+- Metadata could not be written (`OSError` or `ProjectStateCorrupt`): the index
+  append was not attempted, and a readable index will not list this tree.
+- `append_tree` returned `None`: the append did not happen this time because the
+  nonblocking lock was busy or the append would exceed 10,000 index lines or the
+  shared 64 MiB sidecar limit. The warning does not assert which one, and a
+  readable index will not list this tree.
+- The append raised `OSError` or `ProjectStateCorrupt`: confirmation is
+  unavailable, so even a readable index may or may not contain this tree.
+
+The warning also states that the published tree remains usable and that the tree
+index is best-effort. A failure to write or flush the warning is not retried and
+does not change the command result.
+`begin` and `read-tree` keep their normal standard output and exit 0; the
+`begin` session still points at this tree. `opencode` keeps its pin as the first
+standard error line; a warning, if any, is the second line and is written before
+OpenCode starts. `trees` still reads only the index, so a tree covered by a
+warning is not guaranteed to be listed. Capacity disposition is described in
+[Capacity and failure](#capacity-and-failure).
+
+An invalid OpenCode invocation rejected by the CLI
 or a failed `read-tree` or `opencode` export exits before writing metadata or
 appending an index record.
 
@@ -252,6 +272,9 @@ Blob and metadata writes fsync a private temporary file, rename it into
 place, and fsync the containing directory. Each audit append fsyncs the
 file and then the sidecar directory. Directory creation also syncs the
 parent directory. If a write or sync fails, the command returns an error.
+Tree metadata and tree index writes are the exception: they are best effort,
+report a warning, and do not change the command result
+(see [Tree metadata and index](#tree-metadata-and-index)).
 A complete audit line may remain visible after a sync error. A draft failure
 can leave unreferenced blobs or metadata. Abrupt shutdown can also leave a
 temporary file, which requires manual inspection before writes can resume.

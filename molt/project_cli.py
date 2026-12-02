@@ -38,6 +38,29 @@ WORKSPACE_READER_CONTRACT = "molt.workspace-reader/1"
 _SESSION = "project-session.json"
 _LOCK = "project-session.lock"
 
+# Internal outcomes of _record_tree. Only the known outcome is reported.
+TREE_INDEX_RECORDED = "recorded"
+TREE_INDEX_METADATA_FAILED = "metadata-failed"
+TREE_INDEX_SKIPPED = "skipped"
+TREE_INDEX_UNCONFIRMED = "unconfirmed"
+
+_TREE_INDEX_WARNINGS = {
+    TREE_INDEX_METADATA_FAILED: (
+        "warning: the tree is usable, but its metadata could not be written; "
+        "the index append was not attempted and this tree will not be listed by `trees`; "
+        "the tree index is best-effort"
+    ),
+    TREE_INDEX_SKIPPED: (
+        "warning: the tree is usable, but it was not appended to the index this time "
+        "(the index may be locked or at capacity); it will not be listed by `trees`; "
+        "the tree index is best-effort"
+    ),
+    TREE_INDEX_UNCONFIRMED: (
+        "warning: the tree is usable, but the index append could not be confirmed; "
+        "it may or may not be listed by `trees`; the tree index is best-effort"
+    ),
+}
+
 
 def add_project_parser(commands) -> None:
     project = commands.add_parser("project", help="编辑和保存受管项目，固定 OpenCode 作业版本")
@@ -182,6 +205,7 @@ class Project:
         self.config = config
         self.config_path = config_path
         self.identity = sha256_bytes(canonical_json_bytes([str(self.edits), str(self.exports), sorted(self.files)]))
+        self.tree_warnings: list[str] = []
 
     def _load(self) -> dict | None:
         try:
@@ -421,8 +445,12 @@ class Project:
 
     def _record_tree(self, role: str, tree: str, *, snapshot: str | None, generation: int,
                      branch: str | None, label: str | None, task_sha256: str | None,
-                     session: str | None) -> None:
-        """Best-effort tree metadata and index write; never blocks the command."""
+                     session: str | None) -> str:
+        """Best-effort tree metadata and index write; never blocks the command.
+
+        Returns one of the TREE_INDEX_* outcomes so the CLI output boundary can
+        report only what is known about this tree.
+        """
         try:
             meta, index = self._tree_metadata(
                 role, tree, snapshot=snapshot, generation=generation, branch=branch,
@@ -430,11 +458,26 @@ class Project:
             )
             self._write_tree_meta(Path(index["meta"]), meta)
         except (OSError, ProjectStateCorrupt):
-            return
+            return TREE_INDEX_METADATA_FAILED
         try:
-            self.project_state.append_tree(index)
+            appended = self.project_state.append_tree(index)
         except (OSError, ProjectStateCorrupt):
-            pass
+            return TREE_INDEX_UNCONFIRMED
+        return TREE_INDEX_RECORDED if appended is not None else TREE_INDEX_SKIPPED
+
+    def _note_tree(self, outcome: str) -> None:
+        warning = _TREE_INDEX_WARNINGS.get(outcome)
+        if warning is not None:
+            self.tree_warnings.append(warning)
+
+    def emit_tree_warnings(self) -> None:
+        """Write each queued warning once; a failing stderr never fails the command."""
+        for warning in self.tree_warnings:
+            try:
+                sys.stderr.write(warning + "\n")
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                return
 
     def begin(self, session: dict | None, branch: str, *, keep_old: bool, tree_fields: dict) -> dict:
         self._check_edit(session, keep_old=keep_old)
@@ -457,10 +500,10 @@ class Project:
             "generation": status["generation"], "baseline": baseline,
         }
         self._write(current)
-        self._record_tree(
+        self._note_tree(self._record_tree(
             "begin", tree, snapshot=head, generation=status["generation"],
             branch=branch, **tree_fields,
-        )
+        ))
         return {
             "edit": tree, "branch": branch, "head": head, "generation": status["generation"],
             "previous_edit": session["edit"] if session else None,
@@ -606,21 +649,22 @@ class Project:
                 return self.box.switch(args.branch, expected=status["generation"], expected_head=head)
             case "read-tree":
                 result = self.box.export_tree_with_generation(self.exports)
-                self._record_tree(
+                self._note_tree(self._record_tree(
                     "read-tree", result["tree"], snapshot=result["snapshot"],
                     generation=result["generation"], branch=None, **tree_fields,
-                )
+                ))
                 return {"contract": WORKSPACE_READER_CONTRACT, "snapshot": result["snapshot"], "tree": result["tree"]}
             case "opencode":
                 result = self.box.export_tree_with_generation(self.exports)
-                self._record_tree(
+                self._note_tree(self._record_tree(
                     "opencode", result["tree"], snapshot=result["snapshot"],
                     generation=result["generation"], branch=None, **tree_fields,
-                )
+                ))
                 return {"snapshot": result["snapshot"], "tree": result["tree"]}
         raise AssertionError(f"unexpected project command {args.project_command}")
 
     def execute(self, args: argparse.Namespace) -> dict | list[dict]:
+        self.tree_warnings = []
         with open_directory(self.workspace) as workspace_fd:
             box = VersionSandbox(Path(f"/proc/self/fd/{workspace_fd}"))
             _reject_read_only_state(box.directory)

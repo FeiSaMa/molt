@@ -41,6 +41,17 @@ def _index_records(workspace: Path) -> list[dict]:
     return [json.loads(line) for line in _index(workspace).read_bytes().splitlines()]
 
 
+def _run_project(config: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "molt", "project", "--config", str(config), *map(str, args)],
+        capture_output=True, text=True, timeout=15,
+    )
+
+
+def _warning_lines(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if line.startswith("warning:")]
+
+
 def test_begin_writes_meta_and_index_without_raw_task(tmp_path):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
@@ -248,6 +259,283 @@ def test_tree_index_contention_keeps_metadata_and_reports_busy_read(tmp_path):
     assert not session_lock.exists()
 
 
+def test_tree_index_contention_reports_warning_and_keeps_tree(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    with _server(kernel, workspace / "state"):
+        first = _project(config, "begin", "--label", "indexed")
+        (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
+        saved = _project(config, "save", "--reason", "first")
+        index_before = index.read_bytes()
+        with index.open("rb") as reader:
+            fcntl.flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            begin = _run_project(config, "begin", "--label", "degraded")
+            read = _run_project(config, "read-tree", "--label", "degraded")
+        assert begin.returncode == read.returncode == 0
+        begin_result = json.loads(begin.stdout)
+        read_result = json.loads(read.stdout)
+        assert set(begin_result) == {"edit", "branch", "head", "generation", "previous_edit"}
+        assert set(read_result) == {"contract", "snapshot", "tree"}
+        assert read_result["snapshot"] == saved["snapshot"]
+        for process in (begin, read):
+            warnings = _warning_lines(process.stderr)
+            assert len(warnings) == 1
+            assert "was not appended" in warnings[0]
+            assert "will not be listed" in warnings[0]
+            assert "best-effort" in warnings[0]
+        begin_tree = Path(begin_result["edit"])
+        read_tree = Path(read_result["tree"])
+        assert (begin_tree / "opencode.json").read_bytes() == b"version one"
+        assert (read_tree / "opencode.json").read_bytes() == b"version one"
+        assert json.loads((workspace / "project-session.json").read_bytes())["edit"] == str(begin_tree)
+        assert index.read_bytes() == index_before
+
+    assert [record["label"] for record in _project(config, "trees")] == ["indexed"]
+
+
+@pytest.mark.parametrize("limit", ["MAX_TREE_RECORDS", "MAX_STATE_BYTES"])
+def test_tree_index_capacity_skip_reports_warning(tmp_path, monkeypatch, capsys, limit):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    with _server(kernel, workspace / "state"):
+        first = _project(config, "begin", "--label", "indexed")
+        (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
+        _project(config, "save", "--reason", "first")
+        index_before = index.read_bytes()
+        state = workspace / "project-state"
+        maximum = 1 if limit == "MAX_TREE_RECORDS" else sum(
+            path.stat().st_size for path in state.rglob("*") if path.is_file()
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(project_state, limit, maximum)
+            assert main(["project", "--config", str(config), "begin", "--label", "degraded"]) == 0
+        captured = capsys.readouterr()
+        result = json.loads(captured.out)
+        assert (Path(result["edit"]) / "opencode.json").read_bytes() == b"version one"
+        warnings = _warning_lines(captured.err)
+        assert len(warnings) == 1
+        assert "was not appended" in warnings[0] and "may be locked or at capacity" in warnings[0]
+        assert "will not be listed" in warnings[0]
+        assert json.loads((workspace / "project-session.json").read_bytes())["edit"] == result["edit"]
+        assert index.read_bytes() == index_before
+
+    assert [record["label"] for record in _project(config, "trees")] == ["indexed"]
+
+
+@pytest.mark.parametrize("role", ["begin", "read-tree", "opencode"])
+@pytest.mark.parametrize("error", [OSError, ProjectStateCorrupt], ids=["oserror", "corrupt"])
+def test_tree_metadata_failure_reports_unattempted_append(tmp_path, monkeypatch, capsys, role, error):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    attempts = []
+    launches = []
+    original_append = project_state.ProjectState.append_tree
+
+    def record_append(state, record):
+        attempts.append(record["role"])
+        return original_append(state, record)
+
+    def fail(*_args):
+        if error is ProjectStateCorrupt:
+            raise ProjectStateCorrupt()
+        raise OSError("synthetic metadata failure")
+
+    def record_launch(tree, arguments):
+        launches.append((tree, arguments))
+
+    monkeypatch.setattr(version_cli, "run_opencode", record_launch)
+    arguments = ["--", "run", "demo"] if role == "opencode" else []
+    with _server(kernel, workspace / "state"):
+        first = _project(config, "begin", "--label", "indexed")
+        (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
+        _project(config, "save", "--reason", "first")
+        index_before = index.read_bytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(project_cli.Project, "_write_tree_meta", staticmethod(fail))
+            patch.setattr(project_state.ProjectState, "append_tree", record_append)
+            assert main([
+                "project", "--config", str(config), role, "--label", "degraded", *arguments,
+            ]) == 0
+        captured = capsys.readouterr()
+        result = json.loads(captured.out)
+
+    assert attempts == []
+    warnings = _warning_lines(captured.err)
+    assert len(warnings) == 1
+    assert "metadata could not be written" in warnings[0]
+    assert "append was not attempted" in warnings[0]
+    assert "will not be listed" in warnings[0] and "best-effort" in warnings[0]
+    tree = Path(result["edit"] if role == "begin" else result["tree"])
+    assert (tree / "opencode.json").read_bytes() == b"version one"
+    assert not (tree.parent / "meta.json").exists()
+    assert index.read_bytes() == index_before
+    if role == "opencode":
+        assert launches == [(tree, ["run", "demo"])]
+    else:
+        assert launches == []
+    assert [record["label"] for record in _project(config, "trees")] == ["indexed"]
+
+
+@pytest.mark.parametrize("error", [OSError, ProjectStateCorrupt], ids=["oserror", "corrupt"])
+def test_tree_index_append_error_reports_unconfirmed(tmp_path, monkeypatch, capsys, error):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+
+    def fail(*_args):
+        if error is ProjectStateCorrupt:
+            raise ProjectStateCorrupt()
+        raise OSError("synthetic index failure")
+
+    with _server(kernel, workspace / "state"):
+        first = _project(config, "begin", "--label", "indexed")
+        (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
+        _project(config, "save", "--reason", "first")
+        index_before = index.read_bytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(project_state.ProjectState, "append_tree", fail)
+            assert main(["project", "--config", str(config), "begin", "--label", "degraded"]) == 0
+        captured = capsys.readouterr()
+        result = json.loads(captured.out)
+
+    warnings = _warning_lines(captured.err)
+    assert len(warnings) == 1
+    assert "could not be confirmed" in warnings[0]
+    assert "may or may not be listed" in warnings[0]
+    assert "will not be listed" not in warnings[0]
+    assert (Path(result["edit"]) / "opencode.json").read_bytes() == b"version one"
+    assert index.read_bytes() == index_before
+    assert [record["label"] for record in _project(config, "trees")] == ["indexed"]
+
+
+def test_tree_index_append_persisted_then_error_does_not_claim_absent(tmp_path, monkeypatch, capsys):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    original_append = project_state.ProjectState.append_tree
+
+    def append_then_fail(state, record):
+        assert original_append(state, record) == record
+        raise OSError("synthetic post-append failure")
+
+    with _server(kernel, workspace / "state"):
+        first = _project(config, "begin", "--label", "indexed")
+        (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
+        _project(config, "save", "--reason", "first")
+        with monkeypatch.context() as patch:
+            patch.setattr(project_state.ProjectState, "append_tree", append_then_fail)
+            assert main(["project", "--config", str(config), "begin", "--label", "degraded"]) == 0
+        captured = capsys.readouterr()
+        result = json.loads(captured.out)
+
+    warnings = _warning_lines(captured.err)
+    assert len(warnings) == 1
+    assert "could not be confirmed" in warnings[0]
+    assert "may or may not be listed" in warnings[0]
+    assert (Path(result["edit"]) / "opencode.json").read_bytes() == b"version one"
+    assert json.loads(index.read_bytes().splitlines()[-1])["label"] == "degraded"
+    assert [record["label"] for record in _project(config, "trees")] == ["indexed", "degraded"]
+
+
+@pytest.mark.parametrize("operation", ["write", "flush"], ids=["write", "flush"])
+def test_tree_warning_stream_failure_keeps_result(tmp_path, monkeypatch, capsys, operation):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    stream = _FailingStream(operation)
+
+    def fail(*_args):
+        raise OSError("synthetic metadata failure")
+
+    with _server(kernel, workspace / "state"):
+        _project(config, "begin", "--label", "indexed")
+        index_before = index.read_bytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(project_cli.Project, "_write_tree_meta", staticmethod(fail))
+            patch.setattr(sys, "stderr", stream)
+            assert main(["project", "--config", str(config), "begin", "--label", "degraded"]) == 0
+        captured = capsys.readouterr()
+        result = json.loads(captured.out)
+
+    assert stream.writes == 1
+    assert set(result) == {"edit", "branch", "head", "generation", "previous_edit"}
+    assert index.read_bytes() == index_before
+    assert [record["label"] for record in _project(config, "trees")] == ["indexed"]
+
+
+class _FailingStream:
+    def __init__(self, operation: str):
+        self.operation = operation
+        self.writes = 0
+
+    def write(self, text: str) -> int:
+        self.writes += 1
+        if self.operation == "write":
+            raise OSError("synthetic stderr write failure")
+        return len(text)
+
+    def flush(self) -> None:
+        if self.operation == "flush":
+            raise OSError("synthetic stderr flush failure")
+
+
+def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monkeypatch, capsys):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    stream = _RecordingStream()
+    launches = []
+
+    def record_launch(tree, arguments):
+        launches.append((tree, arguments, "".join(stream.chunks)))
+
+    monkeypatch.setattr(version_cli, "run_opencode", record_launch)
+    with _server(kernel, workspace / "state"):
+        first = _project(config, "begin")
+        (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
+        saved = _project(config, "save", "--reason", "first")
+        index_before = index.read_bytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stderr", stream)
+            with index.open("rb") as reader:
+                fcntl.flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                assert main([
+                    "project", "--config", str(config), "opencode",
+                    "--label", "job", "--", "run", "demo",
+                ]) == 0
+
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    tree = Path(result["tree"])
+    assert result == {"snapshot": saved["snapshot"], "tree": str(tree)}
+    assert len(launches) == 1
+    launched_tree, arguments, emitted = launches[0]
+    assert launched_tree == tree and arguments == ["run", "demo"]
+    lines = emitted.splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[0]) == result
+    assert lines[1].startswith("warning:") and "was not appended" in lines[1]
+    assert (tree / "opencode.json").read_bytes() == b"version one"
+    assert json.loads((tree.parent / "meta.json").read_bytes())["role"] == "opencode"
+    assert index.read_bytes() == index_before
+    assert _project(config, "trees", "--role", "opencode") == []
+
+
+class _RecordingStream:
+    def __init__(self):
+        self.chunks = []
+
+    def write(self, text: str) -> int:
+        self.chunks.append(text)
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+
 def test_trees_reports_missing_export_root_without_writes(tmp_path):
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
@@ -437,7 +725,11 @@ def test_index_write_failure_keeps_opencode_launch_and_meta(tmp_path, monkeypatc
         monkeypatch.setattr(version_cli, "run_opencode", record_launch)
         assert main(["project", "--config", str(config), "opencode", "--", "run", "demo"]) == 0
 
-    pin = json.loads(capsys.readouterr().err)
+    captured = capsys.readouterr()
+    lines = captured.err.splitlines()
+    assert len(lines) == 2
+    pin = json.loads(lines[0])
+    assert lines[1].startswith("warning:") and "could not be confirmed" in lines[1]
     tree = Path(pin["tree"])
     assert pin["snapshot"] == saved["snapshot"]
     assert append_attempts == ["opencode"]
