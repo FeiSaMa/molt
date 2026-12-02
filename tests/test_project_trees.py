@@ -610,6 +610,45 @@ def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monke
     assert _project(config, "trees", "--role", "opencode") == []
 
 
+def test_opencode_warning_write_failure_still_launches_tree(tmp_path, monkeypatch, capfd):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index(workspace)
+    launches = []
+
+    def record_launch(tree, arguments):
+        launches.append((tree, arguments))
+
+    real_write = os.write
+
+    def fail_warning(fd, data):
+        if fd != 2:
+            return real_write(fd, data)
+        raise OSError("synthetic warning write failure")
+
+    monkeypatch.setattr(version_cli, "run_opencode", record_launch)
+    with _server(kernel, workspace / "state"):
+        first = _project(config, "begin", "--label", "indexed")
+        (Path(first["edit"]) / "opencode.json").write_bytes(b"version one")
+        saved = _project(config, "save", "--reason", "first")
+        with index.open("rb") as reader:
+            fcntl.flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with monkeypatch.context() as patch:
+                patch.setattr(project_cli.os, "write", fail_warning)
+                assert main([
+                    "project", "--config", str(config), "opencode",
+                    "--label", "job", "--", "run", "demo",
+                ]) == 0
+    captured = capfd.readouterr()
+    pin = json.loads(captured.err.splitlines()[0])
+    assert pin["snapshot"] == saved["snapshot"]
+    tree = Path(pin["tree"])
+    assert launches == [(tree, ["run", "demo"])]
+    assert (tree / "opencode.json").read_bytes() == b"version one"
+    assert (tree.parent / "meta.json").exists()
+    assert [record["label"] for record in _project(config, "trees")] == ["indexed"]
+
+
 class _RecordingStream:
     def __init__(self):
         self.chunks = []
