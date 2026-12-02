@@ -168,6 +168,24 @@ for line, role in ((1, "begin"), (2, "read-tree")):
     assert row["index_refs"] == [{"line": line, "role": role}]
     assert row["observation"] == "verified"
     assert row["layout"] == "project_present"
+metadata = subprocess.run(
+    [sys.executable, "-I", "-m", "molt", "project", "--config", str(config),
+     "trees", "--check-metadata"],
+    capture_output=True, text=True, timeout=30,
+)
+assert metadata.returncode == 0, metadata.stderr
+assert metadata.stderr == ""
+metadata_rows = json.loads(metadata.stdout)
+assert len(metadata_rows) == 2, metadata_rows
+by_meta_role = {row["role"]: row for row in metadata_rows}
+assert set(by_meta_role) == {"begin", "read-tree"}
+for role, tree in (("begin", edit), ("read-tree", Path(reader["tree"]))):
+    row = by_meta_role[role]
+    assert row["missing"] is False
+    assert Path(row["tree"]) == Path(tree).absolute()
+    assert Path(row["meta"]) == Path(tree).absolute().parent / "meta.json"
+assert by_meta_role["read-tree"]["snapshot"] == "sha256:" + promoted["snapshot"]
 print("installed project state: skip, draft, promote and pinned read-tree passed")
 print("installed tree inventory: begin/read-tree slots and index refs matched")
+print("installed tree metadata: begin/read-tree meta.json matched the index")
 PY

@@ -164,6 +164,11 @@ jobs:
         run: uv run pytest -q -rs tests/test_external_integration.py tests/test_synthetic_booking.py
       - name: Build kernel for project CLI recovery tests
         run: cargo build -p molt-kernel --features fault-injection
+      - name: Version CLI workflow, managed files and disconnect recovery
+        env:
+          MOLT_KERNEL_BIN: target/debug/molt-kernel
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run pytest -q -rs tests/test_version_cli.py
       - name: Project CLI pinned reads, dirty edits and request recovery
         env:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
