@@ -561,20 +561,20 @@ def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monke
     kernel = _binary()
     workspace, config = _setup(tmp_path, kernel)
     index = _index(workspace)
-    stream = _RecordingStream()
-    warnings = []
+    emitted: list[str] = []
+    warning_writes: list[bytes] = []
     launches = []
 
     def record_launch(tree, arguments):
-        emitted = "".join(stream.chunks) + b"".join(warnings).decode("utf-8")
-        launches.append((tree, arguments, emitted))
+        launches.append((tree, arguments, "".join(emitted)))
 
     real_write = os.write
 
     def record_warning(fd, data):
         if fd != 2:
             return real_write(fd, data)
-        warnings.append(bytes(data))
+        warning_writes.append(bytes(data))
+        emitted.append(bytes(data).decode("utf-8"))
         return len(data)
 
     monkeypatch.setattr(version_cli, "run_opencode", record_launch)
@@ -584,7 +584,7 @@ def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monke
         saved = _project(config, "save", "--reason", "first")
         index_before = index.read_bytes()
         with monkeypatch.context() as patch:
-            patch.setattr(sys, "stderr", stream)
+            patch.setattr(sys, "stderr", _RecordingStream(emitted))
             patch.setattr(project_cli.os, "write", record_warning)
             with index.open("rb") as reader:
                 fcntl.flock(reader.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -598,12 +598,16 @@ def test_opencode_index_degradation_keeps_pin_first_then_warning(tmp_path, monke
     tree = Path(result["tree"])
     assert result == {"snapshot": saved["snapshot"], "tree": str(tree)}
     assert len(launches) == 1
-    launched_tree, arguments, emitted = launches[0]
+    launched_tree, arguments, at_launch = launches[0]
     assert launched_tree == tree and arguments == ["run", "demo"]
-    lines = emitted.splitlines()
+    lines = at_launch.splitlines()
     assert len(lines) == 2
     assert json.loads(lines[0]) == result
     assert lines[1].startswith("warning:") and "was not appended" in lines[1]
+    assert "".join(emitted) == at_launch
+    assert len(warning_writes) == 1
+    assert warning_writes[0].startswith(b"warning:")
+    assert b"was not appended" in warning_writes[0]
     assert (tree / "opencode.json").read_bytes() == b"version one"
     assert json.loads((tree.parent / "meta.json").read_bytes())["role"] == "opencode"
     assert index.read_bytes() == index_before
@@ -650,8 +654,8 @@ def test_opencode_warning_write_failure_still_launches_tree(tmp_path, monkeypatc
 
 
 class _RecordingStream:
-    def __init__(self):
-        self.chunks = []
+    def __init__(self, sink: list[str] | None = None):
+        self.chunks = [] if sink is None else sink
 
     def write(self, text: str) -> int:
         self.chunks.append(text)

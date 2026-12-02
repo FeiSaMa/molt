@@ -222,7 +222,10 @@ demo and any real project are not touched.
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  v init --kernel "$kernel" --synthetic 2>"$demo/init.err"
+  if ! v init --kernel "$kernel" --synthetic 2>"$demo/init.err"; then
+    printf 'Reader demo initialization failed. See %s/init.err\n' "$demo" >&2
+    exit 1
+  fi
   "$molt" version --workspace "$demo/w" serve --kernel "$kernel" \
     >"$demo/kernel.log" 2>&1 &
   kernel_pid=$!
@@ -237,7 +240,7 @@ demo and any real project are not touched.
     sleep .05
   done
   if (( ! ready )); then
-    printf 'Reader demo did not start. See %s/init.err, %s/kernel.log and %s/status.err\n' "$demo" >&2
+    printf 'Reader demo did not start. See %s/kernel.log and %s/status.err\n' "$demo" "$demo" >&2
     exit 1
   fi
 
