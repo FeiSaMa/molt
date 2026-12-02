@@ -6,12 +6,14 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 from molt.project_advise import advise as project_advise
 from molt.project_cli import Project, opencode_arguments, run_opencode
+from molt.project_state import ProjectInventoryDrift, ProjectInventoryError
 from molt.version_workers import LlamaWorker
 from molt.versioning import RecoveryRequired, VersionConflict, VersionSandbox
 
@@ -115,6 +117,96 @@ def _json_file(path: Path) -> dict:
     return result
 
 
+def _inventory_json_file(path: Path) -> dict:
+    """Load the control config without data-opening a non-regular node.
+
+    Existing aliases to regular files still work. The final object is pinned
+    first; only a pinned regular file is read through procfs.
+    """
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ProjectInventoryError(f"{path}: {exc}") from None
+    try:
+        fd = os.open(resolved, os.O_PATH | os.O_NOFOLLOW)
+    except (OSError, ValueError) as exc:
+        raise ProjectInventoryError(f"{path}: {exc}") from None
+    try:
+        try:
+            info = os.fstat(fd)
+        except OSError as exc:
+            raise ProjectInventoryError(f"{path}: {exc}") from None
+        if not stat.S_ISREG(info.st_mode):
+            raise ProjectInventoryError(f"{path}: 配置必须是普通文件，不打开特殊节点")
+        if info.st_size > 65536:
+            raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB")
+        try:
+            reader = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            raise ProjectInventoryError(f"{path}: {exc}") from None
+        try:
+            handle = os.fdopen(reader, "rb")
+        except OSError as exc:
+            os.close(reader)
+            raise ProjectInventoryError(f"{path}: {exc}") from None
+        try:
+            with handle:
+                data = handle.read(65537)
+        except OSError as exc:
+            raise ProjectInventoryError(f"{path}: {exc}") from None
+    finally:
+        os.close(fd)
+    if len(data) > 65536:
+        raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB")
+    try:
+        result = json.loads(data)
+    except ValueError as exc:
+        raise ProjectInventoryError(f"{path}: {exc}") from None
+    if not isinstance(result, dict):
+        raise ProjectInventoryError(f"{path}: 需要 JSON 对象")
+    return result
+
+
+def _emit_inventory(payload: bytes) -> None:
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        buffer.write(payload)
+        buffer.flush()
+    else:
+        sys.stdout.write(payload.decode("utf-8"))
+        sys.stdout.flush()
+
+
+def _project_tree_inventory(args: argparse.Namespace) -> int:
+    try:
+        if args.config is None:
+            raise ProjectInventoryError("project 子命令需要 --config")
+        config = _inventory_json_file(args.config)
+        try:
+            project = Project(args.config, config, allow_missing_roots=True)
+        except (OSError, ValueError) as exc:
+            raise ProjectInventoryError(str(exc)) from None
+        result = project.inventory()
+        payload = (
+            json.dumps(result, ensure_ascii=False, allow_nan=False) + "\n"
+        ).encode("utf-8")
+    except ProjectInventoryDrift as exc:
+        print(f"error: {exc}; re-observe for a consistent view", file=sys.stderr)
+        return 3
+    except ProjectInventoryError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        _emit_inventory(payload)
+    except (OSError, ValueError):
+        print("error: cannot write tree inventory output", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _kernel_path(path: Path | None) -> Path:
     if path is None:
         command = shutil.which("molt-kernel")
@@ -200,6 +292,8 @@ def cmd_version(args: argparse.Namespace) -> int:
         return 2
     try:
         if args.command == "project":
+            if args.project_command == "tree-inventory":
+                return _project_tree_inventory(args)
             if args.project_command == "advise":
                 result = project_advise(
                     task=args.task, task_class=args.task_class, changed=args.changed,

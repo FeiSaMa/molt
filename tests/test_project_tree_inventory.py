@@ -1,0 +1,883 @@
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from molt import project_state
+from molt.cli import main
+from molt.core.hash import canonical_json_bytes
+from molt.project_state import ProjectInventoryDrift, ProjectInventoryError
+
+_TIME = "2026-12-01T00:00:00+00:00"
+
+
+def _write_config(
+    path: Path, *, workspace: str = "v", edits: str = "edit", exports: str = "export",
+) -> None:
+    path.write_text(json.dumps({
+        "workspace": workspace, "edits": edits, "exports": exports, "files": ["a.txt"],
+    }))
+
+
+@pytest.fixture
+def project(tmp_path):
+    workspace = tmp_path / "v"
+    workspace.mkdir(mode=0o700)
+    edits = tmp_path / "edit"
+    edits.mkdir(mode=0o700)
+    exports = tmp_path / "export"
+    exports.mkdir(mode=0o700)
+    config = tmp_path / "project.json"
+    _write_config(config)
+    return tmp_path, workspace, edits, exports, config
+
+
+def _offline_env() -> dict:
+    env = dict(os.environ)
+    for name in ("MOLT_KERNEL_BIN", "MOLT_KERNEL_SOCKET", "MOLT_KERNEL_BACKEND"):
+        env.pop(name, None)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _inventory(config: Path, *, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "molt", "project", "--config", str(config), "tree-inventory"],
+        capture_output=True, timeout=20, env=env or _offline_env(),
+    )
+
+
+def _inventory_json(config: Path, *, env: dict | None = None) -> list[dict]:
+    process = _inventory(config, env=env)
+    assert process.returncode == 0, process.stderr.decode()
+    assert process.stderr == b""
+    assert process.stdout.endswith(b"\n") and not process.stdout.endswith(b"\n\n")
+    return json.loads(process.stdout)
+
+
+def _snapshot(root: Path) -> dict:
+    entries = {}
+    root = Path(root)
+
+    def add(path: Path) -> None:
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            payload = ("link", os.readlink(path))
+        elif stat.S_ISREG(info.st_mode):
+            payload = ("file", path.read_bytes())
+        elif stat.S_ISDIR(info.st_mode):
+            payload = ("dir", None)
+        else:
+            payload = ("other", None)
+        entries[str(path.relative_to(root))] = (
+            stat.S_IFMT(info.st_mode), stat.S_IMODE(info.st_mode),
+            info.st_uid, info.st_ino, info.st_nlink, payload,
+        )
+
+    add(root)
+    for base, directories, files in os.walk(root, followlinks=False):
+        for name in directories + files:
+            add(Path(base) / name)
+    return entries
+
+
+def _meta(slot: Path) -> Path:
+    path = slot / "meta.json"
+    path.write_bytes(b"{}")
+    path.chmod(0o600)
+    return path
+
+
+def _slot(
+    root: Path, name: str = "molt-tree-alpha", *,
+    project: bool = True, meta: bool = True, preparing: bool = False,
+) -> Path:
+    slot = root / name
+    slot.mkdir(mode=0o700)
+    if project:
+        (slot / "project").mkdir(mode=0o700)
+    if meta:
+        _meta(slot)
+    if preparing:
+        (slot / "preparing").mkdir(mode=0o700)
+    return slot
+
+
+def _record(tree: Path, *, role: str = "begin", **overrides) -> dict:
+    record = {
+        "format": "molt.tree-index/1", "role": role,
+        "snapshot": None if role == "begin" else "sha256:" + "a" * 64,
+        "generation": 0, "branch": "main" if role == "begin" else None,
+        "label": None, "task_sha256": None, "session": None,
+        "created_at": _TIME, "writer": "synthetic",
+        "pinned": False, "retention_until": None,
+        "tree": str(tree), "meta": str(tree.parent / "meta.json"),
+    }
+    record.update(overrides)
+    return record
+
+
+def _index_path(workspace: Path) -> Path:
+    return workspace / "project-state" / "trees.jsonl"
+
+
+def _write_index(workspace: Path, records: list[dict]) -> Path:
+    state = workspace / "project-state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    state.chmod(0o700)
+    path = state / "trees.jsonl"
+    path.write_bytes(b"".join(canonical_json_bytes(record) + b"\n" for record in records))
+    path.chmod(0o600)
+    return path
+
+
+def _row_by_slot(rows: list[dict]) -> dict[str, dict]:
+    return {row["slot"]: row for row in rows}
+
+
+def test_tree_inventory_help_and_empty_workspace_are_read_only(project):
+    tmp_path, workspace, edits, exports, config = project
+    help_process = subprocess.run(
+        [sys.executable, "-m", "molt", "project", "--help"],
+        capture_output=True, text=True, timeout=15, env=_offline_env(),
+    )
+    assert help_process.returncode == 0
+    assert "tree-inventory" in help_process.stdout
+    assert "只读盘点" in help_process.stdout
+
+    before = _snapshot(tmp_path)
+    process = _inventory(config)
+    assert process.returncode == 0
+    assert process.stdout == b"[]\n"
+    assert process.stderr == b""
+    assert _snapshot(tmp_path) == before
+    assert not (workspace / "project-session.json").exists()
+    assert not (workspace / "project-session.lock").exists()
+    assert not (workspace / "project-state").exists()
+
+
+def test_tree_inventory_reports_mixed_layouts_counts_and_order(project):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-alpha")
+    _slot(edits, "molt-tree-beta", meta=False)
+    meta_only = _slot(edits, "molt-tree-metaonly", project=False)
+    empty = _slot(edits, "molt-tree-测", project=False, meta=False)
+    (edits / "unrelated").mkdir(mode=0o700)
+    (edits / "molt-tree-").mkdir(mode=0o700)
+    delta = _slot(exports, "molt-tree-delta", project=False, meta=False, preparing=True)
+    (delta / ".meta-tmp").write_bytes(b"x")
+    (delta / ".meta-").write_bytes(b"x")
+    (delta / "other").write_bytes(b"x")
+    _slot(exports, "molt-tree-gamma", preparing=True)
+
+    rows = _inventory_json(config)
+    assert [(row["root"], Path(row["slot"]).name) for row in rows] == [
+        ("edits", "molt-tree-alpha"), ("edits", "molt-tree-beta"),
+        ("edits", "molt-tree-metaonly"), ("edits", "molt-tree-测"),
+        ("exports", "molt-tree-delta"), ("exports", "molt-tree-gamma"),
+    ]
+    by_slot = _row_by_slot(rows)
+    assert by_slot[str(tmp_path / "edit" / "molt-tree-alpha")] == {
+        "root": "edits", "slot": str(tmp_path / "edit" / "molt-tree-alpha"),
+        "observation": "verified", "index_refs": [],
+        "project": "present", "meta": "present", "preparing": "missing",
+        "layout": "project_present", "temporary_entries": 0, "unknown_entries": 0,
+    }
+    assert by_slot[str(tmp_path / "edit" / "molt-tree-beta")] == {
+        "root": "edits", "slot": str(tmp_path / "edit" / "molt-tree-beta"),
+        "observation": "verified", "index_refs": [],
+        "project": "present", "meta": "missing", "preparing": "missing",
+        "layout": "project_without_meta", "temporary_entries": 0, "unknown_entries": 0,
+    }
+    assert by_slot[str(meta_only)]["layout"] == "incomplete"
+    assert by_slot[str(empty)]["layout"] == "incomplete"
+    assert str(edits / "unrelated") not in by_slot
+    assert str(edits / "molt-tree-") not in by_slot
+    assert by_slot[str(delta)]["layout"] == "preparing"
+    assert by_slot[str(delta)]["temporary_entries"] == 1
+    assert by_slot[str(delta)]["unknown_entries"] == 2
+    assert by_slot[str(tmp_path / "export" / "molt-tree-gamma")]["layout"] == "incomplete"
+    for row in rows:
+        assert set(row) == {
+            "root", "slot", "observation", "index_refs", "project", "meta",
+            "preparing", "layout", "temporary_entries", "unknown_entries",
+        }
+        assert row["observation"] == "verified"
+        assert row["index_refs"] == []
+
+
+def test_tree_inventory_groups_duplicate_rows_and_export_roles_in_order(project):
+    tmp_path, workspace, edits, exports, config = project
+    edits_slot = _slot(edits, "molt-tree-alpha")
+    exports_slot = _slot(exports, "molt-tree-gamma")
+    read = _record(exports_slot / "project", role="read-tree")
+    opencode = _record(exports_slot / "project", role="opencode")
+    old = _record(exports / "molt-tree-gone" / "project", role="read-tree")
+    _write_index(workspace, [
+        read, _record(edits_slot / "project"), opencode, read, old,
+    ])
+
+    rows = _inventory_json(config)
+    by_slot = _row_by_slot(rows)
+    assert by_slot[str(exports_slot)]["index_refs"] == [
+        {"line": 1, "role": "read-tree"},
+        {"line": 3, "role": "opencode"},
+        {"line": 4, "role": "read-tree"},
+    ]
+    assert by_slot[str(edits_slot)]["index_refs"] == [{"line": 2, "role": "begin"}]
+    missing = by_slot[str(exports / "molt-tree-gone")]
+    assert missing["observation"] == "missing"
+    assert missing["index_refs"] == [{"line": 5, "role": "read-tree"}]
+    assert [missing[field] for field in (
+        "project", "meta", "preparing", "layout", "temporary_entries", "unknown_entries",
+    )] == [None] * 6
+
+
+def test_tree_inventory_rejects_bad_indexes_without_stdout(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    other = _slot(edits, "molt-tree-other")
+    begin = _record(slot / "project")
+    cases = {
+        "partial": canonical_json_bytes(begin) + b"\n{",
+        "invalid-json": b'{"format":"molt.tree-index/1"}\n',
+        "old-root": b"".join(
+            canonical_json_bytes(record) + b"\n"
+            for record in [_record(tmp_path / "old" / "molt-tree-alpha" / "project")]
+        ),
+        "wrong-role-root": canonical_json_bytes(
+            _record(slot / "project", role="read-tree")
+        ) + b"\n",
+        "cross-slot": canonical_json_bytes(
+            {**begin, "meta": str(other / "meta.json")}
+        ) + b"\n",
+        "non-exact": canonical_json_bytes({
+            **begin, "tree": str(edits / "molt-tree-alpha" / ".." / "molt-tree-alpha" / "project"),
+        }) + b"\n",
+        "extra-newline": canonical_json_bytes(begin) + b"\n\n",
+        "empty-line": b"\n",
+        "empty-file": b"",
+    }
+    # An empty file is valid and is checked separately.
+    del cases["empty-file"]
+    index = _index_path(workspace)
+    for label, raw in cases.items():
+        _write_index(workspace, [])
+        index.write_bytes(raw)
+        index.chmod(0o600)
+        process = _inventory(config)
+        assert process.returncode == 2, (label, process.stderr)
+        assert process.stdout == b"", label
+        assert process.stderr, label
+
+    index.write_bytes(b"")
+    index.chmod(0o600)
+    assert _inventory_json(config) != []
+
+
+def test_tree_inventory_rejects_unsafe_index_objects(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    index = _write_index(workspace, [_record(slot / "project")])
+
+    decoy = tmp_path / "index-decoy"
+    decoy.write_bytes(index.read_bytes())
+    decoy.chmod(0o600)
+    index.unlink()
+    index.symlink_to(decoy)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+
+    index.unlink()
+    os.mkfifo(index, mode=0o600)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+
+    index.unlink()
+    index.write_bytes(b"")
+    index.chmod(0o644)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+
+    index.chmod(0o600)
+    os.link(index, tmp_path / "index-hardlink")
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+
+    (tmp_path / "index-hardlink").unlink()
+    index.unlink()
+    index.mkdir(mode=0o700)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+
+
+def test_tree_inventory_accepts_stable_final_and_ancestor_root_aliases(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    _write_index(workspace, [_record(slot / "project")])
+    (tmp_path / "edit-link").symlink_to(edits, target_is_directory=True)
+    final_alias = tmp_path / "project-final-alias.json"
+    _write_config(final_alias, edits="edit-link")
+    direct = _inventory_json(config)
+    assert _inventory_json(final_alias) == direct
+
+    parent = tmp_path / "real-parent"
+    (parent / "child").mkdir(parents=True, mode=0o700)
+    slot = _slot(parent / "child", "molt-tree-beta")
+    _write_index(workspace, [_record(slot / "project")])
+    (tmp_path / "parent-link").symlink_to(parent, target_is_directory=True)
+    ancestor_alias = tmp_path / "project-ancestor-alias.json"
+    _write_config(ancestor_alias, edits="parent-link/child")
+    aliased = _inventory_json(ancestor_alias)
+    assert [row["slot"].split("/")[-2:] for row in aliased] == [
+        ["child", "molt-tree-beta"],
+    ]
+    assert aliased[0]["observation"] == "verified"
+    assert aliased[0]["slot"] == str(parent / "child" / "molt-tree-beta")
+
+
+def test_tree_inventory_resolves_relative_parent_roots_from_the_config_directory(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    _write_index(workspace, [_record(slot / "project")])
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir(mode=0o700)
+    nested = config_dir / "project.json"
+    nested.write_text(json.dumps({
+        "workspace": str(workspace), "edits": "../edit", "exports": "../export",
+        "files": ["a.txt"],
+    }))
+    rows = _inventory_json(nested)
+    assert rows[0]["slot"] == str(edits / "molt-tree-alpha")
+    assert rows[0]["observation"] == "verified"
+
+
+def test_tree_inventory_observes_missing_roots_under_stable_aliases(project):
+    tmp_path, workspace, edits, exports, config = project
+    real = tmp_path / "real-parent"
+    real.mkdir(mode=0o700)
+    (tmp_path / "root-link").symlink_to(real, target_is_directory=True)
+    _write_index(workspace, [
+        _record(real / "missing-root" / "molt-tree-gone" / "project", role="read-tree"),
+    ])
+    aliased = tmp_path / "project-missing-alias.json"
+    _write_config(aliased, exports="root-link/missing-root")
+    (tmp_path / "edit").rmdir()
+    (tmp_path / "edit").mkdir(mode=0o700)
+    rows = _inventory_json(aliased)
+    assert len(rows) == 1
+    assert rows[0]["root"] == "exports"
+    assert rows[0]["observation"] == "missing"
+    assert rows[0]["slot"] == str(real / "missing-root" / "molt-tree-gone")
+    assert rows[0]["index_refs"] == [{"line": 1, "role": "read-tree"}]
+    assert not (real / "missing-root").exists()
+
+
+def test_tree_inventory_rejects_dangling_and_circular_root_aliases(project):
+    tmp_path, workspace, edits, exports, config = project
+    (tmp_path / "dangling").symlink_to(tmp_path / "does-not-exist", target_is_directory=True)
+    dangling = tmp_path / "project-dangling.json"
+    _write_config(dangling, edits="dangling")
+    process = _inventory(dangling)
+    assert process.returncode == 2 and process.stdout == b""
+
+    (tmp_path / "loop-a").symlink_to(tmp_path / "loop-b")
+    (tmp_path / "loop-b").symlink_to(tmp_path / "loop-a")
+    circular = tmp_path / "project-circular.json"
+    _write_config(circular, edits="loop-a")
+    process = _inventory(circular)
+    assert process.returncode == 2 and process.stdout == b""
+
+
+def test_tree_inventory_rejects_unsafe_workspace_and_roots(project):
+    tmp_path, workspace, edits, exports, config = project
+    workspace.chmod(0o755)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+    workspace.chmod(0o700)
+
+    (tmp_path / "workspace-link").symlink_to(workspace, target_is_directory=True)
+    linked = tmp_path / "project-workspace-link.json"
+    _write_config(linked, workspace="workspace-link")
+    process = _inventory(linked)
+    assert process.returncode == 2 and process.stdout == b""
+
+    edits.chmod(0o750)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+    edits.chmod(0o700)
+
+    edits.rename(tmp_path / "edit-moved")
+    edits.write_bytes(b"not a directory")
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+
+
+def test_tree_inventory_accepts_a_config_alias_to_a_regular_file(project):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-alpha")
+    alias = tmp_path / "config-link.json"
+    alias.symlink_to(config)
+    assert [row["observation"] for row in _inventory_json(alias)] == ["verified"]
+
+    fifo = tmp_path / "config-fifo"
+    os.mkfifo(fifo, mode=0o600)
+    process = _inventory(fifo)
+    assert process.returncode == 2 and process.stdout == b""
+
+
+@pytest.mark.parametrize("unsafe", [
+    "slot-mode", "slot-file", "slot-symlink", "slot-unreadable",
+    "meta-symlink", "meta-hardlink", "meta-mode", "meta-directory",
+    "project-file", "project-symlink", "preparing-file", "preparing-mode",
+])
+def test_tree_inventory_reports_special_and_unsafe_slots(project, unsafe):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha", preparing=True)
+    project_path = slot / "project"
+    meta_path = slot / "meta.json"
+    preparing = slot / "preparing"
+
+    if unsafe == "slot-mode":
+        slot.chmod(0o750)
+    elif unsafe == "slot-file":
+        slot.rename(tmp_path / "slot-moved")
+        slot.write_bytes(b"not a directory")
+    elif unsafe == "slot-symlink":
+        decoy = tmp_path / "slot-decoy"
+        decoy.mkdir(mode=0o700)
+        slot.rename(decoy)
+        slot.symlink_to(decoy, target_is_directory=True)
+    elif unsafe == "slot-unreadable":
+        slot.chmod(0o000)
+    elif unsafe == "meta-symlink":
+        decoy = slot / "meta-real.json"
+        decoy.write_bytes(b"{}")
+        decoy.chmod(0o600)
+        meta_path.unlink()
+        meta_path.symlink_to(decoy)
+    elif unsafe == "meta-hardlink":
+        os.link(meta_path, slot / "meta-copy.json")
+    elif unsafe == "meta-mode":
+        meta_path.chmod(0o644)
+    elif unsafe == "meta-directory":
+        meta_path.unlink()
+        meta_path.mkdir(mode=0o700)
+    elif unsafe == "project-file":
+        project_path.rename(tmp_path / "project-moved")
+        project_path.write_bytes(b"not a directory")
+    elif unsafe == "project-symlink":
+        project_path.rename(tmp_path / "project-real")
+        project_path.symlink_to(tmp_path / "project-real", target_is_directory=True)
+    elif unsafe == "preparing-file":
+        preparing.rmdir()
+        preparing.write_bytes(b"not a directory")
+        preparing.chmod(0o600)
+    else:
+        preparing.chmod(0o755)
+
+    process = _inventory(config)
+    assert process.returncode == 0, process.stderr
+    rows = json.loads(process.stdout)
+    assert len(rows) == 1 and rows[0]["observation"] == "unsafe"
+    assert [rows[0][field] for field in (
+        "project", "meta", "preparing", "layout", "temporary_entries", "unknown_entries",
+    )] == [None] * 6
+    if unsafe == "slot-unreadable":
+        slot.chmod(0o700)
+
+
+def test_tree_inventory_accepts_preparing_0500(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(exports, "molt-tree-alpha", project=False, meta=False, preparing=True)
+    (slot / "preparing").chmod(0o500)
+    rows = _inventory_json(config)
+    assert rows[0]["observation"] == "verified"
+    assert rows[0]["layout"] == "preparing"
+    assert rows[0]["preparing"] == "present"
+
+
+def test_tree_inventory_reports_local_drift_as_changed(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    original = project_state._inventory_slot_round
+
+    def round_then_change(root_fd, name):
+        nonlocal calls
+        observed = original(root_fd, name)
+        calls += 1
+        if calls == 1:
+            if drift == "slot":
+                slot.rename(tmp_path / "slot-moved")
+            else:
+                (slot / "meta.json").unlink()
+        return observed
+
+    for drift in ("slot", "component"):
+        calls = 0
+        monkeypatch.setattr(project_state, "_inventory_slot_round", round_then_change)
+        assert main(["project", "--config", str(config), "tree-inventory"]) == 0
+        captured = capfd.readouterr()
+        rows = json.loads(captured.out)
+        assert captured.err == ""
+        assert rows[0]["observation"] == "changed"
+        assert rows[0]["project"] is None and rows[0]["layout"] is None
+        monkeypatch.undo()
+        if drift == "slot":
+            slot = _slot(edits, "molt-tree-beta")
+        else:
+            _meta(slot)
+
+
+def test_tree_inventory_reports_unverifiable_without_enough_evidence(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-alpha")
+    monkeypatch.setattr(
+        project_state, "_inventory_slot_round",
+        lambda root_fd, name: project_state._InventorySlotRound("error"),
+    )
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 0
+    captured = capfd.readouterr()
+    rows = json.loads(captured.out)
+    assert rows[0]["observation"] == "unverifiable"
+    assert rows[0]["project"] is None and rows[0]["layout"] is None
+
+
+def test_tree_inventory_global_index_drift_exits_3_before_static_failure(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    index = _write_index(workspace, [_record(slot / "project")])
+    original = project_state._inventory_slot_round
+    calls = 0
+
+    def round_then_append(root_fd, name):
+        nonlocal calls
+        observed = original(root_fd, name)
+        calls += 1
+        if calls == 1:
+            # A partial append is a visible index version change; exit 3 wins
+            # even though the bytes are not parseable.
+            index.write_bytes(index.read_bytes() + b"{")
+        return observed
+
+    monkeypatch.setattr(project_state, "_inventory_slot_round", round_then_append)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "re-observe" in captured.err
+
+
+def test_tree_inventory_global_root_and_alias_drift_exits_3(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    alias = tmp_path / "edit-link"
+    alias.symlink_to(edits, target_is_directory=True)
+    aliased = tmp_path / "project-alias.json"
+    _write_config(aliased, edits="edit-link")
+    _write_index(workspace, [_record(slot / "project")])
+    decoy = tmp_path / "decoy-root"
+    decoy.mkdir(mode=0o700)
+    _slot(decoy, "molt-tree-alpha")
+    original = project_state._inventory_slot_round
+
+    def round_then_replace(root_fd, name):
+        nonlocal calls
+        observed = original(root_fd, name)
+        calls += 1
+        if calls == 1:
+            if mode == "alias":
+                alias.unlink()
+                alias.symlink_to(decoy, target_is_directory=True)
+            else:
+                edits.rename(tmp_path / "edit-old")
+                decoy.rename(edits)
+        return observed
+
+    for mode in ("alias", "root"):
+        calls = 0
+        monkeypatch.setattr(project_state, "_inventory_slot_round", round_then_replace)
+        assert main(["project", "--config", str(aliased), "tree-inventory"]) == 3
+        captured = capfd.readouterr()
+        assert captured.out == ""
+        monkeypatch.undo()
+        if mode == "alias":
+            alias.unlink()
+            alias.symlink_to(edits, target_is_directory=True)
+        else:
+            edits.rename(tmp_path / "decoy-old")
+            (tmp_path / "edit-old").rename(edits)
+            decoy.mkdir(mode=0o700)
+            _slot(decoy, "molt-tree-alpha")
+
+
+def test_tree_inventory_index_drift_wins_over_unparseable_bytes(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    index = _write_index(workspace, [])
+    index.write_bytes(canonical_json_bytes(_record(slot / "project")) + b"\n{")
+    index.chmod(0o600)
+    original = project_state._recheck_inventory_index
+
+    def recheck_after_change(view, workspace_fd):
+        index.write_bytes(index.read_bytes() + b"x")
+        return original(view, workspace_fd)
+
+    monkeypatch.setattr(project_state, "_recheck_inventory_index", recheck_after_change)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+
+
+def test_tree_inventory_missing_index_first_create_is_global_drift(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    original = project_state._inventory_slot_round
+    calls = 0
+
+    def round_then_create(root_fd, name):
+        nonlocal calls
+        observed = original(root_fd, name)
+        calls += 1
+        if calls == 1:
+            (workspace / "project-state").mkdir(mode=0o700)
+            index = workspace / "project-state" / "trees.jsonl"
+            index.write_bytes(canonical_json_bytes(_record(slot / "project")) + b"\n")
+            index.chmod(0o600)
+        return observed
+
+    monkeypatch.setattr(project_state, "_inventory_slot_round", round_then_create)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+
+
+def test_tree_inventory_new_unrelated_slot_is_not_global_drift(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-alpha")
+    original = project_state._inventory_slot_round
+    calls = 0
+
+    def round_then_add(root_fd, name):
+        nonlocal calls
+        observed = original(root_fd, name)
+        calls += 1
+        if calls == 1:
+            _slot(edits, "molt-tree-late")
+        return observed
+
+    monkeypatch.setattr(project_state, "_inventory_slot_round", round_then_add)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 0
+    captured = capfd.readouterr()
+    rows = json.loads(captured.out)
+    assert [Path(row["slot"]).name for row in rows] == ["molt-tree-alpha"]
+
+
+def test_tree_inventory_output_is_utf8_bytes_independent_of_text_encoding(project):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-测")
+    ascii_env = {**_offline_env(), "PYTHONIOENCODING": "ascii", "LC_ALL": "C", "LANG": "C"}
+    utf8_env = {**_offline_env(), "PYTHONIOENCODING": "utf-8"}
+    ascii_process = _inventory(config, env=ascii_env)
+    utf8_process = _inventory(config, env=utf8_env)
+    assert ascii_process.returncode == utf8_process.returncode == 0
+    assert ascii_process.stderr == utf8_process.stderr == b""
+    assert ascii_process.stdout == utf8_process.stdout
+    assert b"molt-tree-\xe6\xb5\x8b" in ascii_process.stdout
+    assert ascii_process.stdout.startswith(b"[") and ascii_process.stdout.endswith(b"\n")
+    assert not ascii_process.stdout.startswith(b"\xef\xbb\xbf")
+    assert json.loads(ascii_process.stdout)[0]["observation"] == "verified"
+
+
+def test_tree_inventory_rejects_unrepresentable_slot_names(project):
+    tmp_path, workspace, edits, exports, config = project
+    os.mkdir(edits / os.fsdecode(b"molt-tree-\xff"), mode=0o700)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+
+    invalid = edits / os.fsdecode(b"molt-tree-\xff")
+    invalid.rmdir()
+    (edits / "molt-tree-bad\nname").mkdir(mode=0o700)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+
+
+def test_tree_inventory_failure_paths_are_read_only(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    index = _write_index(workspace, [])
+    index.write_bytes(canonical_json_bytes(_record(slot / "project")) + b"\n{")
+    index.chmod(0o600)
+    before = _snapshot(tmp_path)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+    assert _snapshot(tmp_path) == before
+
+    index.write_bytes(b"")
+    index.chmod(0o600)
+    (slot / "meta.json").unlink()
+    (slot / "meta.json").mkdir(mode=0o700)
+    before = _snapshot(tmp_path)
+    process = _inventory(config)
+    assert process.returncode == 0 and process.stderr == b""
+    assert json.loads(process.stdout)[0]["observation"] == "unsafe"
+    assert _snapshot(tmp_path) == before
+
+
+def test_tree_inventory_does_not_lock_the_index_or_write(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(exports, "molt-tree-alpha")
+    index = _write_index(workspace, [_record(slot / "project", role="read-tree")])
+    before = _snapshot(tmp_path)
+    with index.open("rb") as handle:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        process = _inventory(config)
+    assert process.returncode == 0, process.stderr
+    rows = json.loads(process.stdout)
+    assert rows[0]["index_refs"] == [{"line": 1, "role": "read-tree"}]
+    assert _snapshot(tmp_path) == before
+
+
+def test_tree_inventory_budget_boundaries_are_inclusive(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    (edits / "other").mkdir(mode=0o700)
+    _write_index(workspace, [_record(slot / "project")])
+    monkeypatch.setattr(project_state, "MAX_INVENTORY_ROOT_ENTRIES", 2)
+    monkeypatch.setattr(project_state, "MAX_INVENTORY_SLOT_ENTRIES", 2)
+    monkeypatch.setattr(project_state, "MAX_TREE_RECORDS", 1)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 0
+    captured = capfd.readouterr()
+    assert json.loads(captured.out)[0]["observation"] == "verified"
+
+
+def test_tree_inventory_budgets_are_enforced(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    for name in ("molt-tree-a", "molt-tree-b", "other"):
+        (edits / name).mkdir(mode=0o700)
+    monkeypatch.setattr(project_state, "MAX_INVENTORY_ROOT_ENTRIES", 2)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    monkeypatch.undo()
+
+    for name in ("other",):
+        (edits / name).rmdir()
+    (edits / "molt-tree-a").rmdir()
+    (edits / "molt-tree-b").rmdir()
+    slot = _slot(edits, "molt-tree-alpha", preparing=True)
+    (slot / "extra").write_bytes(b"x")
+    monkeypatch.setattr(project_state, "MAX_INVENTORY_SLOT_ENTRIES", 3)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    monkeypatch.undo()
+
+    (slot / "extra").unlink()
+    records = [_record(slot / "project") for _ in range(2)]
+    _write_index(workspace, records)
+    monkeypatch.setattr(project_state, "MAX_TREE_RECORDS", 1)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    monkeypatch.undo()
+
+    monkeypatch.setattr(project_state, "MAX_JSON_BYTES", 64)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize("failure", ["write", "flush"])
+def test_tree_inventory_output_failure_is_exit_1(project, monkeypatch, failure):
+    tmp_path, workspace, edits, exports, config = project
+    _slot(edits, "molt-tree-alpha")
+
+    class Broken:
+        def write(self, _data):
+            if failure == "write":
+                raise BlockingIOError(11, "try again")
+
+        def flush(self):
+            if failure == "flush":
+                raise BlockingIOError(11, "try again")
+
+    class Output:
+        buffer = Broken()
+
+    monkeypatch.setattr(sys, "stdout", Output())
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 1
+
+
+def test_tree_inventory_never_data_opens_slot_components(project, monkeypatch, capfd):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha", preparing=True)
+    _write_index(workspace, [_record(slot / "project")])
+    real_open = os.open
+    calls = []
+
+    def recording_open(path, flags, *args, **kwargs):
+        calls.append((path, flags))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(project_state.os, "open", recording_open)
+    assert main(["project", "--config", str(config), "tree-inventory"]) == 0
+    names = {"project", "meta.json", "preparing"}
+    component_calls = [flags for path, flags in calls if isinstance(path, str) and path in names]
+    assert component_calls
+    assert all(flags & os.O_PATH for flags in component_calls)
+    index_calls = [flags for path, flags in calls if path == "trees.jsonl"]
+    assert index_calls and all(flags & os.O_PATH for flags in index_calls)
+    assert any(
+        isinstance(path, str) and path.startswith("/proc/self/fd/") for path, _ in calls
+    )
+
+
+def test_tree_inventory_rejects_missing_inputs(project):
+    tmp_path, workspace, edits, exports, config = project
+    missing_config = _inventory(tmp_path / "missing.json")
+    assert missing_config.returncode == 2 and missing_config.stdout == b""
+
+    workspace.rmdir()
+    missing_workspace = _inventory(config)
+    assert missing_workspace.returncode == 2 and missing_workspace.stdout == b""
+
+    workspace.mkdir(mode=0o700)
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(json.dumps({"workspace": "v"}))
+    invalid_process = _inventory(invalid)
+    assert invalid_process.returncode == 2 and invalid_process.stdout == b""
+    assert "workspace、edits、exports 和 files" in invalid_process.stderr.decode()
+
+
+def test_tree_inventory_index_data_open_uses_the_pinned_object(project):
+    tmp_path, workspace, edits, exports, config = project
+    slot = _slot(edits, "molt-tree-alpha")
+    index = _write_index(workspace, [_record(slot / "project")])
+    expected = index.read_bytes()
+    fd = os.open(index, os.O_PATH | os.O_NOFOLLOW)
+    try:
+        index.unlink()
+        os.mkfifo(index, mode=0o600)
+        assert project_state._read_pinned_regular(fd) == expected
+    finally:
+        os.close(fd)
+
+
+def test_tree_inventory_internal_errors_are_typed(project):
+    tmp_path, workspace, edits, exports, config = project
+    path = tmp_path / "not-a-config"
+    path.write_bytes(b"{}")
+    process = subprocess.run(
+        [sys.executable, "-m", "molt", "project", "--config", str(path), "tree-inventory"],
+        capture_output=True, timeout=15, env=_offline_env(),
+    )
+    assert process.returncode == 2 and process.stdout == b""
+    assert ProjectInventoryError is not ProjectInventoryDrift
