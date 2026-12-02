@@ -118,6 +118,21 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --extra dev --locked
+      - name: Repository contract and packaging checks
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          uv run pytest -q -rs \
+            tests/test_kernel_canonical_vectors.py \
+            tests/test_cli_version.py \
+            tests/test_version_source.py \
+            tests/test_provenance.py \
+            tests/test_installed_readme.py \
+            tests/test_native_cli_wrapper.py \
+            tests/test_native_service_hardening.py \
+            tests/test_boundary.py \
+            tests/test_fix_documentation_contract.py \
+            tests/test_doctor_repo_policy.py
       - name: 构建 synthetic audit 使用的 kernel
         run: cargo build -p molt-kernel
       - name: Kernel 事务恢复和旧入口拒绝
