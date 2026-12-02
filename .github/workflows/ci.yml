@@ -210,7 +210,19 @@ jobs:
         env:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
-        run: uv run pytest -q tests/test_project_trees.py
+        run: |
+          set -o pipefail
+          uv run pytest -q -rs tests/test_project_trees.py tests/test_project_tree_inventory.py \
+            | tee /tmp/project-tree-tests.log
+          ! grep -qi 'skipped' /tmp/project-tree-tests.log
+      - name: Project tree inventory offline (no kernel)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -o pipefail
+          env -u MOLT_KERNEL_BIN uv run pytest -q -rs -m 'not integration' \
+            tests/test_project_tree_inventory.py | tee /tmp/project-tree-inventory-offline.log
+          ! grep -qi 'skipped' /tmp/project-tree-inventory-offline.log
       - name: TUI entrypoint contract (`molt` / `molt tui`)
         env:
           PYTHONDONTWRITEBYTECODE: "1"

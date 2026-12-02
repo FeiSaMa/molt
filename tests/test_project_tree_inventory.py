@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
+from test_kernel_transactions import _binary, _server
+from test_project_cli import _project, _setup
 
 from molt import project_state, version_cli
 from molt.cli import main
@@ -71,7 +75,7 @@ def _snapshot(root: Path) -> dict:
         if stat.S_ISLNK(info.st_mode):
             payload = ("link", os.readlink(path))
         elif stat.S_ISREG(info.st_mode):
-            payload = ("file", path.read_bytes())
+            payload = ("file", hashlib.sha256(path.read_bytes()).hexdigest())
         elif stat.S_ISDIR(info.st_mode):
             payload = ("dir", None)
         else:
@@ -136,6 +140,10 @@ def _write_index(workspace: Path, records: list[dict]) -> Path:
     path.write_bytes(b"".join(canonical_json_bytes(record) + b"\n" for record in records))
     path.chmod(0o600)
     return path
+
+
+def _read_index(workspace: Path) -> list[dict]:
+    return [json.loads(line) for line in _index_path(workspace).read_bytes().splitlines()]
 
 
 def _row_by_slot(rows: list[dict]) -> dict[str, dict]:
@@ -922,6 +930,231 @@ def test_tree_inventory_index_data_open_uses_the_pinned_object(project):
         assert project_state._read_pinned_regular(fd) == expected
     finally:
         os.close(fd)
+
+
+@pytest.mark.integration
+def test_tree_inventory_observes_real_publisher_roles(tmp_path, monkeypatch, capfd):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    launches = []
+
+    def record_launch(tree, arguments):
+        launches.append((tree, arguments))
+
+    monkeypatch.setattr(version_cli, "run_opencode", record_launch)
+    with _server(kernel, workspace / "state"):
+        begin = _project(config, "begin", "--label", "begin")
+        (Path(begin["edit"]) / "opencode.json").write_bytes(b"version one")
+        _project(config, "save", "--reason", "one")
+        reader = _project(config, "read-tree", "--label", "reader")
+        assert main([
+            "project", "--config", str(config), "opencode",
+            "--label", "job", "--", "run", "demo",
+        ]) == 0
+    capfd.readouterr()
+
+    rows = _inventory_json(config)
+    assert len(rows) == 3
+    by_role = {row["index_refs"][0]["role"]: row for row in rows}
+    assert set(by_role) == {"begin", "read-tree", "opencode"}
+    assert by_role["begin"]["slot"] == str(Path(begin["edit"]).parent)
+    assert by_role["read-tree"]["slot"] == str(Path(reader["tree"]).parent)
+    opencode_tree = launches[0][0]
+    assert by_role["opencode"]["slot"] == str(opencode_tree.parent)
+    for line, role in ((1, "begin"), (2, "read-tree"), (3, "opencode")):
+        row = by_role[role]
+        assert row["index_refs"] == [{"line": line, "role": role}]
+        assert row["observation"] == "verified"
+        assert row["layout"] == "project_present"
+
+
+@pytest.mark.integration
+def test_tree_inventory_observes_trees_with_skipped_index_appends(
+    tmp_path, monkeypatch, capfd,
+):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    index = _index_path(workspace)
+    monkeypatch.setattr(version_cli, "run_opencode", lambda tree, arguments: None)
+    with _server(kernel, workspace / "state"):
+        indexed = _project(config, "begin", "--label", "indexed")
+        (Path(indexed["edit"]) / "opencode.json").write_bytes(b"version one")
+        _project(config, "save", "--reason", "one")
+        with index.open("rb") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            begin = subprocess.run(
+                [sys.executable, "-m", "molt", "project", "--config", str(config),
+                 "begin", "--label", "unindexed-begin"],
+                capture_output=True, text=True, timeout=20,
+            )
+            reader = subprocess.run(
+                [sys.executable, "-m", "molt", "project", "--config", str(config),
+                 "read-tree", "--label", "unindexed-read"],
+                capture_output=True, text=True, timeout=20,
+            )
+            assert main([
+                "project", "--config", str(config), "opencode",
+                "--label", "unindexed-open", "--", "run", "demo",
+            ]) == 0
+            opencode_result = json.loads(capfd.readouterr().out)
+        for publisher in (begin, reader):
+            assert publisher.returncode == 0, publisher.stderr
+            assert "was not appended" in publisher.stderr
+    begin_result = json.loads(begin.stdout)
+    reader_result = json.loads(reader.stdout)
+    assert [record["label"] for record in _read_index(workspace)] == ["indexed"]
+
+    rows = _inventory_json(config)
+    by_slot = _row_by_slot(rows)
+    indexed_row = by_slot[str(Path(indexed["edit"]).parent)]
+    assert indexed_row["index_refs"] == [{"line": 1, "role": "begin"}]
+    for slot in (
+        Path(begin_result["edit"]).parent,
+        Path(reader_result["tree"]).parent,
+        Path(opencode_result["tree"]).parent,
+    ):
+        row = by_slot[str(slot)]
+        assert row["index_refs"] == []
+        assert row["observation"] == "verified"
+        assert row["layout"] == "project_present"
+
+
+@pytest.mark.integration
+def test_tree_inventory_read_does_not_make_publisher_skip_append(
+    tmp_path, monkeypatch, capfd,
+):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    with _server(kernel, workspace / "state"):
+        _project(config, "begin", "--label", "first")
+
+    started = threading.Event()
+    release = threading.Event()
+    observed = []
+    original = project_state._inventory_slot_round
+
+    def pause_for_publisher(root_fd, name):
+        observed.append(name)
+        started.set()
+        if not release.wait(20):
+            raise AssertionError("inventory did not resume")
+        return original(root_fd, name)
+
+    monkeypatch.setattr(project_state, "_inventory_slot_round", pause_for_publisher)
+    results = []
+
+    def run_inventory():
+        results.append(main(["project", "--config", str(config), "tree-inventory"]))
+
+    thread = threading.Thread(target=run_inventory)
+    thread.start()
+    try:
+        assert started.wait(20)
+        with _server(kernel, workspace / "state"):
+            publisher = subprocess.run(
+                [sys.executable, "-m", "molt", "project", "--config", str(config),
+                 "begin", "--label", "concurrent"],
+                capture_output=True, text=True, timeout=20,
+            )
+        assert publisher.returncode == 0, publisher.stderr
+        assert "warning:" not in publisher.stderr
+        assert [record["label"] for record in _read_index(workspace)] == [
+            "first", "concurrent",
+        ]
+        before = _snapshot(tmp_path)
+    finally:
+        release.set()
+        thread.join(20)
+    assert not thread.is_alive()
+    assert results == [3]
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "re-observe" in captured.err
+    assert _snapshot(tmp_path) == before
+    assert len(observed) == 2 and observed[0] == observed[1]
+
+
+@pytest.mark.integration
+def test_tree_inventory_application_writes_are_zero(tmp_path):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    external = tmp_path / "external-target"
+    external.mkdir(mode=0o700)
+    (external / "keep.txt").write_bytes(b"keep")
+    (tmp_path / "edit" / "external-link").symlink_to(external, target_is_directory=True)
+    with _server(kernel, workspace / "state"):
+        begin = _project(config, "begin")
+        (Path(begin["edit"]) / "opencode.json").write_bytes(b"version one")
+        _project(config, "save", "--reason", "one")
+        _project(config, "read-tree")
+    index = _index_path(workspace)
+    saved = index.read_bytes()
+
+    before = _snapshot(tmp_path)
+    process = _inventory(config)
+    assert process.returncode == 0 and process.stderr == b""
+    assert _snapshot(tmp_path) == before
+
+    index.unlink()
+    before = _snapshot(tmp_path)
+    process = _inventory(config)
+    assert process.returncode == 0 and process.stderr == b""
+    assert not index.exists()
+    assert _snapshot(tmp_path) == before
+    index.write_bytes(saved)
+    index.chmod(0o600)
+
+    index.write_bytes(saved + b"{")
+    index.chmod(0o600)
+    before = _snapshot(tmp_path)
+    process = _inventory(config)
+    assert process.returncode == 2 and process.stdout == b""
+    assert _snapshot(tmp_path) == before
+    index.write_bytes(saved)
+    index.chmod(0o600)
+
+    meta = Path(begin["edit"]).parent / "meta.json"
+    meta.unlink()
+    meta.mkdir(mode=0o700)
+    before = _snapshot(tmp_path)
+    process = _inventory(config)
+    assert process.returncode == 0 and process.stderr == b""
+    rows = json.loads(process.stdout)
+    begin_row = next(row for row in rows if row["slot"] == str(Path(begin["edit"]).parent))
+    assert begin_row["observation"] == "unsafe"
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.integration
+def test_tree_inventory_alias_repoint_does_not_scan_new_target(
+    project, monkeypatch, capfd,
+):
+    tmp_path, workspace, edits, exports, config = project
+    alpha = _slot(edits, "molt-tree-alpha")
+    alias = tmp_path / "edit-link"
+    alias.symlink_to(edits, target_is_directory=True)
+    aliased = tmp_path / "project-alias.json"
+    _write_config(aliased, edits="edit-link")
+    _write_index(workspace, [_record(alpha / "project")])
+    decoy = tmp_path / "decoy-root"
+    decoy.mkdir(mode=0o700)
+    _slot(decoy, "molt-tree-beta")
+
+    observed = []
+    original = project_state._inventory_slot_round
+
+    def repoint_then_observe(root_fd, name):
+        observed.append(name)
+        if len(observed) == 1:
+            alias.unlink()
+            alias.symlink_to(decoy, target_is_directory=True)
+        return original(root_fd, name)
+
+    monkeypatch.setattr(project_state, "_inventory_slot_round", repoint_then_observe)
+    assert main(["project", "--config", str(aliased), "tree-inventory"]) == 3
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert observed == ["molt-tree-alpha", "molt-tree-alpha"]
 
 
 def test_tree_inventory_internal_errors_are_typed(project):
