@@ -446,16 +446,18 @@ def _observe_tree_at(record: dict, root: Path) -> _TreeObservation:
                 meta_binding = ("present", _entry_identity(_fstat_entry(meta_fd)))
                 project_binding = _observe_project(slot_fd)
                 # Every round re-checks the full chain after the deepest read.
-                # The slot name is re-bound after the metadata and project
-                # observations, so an old descriptor cannot hide a moved slot.
+                # All reads happen first; the slot name is re-bound after the
+                # metadata and project observations, so an old descriptor
+                # cannot hide a moved slot.
                 _recheck_canonical(root, root_binding)
                 _check_entry(_fstat_entry(root_fd), directory=True)
                 _check_entry(_fstat_entry(slot_fd), directory=True)
-                _check_name_binding(slot, slot_fd, root_fd)
-                _check_entry(_fstat_entry(meta_fd))
-                _check_name_binding(_TREE_META_NAME, meta_fd, slot_fd)
                 if _observe_project(slot_fd) != project_binding:
                     raise ProjectStateCorrupt()
+                _check_entry(_fstat_entry(meta_fd))
+                _check_name_binding(_TREE_META_NAME, meta_fd, slot_fd)
+                _check_name_binding(slot, slot_fd, root_fd)
+                _recheck_canonical(root, root_binding)
         return _TreeObservation(root_binding, slot_binding, meta_binding, project_binding)
 
 

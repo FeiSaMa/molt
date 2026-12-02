@@ -1415,3 +1415,28 @@ def test_read_tree_rejects_v1_signature_export_root(tmp_path):
     assert "v1 state is read-only" in process.stderr
     assert _tree(v1) == before
     assert index.read_bytes() == index_before
+
+
+def test_project_drift_after_final_read_exits_2(tmp_path, monkeypatch, capfd):
+    kernel = _binary()
+    workspace, config = _setup(tmp_path, kernel)
+    slot = _make_slot(tmp_path / "edit", "molt-tree-alpha")
+    project = slot / "project"
+    _write_index(workspace, [_record_for(project)])
+
+    observe_project = project_state._observe_project
+    calls = 0
+
+    def move_after_final_read(slot_fd):
+        nonlocal calls
+        observed = observe_project(slot_fd)
+        calls += 1
+        if calls == 4:
+            slot.rename(tmp_path / "slot-moved")
+        return observed
+
+    monkeypatch.setattr(project_state, "_observe_project", move_after_final_read)
+    assert main(["project", "--config", str(config), "trees"]) == 2
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "corrupt or unsafe" in captured.err
