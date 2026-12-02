@@ -183,6 +183,19 @@ jobs:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run pytest -q -rs tests/test_opencode_adapter.py
+      - name: Real harness module (module-level skip without harness)
+        env:
+          MOLT_KERNEL_BIN: target/debug/molt-kernel
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set +e
+          uv run pytest -q -rs tests/test_real_harness_pinned_inputs.py
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ] && [ "$status" -ne 5 ]; then
+            exit "$status"
+          fi
+          echo "real harness module exited $status (5 = no tests ran because prerequisites are unavailable)"
       - name: Project advise policy and rules
         env:
           PYTHONDONTWRITEBYTECODE: "1"

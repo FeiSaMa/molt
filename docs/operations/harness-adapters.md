@@ -124,10 +124,10 @@ See the related contracts for [Version CLI and isolated OpenCode setup](version-
 - **真实 `debug agents` / `debug config` 输出不是 `execution_input_attestation`。** 它们只证明该进程读取了其 cwd 下的配置；不证明模型消费了声明输入，也不证明运行输入身份。
 - **Codex `sandbox` 读取不是模型读取。** 它只证明沙箱运行时能读取 A 树文件；不覆盖 `codex exec` 的模型调用。
 - `debug config` 的输出是 `{type, path, info}` 数组，含全局/项目多源，结构未文档化且跨版本可变；测试只断言 A 独有路径/值，不做全量等值比较。
-- 隔离档位是「lo up + 无外网」：`unshare -Urnm --fork --kill-child`，私有 `HOME`/`XDG_*`/`TMPDIR`/`CODEX_HOME`，私有 tmpfs `/tmp`，隐藏真实 `/home`、`/run`、`/var/tmp`、`/dev/shm`；仓库与 Python 前缀为只读绑定，只有一次性 workspace 可写；版本探针、gate、真实子进程使用同一档位。OpenCode `--standalone` 仍监听 127.0.0.1，因此保留 loopback；molt 只使用本案临时 kernel UDS。
-- 宿主身份为非特权 uid 1000；userns 内显示 uid 0。为避免 userns 的 `CAP_DAC_OVERRIDE` 绕过 0500/0400，拒写测试的沙箱命令经 `capsh --drop=cap_dac_override,cap_dac_read_search` 执行；此时导出树权限本身也能拒写，作为沙箱外对照的旁证。
+- 隔离档位是「lo up + 无外网」：bubblewrap 把宿主根只读绑定（`--ro-bind / /`），用私有 tmpfs 隐藏运行期捕获的宿主 HOME/XDG 与 `/run`、`/tmp`、`/var/tmp`、`/dev/shm`，只把一次性 workspace 子树绑定为可写，源码 checkout 与 Python 前缀只读绑定；PID、IPC、UTS 与宿主分离。网络在同一 bwrap 内用嵌套 `unshare -Urn` 建立用户+网络命名空间（本机 bwrap 0.13.1 的 `--unshare-net` 下 loopback 无法获得 `CAP_NET_ADMIN`，实测 `ip link set lo up` 报 `Operation not permitted`），启动真实二进制前验证只有 `lo`、无默认路由、`127.0.0.1` 可连接且外网不可达。可写范围还包括私有 tmpfs `/tmp`、`/var/tmp`、`/dev/shm` 与私有 `/dev`，因此不宣称「只有 workspace 可写」。
+- 宿主身份为非特权 uid 1000；嵌套用户命名空间内显示 uid 0。为避免 userns 的 `CAP_DAC_OVERRIDE` 绕过 0500/0400，拒写测试的沙箱命令经 `capsh --drop=cap_dac_override,cap_dac_read_search` 执行；此时导出树权限本身也能拒写，作为沙箱外对照的旁证。
 - 真实用户 state 用元数据文件树快照（mode/size/mtime/uid/链接目标）对照，排除活跃服务会自行写入的日志/数据库/会话目录；本轮未观察到其他变化。该检查不是全量内容哈希，也不覆盖 `/proc` 等其他进程可见性。
-- `tests/test_real_harness_pinned_inputs.py` 标记 `integration`。仅当目标二进制不存在时 skip；设置 `MOLT_REQUIRE_REAL_HARNESS=1` 时二进制缺失、版本探针错误、隔离失败或超时都判失败，不转 skip。隔离不可用时报告 `BLOCKED prerequisite`，不降级。
+- 该模块的普通回归入口与严格验收入口分开。普通 `pytest -q`（含 CI 步骤）在缺 `MOLT_KERNEL_BIN`、`opencode`/`codex`、`bwrap`/`unshare`/`ip`/`capsh` 时在模块级 skip，`-rs` 显示具体原因，不会失败；严格入口 `MOLT_KERNEL_BIN=<kernel> MOLT_REQUIRE_REAL_HARNESS=1 pytest -q -rs tests/test_real_harness_pinned_inputs.py` 缺任一前置即失败。隔离自检（宿主 HOME/XDG 不可达、根只读、loopback 可用、外网不可达）失败时报告 `BLOCKED prerequisite` 并判失败，不 skip，不降级为未隔离运行。
 - 本轮**不表示 M2 验收完成**，不改变 Phase 1 完成条件，也不修改 `docs/research/adapter-contract.md` 的规范矩阵。
 
 ### 本轮记录

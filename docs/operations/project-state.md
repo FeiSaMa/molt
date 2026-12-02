@@ -215,9 +215,12 @@ strings. Aliases, `..` components and string-prefix neighbours do not match even
 when they resolve to the same object. The roots are the resolved project
 configuration paths; a configured root alias still works because it resolves
 before the comparison. When the configured path differs from the canonical
-root, the check re-resolves it strictly before and after each record; a
-dangling or circular alias, a resolution that cannot be verified, or an alias
-re-pointed during the read is an error and not `missing`.
+root, the check strictly resolves its parent before and after each record and
+compares the resulting final component with the canonical root. A missing final
+component under a stable parent is reported as `missing`; a dangling or
+circular alias, a parent that cannot be resolved, a resolution that cannot be
+verified, an alias re-pointed during the read, or a present object with a
+different identity is an error and not `missing`.
 
 The check opens every root component without following symbolic links and
 verifies the root and slot are real directories owned by the current user with
@@ -231,16 +234,17 @@ output, so one bad record rejects the query with `ProjectStateCorrupt` and exit
 
 `missing: true` means that a verified, stably bound parent confirms a required
 root component, the slot, or `project/` is absent at observation time. A present
-slot with a missing or unsafe `meta.json`, or a root, slot or `project/` that
-exists with the wrong type, owner or mode, is an error and not missing. Before
-finishing each record, `trees` re-opens and re-identifies the root, slot and
-metadata object, re-checks a `project/` first observed to exist, and re-confirms
-a missing conclusion. An observed object disappearing, being renamed, becoming
-a symbolic link or being replaced by a different object rejects the query with
-exit 2; a readable old descriptor does not count. This is a read-only binding
-check, not an atomic snapshot and not a guarantee that an object remains after
-the command returns. It is not deletion authorization, does not authenticate
-object contents, and does not provide a post-return lifecycle guarantee.
+slot with a missing or unsafe `meta.json`, a root or slot that exists with the
+wrong type, owner or mode, or a `project/` that exists with the wrong type, is
+an error and not missing. Before finishing each record, `trees` re-opens and
+re-identifies the root, slot and metadata object, re-checks a `project/` first
+observed to exist, and re-confirms a missing conclusion. An observed object
+disappearing, being renamed, becoming a symbolic link or being replaced by a
+different object rejects the query with exit 2; a readable old descriptor does
+not count. This is a read-only binding check, not an atomic snapshot and not a
+guarantee that an object remains after the command returns. It is not deletion
+authorization, does not authenticate object contents, and does not provide a
+post-return lifecycle guarantee.
 
 If the same workspace later uses different canonical roots, rows recorded under
 the old roots no longer match and `trees` exits 2 with empty standard output;

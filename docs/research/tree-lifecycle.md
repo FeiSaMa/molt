@@ -4,13 +4,13 @@
 
 ## 当前状态
 
-截至 2026-12-01，`main` 基线 `60391d6` 中，`begin` 在编辑根下的 `<edits>/molt-tree-<random>/` 发布可写编辑树，`read-tree` 与 `opencode` 在导出根下的 `<exports>/molt-tree-<random>/` 发布只读树。三者都在各自的 slot 中尽力写入 `meta.json`，并向 `<workspace>/project-state/trees.jsonl` 追加索引记录。
+截至 2026-12-01，旧 `main` 基线 `60391d6` 中，`begin` 在编辑根下的 `<edits>/molt-tree-<random>/` 发布可写编辑树，`read-tree` 与 `opencode` 在导出根下的 `<exports>/molt-tree-<random>/` 发布只读树。三者都在各自的 slot 中尽力写入 `meta.json`，并向 `<workspace>/project-state/trees.jsonl` 追加索引记录；旧基线没有查询期的 C1 归属/身份校验。
 
-`trees` 已实现只读 C1 归属/身份校验：每条索引记录按 `role` 绑定当前配置的编辑根或导出根；`tree` 必须精确等于 `<规范根>/molt-tree-<非空后缀>/project`，`meta` 必须精确等于同一 slot 下的 `meta.json`；根与 slot 必须是当前用户拥有的 `0700` 真目录，`meta.json` 必须是当前用户拥有的 `0600` 单链接普通文件，`project/` 若存在必须是真目录且非 symlink。该校验不等于删除授权，不认证 `meta.json` 或 `project/` 的对象内容，也不保证返回后的生命周期。
+2026-12-02 集成候选新增只读 C1 归属/身份校验：每条索引记录按 `role` 绑定当前配置的编辑根或导出根；`tree` 必须精确等于 `<规范根>/molt-tree-<非空后缀>/project`，`meta` 必须精确等于同一 slot 下的 `meta.json`。根与 slot 必须是当前用户拥有的 `0700` 真目录，`meta.json` 必须是当前用户拥有的 `0600` 单链接普通文件。`project/` 只要求存在时是真目录且不是 symlink，不施加属主或模式约束。该校验不等于删除授权，不认证 `meta.json` 或 `project/` 的对象内容，也不保证返回后的生命周期。
 
 换根兼容边界：同一 workspace 改用不同规范根后，旧行不匹配当前根，`trees` 以 `ProjectStateCorrupt`/exit 2 拒绝且 stdout 为空，不按 missing 处理，也不受过滤或新根是否创建影响；writer 仍会在新根发布并追加；混合索引即使恢复原配置也不保证可查询。本轮不迁移、不清理、不忽略旧行。
 
-观察边界：仅当在已验证且绑定稳定的父级下首次确认根路径必需分量、slot 或 `project/` 确实不存在时，才报告 `missing: true`；slot 存在但 `meta.json` 缺失，或权限/类型/身份异常，则 exit 2。每行观测结束前复核根、slot、meta 及首次观察为存在的 `project/` 的路径绑定、类型和身份，并复核支撑 missing 的缺失结论；已观察对象消失、换名、变 symlink 或被同名替换则 exit 2，旧 fd 可读不算通过。只承诺拒绝可观测漂移，不承诺原子快照或返回后稳定。
+观察边界：仅当在已验证且绑定稳定的父级下首次确认根路径必需分量、slot 或 `project/` 确实不存在时，才报告 `missing: true`；slot 存在但 `meta.json` 缺失，或权限/类型/身份异常，则 exit 2。每轮观测结束前复核根、slot、meta 及 project 的路径绑定、类型和身份，并复核支撑 missing 的缺失结论；slot 名称绑定在 meta/project 检查之后再次确认。已观察对象消失、换名、变 symlink 或被同名替换则 exit 2，旧 fd 可读不算通过。只承诺拒绝可观测漂移，不承诺原子快照或返回后稳定。
 
 索引行除 `format` 外，含 `role`、`snapshot`、`generation`、`branch`、`label`、`task_sha256`、`session`、`created_at`、`writer`、`pinned`、`retention_until`、`tree`、`meta`。`pinned` 恒为 `false`，`retention_until` 恒为 `null`。目前没有 GC、去重或删除能力。
 

@@ -3,19 +3,23 @@
 The tests run the published ``opencode`` and ``codex`` binaries without model
 calls, inside one controlled boundary profile:
 
-* private ``HOME``/``XDG_*``/``TMPDIR``/``CODEX_HOME`` and a synthetic cwd;
-* user and mount namespaces with the real ``/home`` and ``/run`` hidden;
-* a network namespace with loopback up and no external route;
+* a bubblewrap sandbox with the host root read-only and a writable one-time
+  workspace subtree;
+* private ``HOME``/``XDG_*``/``TMPDIR``/``CODEX_HOME``; the runtime host
+  ``HOME``/XDG and service/socket paths are hidden behind private tmpfs mounts;
+* a nested network namespace with loopback up, no default route and no
+  external reachability;
 * a private kernel Unix socket under the disposable test workspace.
 
-Only a missing target binary may skip (unless ``MOLT_REQUIRE_REAL_HARNESS=1``).
-Probe errors, isolation failures and timeouts fail; they never degrade to a
-skip.  The existing ``tests/test_opencode_adapter.py`` skip rules are not used.
+Missing kernel, harness or isolation tooling skips the module in ordinary
+regression runs.  With ``MOLT_REQUIRE_REAL_HARNESS=1`` a missing prerequisite
+fails collection.  Probe errors, isolation failures and timeouts fail; they
+never degrade to a skip.  The existing ``tests/test_opencode_adapter.py`` skip
+rules are not used.
 """
 
 from __future__ import annotations
 
-import atexit
 import hashlib
 import json
 import os
@@ -25,7 +29,6 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +42,31 @@ REQUIRE_REAL = os.environ.get("MOLT_REQUIRE_REAL_HARNESS") == "1"
 PROBE_TIMEOUT = 15
 HARNESS_TIMEOUT = 60
 PIN_LINE_PREFIX = '{"snapshot":'
+_HARNESS_BINARIES = ("opencode", "codex")
+_ISOLATION_BINARIES = ("bwrap", "unshare", "ip", "capsh")
+
+
+def _missing_prerequisite() -> str | None:
+    if not os.environ.get("MOLT_KERNEL_BIN"):
+        return "MOLT_KERNEL_BIN is not set"
+    for name in (*_HARNESS_BINARIES, *_ISOLATION_BINARIES):
+        if shutil.which(name) is None:
+            return f"{name} is not installed"
+    return None
+
+
+_missing = _missing_prerequisite()
+if _missing is not None:
+    if REQUIRE_REAL:
+        pytest.fail(
+            f"BLOCKED prerequisite: {_missing} (MOLT_REQUIRE_REAL_HARNESS=1)",
+            pytrace=False,
+        )
+    pytest.skip(
+        f"real harness prerequisites unavailable: {_missing}; "
+        "set MOLT_REQUIRE_REAL_HARNESS=1 to require them",
+        allow_module_level=True,
+    )
 
 MANAGED_FILES = ["opencode.json", ".opencode/agents/demo.md", "a-only.txt"]
 A_JSON = '{"instructions": ["a-only-instructions.json"]}\n'
@@ -95,6 +123,20 @@ def _read_cmdline(pid: int) -> str:
     return data.replace(b"\0", b" ").decode(errors="replace").strip()
 
 
+def _find_process(marker: str, timeout: float = PROBE_TIMEOUT) -> int:
+    """Find a host-visible pid whose cmdline contains ``marker``."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if marker in _read_cmdline(pid):
+                return pid
+        time.sleep(0.01)
+    raise AssertionError(f"no host process references {marker}")
+
+
 def _wait_file(path: Path, process: subprocess.Popen, timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -114,7 +156,14 @@ class IsolationTimeout(RuntimeError):
 
 
 class Isolation:
-    """One disposable controlled boundary shared by probes, molt and harnesses."""
+    """One disposable controlled boundary shared by probes, molt and harnesses.
+
+    A bubblewrap sandbox makes the host root read-only, hides the host
+    ``HOME``/XDG and service/socket paths behind private tmpfs mounts, and
+    exposes only the one-time workspace (writable) plus the source checkout and
+    Python prefix (read-only). A nested user+network namespace with loopback up
+    and no external route wraps the actual command.
+    """
 
     def __init__(self, base: Path, source_kernel: Path):
         self.base = base
@@ -125,9 +174,6 @@ class Isolation:
         ):
             (base / name).mkdir(mode=0o700, exist_ok=True)
         self.root = base.parent.resolve()
-        self.stage = Path(tempfile.mkdtemp(prefix="molt-iso-", dir="/var/tmp"))
-        self.stage.chmod(0o700)
-        atexit.register(shutil.rmtree, self.stage, True)
         self.repo = ROOT
         self.python = Path(sys.executable).absolute()
         self.resolved_python = self.python.resolve()
@@ -138,9 +184,11 @@ class Isolation:
         self.kernel.chmod(0o700)
         self.commands: list[dict] = []
         self.counter = 0
-        self.script = base / "enter.sh"
-        self.script.write_text(self._script(), encoding="utf-8")
-        self.script.chmod(0o700)
+        self.host_home = Path(os.environ.get("HOME") or Path.home()).resolve()
+        self.host_xdg = self._host_xdg()
+        self.host_probes = self._host_probes()
+        self.hidden = self._hidden_paths()
+        _prerequisite("bwrap")
         _prerequisite("unshare")
         _prerequisite("ip")
 
@@ -150,64 +198,79 @@ class Isolation:
             return candidate
         return None
 
-    def _script(self) -> str:
-        repo = shlex.quote(str(self.repo))
-        root = shlex.quote(str(self.root))
-        stage = shlex.quote(str(self.stage))
-        repo_stage = shlex.quote(str(self.base / "repo"))
-        uv_stage = shlex.quote(str(self.base / "uv"))
-
-        def empty(name: str) -> str:
-            return shlex.quote(str(self.base / name))
-
-        lines = [
-            "#!/bin/sh",
-            "set -eu",
-            "mount --make-rprivate /",
-            f"mount --bind {repo} {repo_stage}",
-            f"mount -o remount,ro,bind {repo_stage}",
-        ]
-        if self.uv_root is not None:
-            lines.append(f"mount --bind {shlex.quote(str(self.uv_root))} {uv_stage}")
-            lines.append(f"mount -o remount,ro,bind {uv_stage}")
-        lines += [
-            f"mount --bind {root} {stage}",
-            "mount -t tmpfs tmpfs /tmp",
-            f"mkdir -p {root}",
-            f"mount --bind {stage} {root}",
-            f"mount --bind {repo} {repo_stage}",
-            f"mount -o remount,ro,bind {repo_stage}",
-        ]
-        if self.uv_root is not None:
-            lines.append(f"mount --bind {shlex.quote(str(self.uv_root))} {uv_stage}")
-            lines.append(f"mount -o remount,ro,bind {uv_stage}")
-        lines += [
-            "ip link set lo up",
-            f"mount --bind {empty('empty-home')} /home",
-            f"mkdir -p {repo}",
-        ]
-        if self.uv_root is not None:
-            lines.append(f"mkdir -p {shlex.quote(str(self.uv_root))}")
-        lines.append(f"mount --bind {repo_stage} {repo}")
-        lines.append(f"mount -o remount,ro,bind {repo}")
-        if self.uv_root is not None:
-            lines.append(
-                f"mount --bind {uv_stage} {shlex.quote(str(self.uv_root))}"
+    def _host_xdg(self) -> dict[str, Path]:
+        defaults = {
+            "XDG_CONFIG_HOME": ".config",
+            "XDG_DATA_HOME": ".local/share",
+            "XDG_STATE_HOME": ".local/state",
+            "XDG_CACHE_HOME": ".cache",
+        }
+        paths = {}
+        for variable, default in defaults.items():
+            value = os.environ.get(variable)
+            paths[variable] = (
+                Path(value).resolve() if value else (self.host_home / default).resolve()
             )
-            lines.append(
-                f"mount -o remount,ro,bind {shlex.quote(str(self.uv_root))}"
-            )
-        cwd = shlex.quote(str(self.base / "cwd"))
-        lines += [
-            f"mount --bind {empty('empty-run')} /run",
-            f"mount --bind {empty('empty-var')} /var/tmp",
-            f"mount --bind {empty('empty-shm')} /dev/shm",
-            f"cd {cwd}",
-            'if [ -n "${MOLT_ISO_PIDFILE:-}" ]; then printf "%s\\n" "$$" > "$MOLT_ISO_PIDFILE"; fi',
-            'exec "$@"',
-            "",
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if runtime:
+            paths["XDG_RUNTIME_DIR"] = Path(runtime).resolve()
+        return paths
+
+    def _exposed(self, path: Path) -> bool:
+        for base in (self.repo, self.uv_root, self.root):
+            if base is None:
+                continue
+            if path == base or path in base.parents or base in path.parents:
+                return True
+        return False
+
+    def _host_probes(self) -> list[Path]:
+        """Host-only paths that must be unreachable inside the sandbox."""
+        candidates = [
+            self.host_home / ".ssh",
+            self.host_home / ".config",
+            self.host_home / ".codex",
+            self.host_home / ".local/state",
+            self.host_home / ".config/opencode",
+            self.host_home / ".config/codex",
+            self.host_home / ".local/share/opencode",
+            self.host_home / ".local/state/molt",
+            *self.host_xdg.values(),
         ]
-        return "\n".join(lines)
+        return sorted({path for path in candidates if path.exists() and not self._exposed(path)})
+
+    def _hidden_paths(self) -> list[Path]:
+        """Runtime host paths hidden behind private tmpfs mounts."""
+        candidates = [self.host_home, Path("/run"), Path("/dev/shm"), Path("/tmp"), Path("/var/tmp")]
+        for path in self.host_xdg.values():
+            if path != self.host_home and self.host_home not in path.parents:
+                candidates.append(path)
+        hidden: list[Path] = []
+        for path in candidates:
+            if any(path == parent or parent in path.parents for parent in hidden):
+                continue
+            hidden.append(path)
+        return hidden
+
+    def command(self, argv: list[str] | tuple[str, ...]) -> list[str]:
+        command = ["bwrap", "--ro-bind", "/", "/"]
+        for path in self.hidden:
+            command += ["--tmpfs", str(path)]
+        command += [
+            "--dev", "/dev", "--proc", "/proc",
+            "--bind", str(self.root), str(self.root),
+            "--ro-bind", str(self.repo), str(self.repo),
+        ]
+        if self.uv_root is not None:
+            command += ["--ro-bind", str(self.uv_root), str(self.uv_root)]
+        command += [
+            "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent",
+            "--chdir", str(self.base / "cwd"),
+            "--",
+            "unshare", "-Urn", "sh", "-c", 'ip link set lo up; exec "$@"', "sh",
+            *[str(item) for item in argv],
+        ]
+        return command
 
     def env(self, extra: dict | None = None) -> dict:
         environment = {
@@ -229,36 +292,25 @@ class Isolation:
             environment.update({key: str(value) for key, value in extra.items()})
         return environment
 
-    def command(self, argv: list[str] | tuple[str, ...]) -> list[str]:
-        return [
-            "unshare", "-Urnm", "--fork", "--kill-child", str(self.script),
-            *[str(item) for item in argv],
-        ]
-
     def popen(
         self, argv: list[str], *, env: dict | None = None,
         stdout=None, stderr=None,
-    ) -> tuple[subprocess.Popen, Path]:
+    ) -> subprocess.Popen:
         self.counter += 1
-        pidfile = self.base / f"pid-{self.counter}"
         environment = self.env(env)
-        environment["MOLT_ISO_PIDFILE"] = str(pidfile)
-        process = subprocess.Popen(
+        return subprocess.Popen(
             self.command(argv), cwd=str(self.base), env=environment,
             stdout=subprocess.PIPE if stdout is None else stdout,
             stderr=subprocess.PIPE if stderr is None else stderr,
             text=True, start_new_session=True,
         )
-        return process, pidfile
 
     def run(
         self, argv: list[str], *, timeout: float = PROBE_TIMEOUT, env: dict | None = None,
         label: str = "",
     ) -> subprocess.CompletedProcess:
         self.counter += 1
-        pidfile = self.base / f"pid-{self.counter}"
         environment = self.env(env)
-        environment["MOLT_ISO_PIDFILE"] = str(pidfile)
         command = self.command(argv)
         started = time.monotonic()
         process = subprocess.Popen(
@@ -459,12 +511,24 @@ def _assert_no_residue(root: Path) -> None:
 def _assert_isolation(iso: Isolation, test_name: str) -> dict:
     snippet = (
         "import socket\n"
+        "names = sorted(name for _, name in socket.if_nameindex())\n"
+        "if names != ['lo']:\n"
+        "    raise SystemExit('unexpected interfaces: %r' % (names,))\n"
+        "default = False\n"
+        "with open('/proc/net/route') as handle:\n"
+        "    next(handle)\n"
+        "    for line in handle:\n"
+        "        fields = line.split()\n"
+        "        if len(fields) > 7 and fields[1] == '00000000' and fields[7] == '00000000':\n"
+        "            default = True\n"
+        "if default:\n"
+        "    raise SystemExit('default route present')\n"
         "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); p = s.getsockname()[1]\n"
         "c = socket.create_connection(('127.0.0.1', p), 2); c.close(); s.close()\n"
         "print('loopback-ok')\n"
         "t = socket.socket(); t.settimeout(2)\n"
         "try:\n"
-        "    t.connect(('1.1.1.1', 443)); print('external-reachable')\n"
+        "    t.connect(('192.0.2.1', 443)); print('external-reachable')\n"
         "except OSError as exc:\n"
         "    print('external-blocked', type(exc).__name__, str(exc))\n"
     )
@@ -485,14 +549,24 @@ def _assert_isolation(iso: Isolation, test_name: str) -> dict:
         sentinel.chmod(0o600)
     try:
         checks = [
-            'test ! -e /home/feisama/.config',
-            'test ! -e /home/feisama/.ssh',
-            'test ! -e /run/user',
+            f'test ! -e {shlex.quote(str(probe))}' for probe in iso.host_probes
+        ]
+        checks += [
             *[f'test ! -e {shlex.quote(str(sentinel))}' for sentinel in sentinels],
-            'echo hidden-ok',
+            "test ! -e /run/user",
+            'test -z "$(find /run -mindepth 1 -maxdepth 1 2>/dev/null)"',
+            'test -z "$(find /dev/shm -mindepth 1 -maxdepth 1 2>/dev/null)"',
+            'if touch /molt-isolation-root-probe 2>/dev/null; then rm -f /molt-isolation-root-probe; exit 1; fi',
+            f'touch {shlex.quote(str(iso.base / "cwd/write-probe"))}',
+            "echo hidden-ok",
         ]
         hidden = iso.run(["sh", "-c", " && ".join(checks)], label="isolation-paths")
-        assert hidden.returncode == 0 and "hidden-ok" in hidden.stdout, hidden.stderr
+        if hidden.returncode != 0 or "hidden-ok" not in hidden.stdout:
+            detail = (hidden.stderr or hidden.stdout).strip()
+            pytest.fail(
+                "BLOCKED prerequisite: controlled isolation did not hide host paths: "
+                f"{detail}; probes={[str(path) for path in iso.host_probes]}"
+            )
     finally:
         for sentinel in sentinels:
             sentinel.unlink(missing_ok=True)
@@ -500,10 +574,14 @@ def _assert_isolation(iso: Isolation, test_name: str) -> dict:
     assert identity.returncode == 0, identity.stderr
     uid, gid = [line.strip() for line in identity.stdout.splitlines()[:2]]
     facts = {
+        "mechanism": "bubblewrap ro-bind / + nested unshare -Urn",
         "host_uid": os.getuid(), "host_gid": os.getgid(),
         "namespace_uid": uid, "namespace_gid": gid,
         "network": result.stdout.strip().splitlines(),
         "hidden_paths": hidden.stdout.strip(),
+        "host_probes": [str(path) for path in iso.host_probes],
+        "hidden_mounts": [str(path) for path in iso.hidden],
+        "writable_root": str(iso.root),
         "repo": str(iso.repo), "root": str(iso.base),
         "kernel_source": str(iso.kernel_source),
         "kernel_sha256": _sha256(iso.kernel.read_bytes()),
@@ -588,7 +666,7 @@ class KernelServer:
         self.state = state
         self.log_path = iso.base / "kernel-server.log"
         self.log = self.log_path.open("wb")
-        self.process, _ = iso.popen(
+        self.process = iso.popen(
             [str(iso.kernel), "serve", "--state", str(state)],
             stdout=self.log, stderr=self.log,
         )
@@ -719,7 +797,7 @@ def _gated_opencode(tmp_path: Path, iso: Isolation, test_name: str, mode: str,
             str(iso.python), "-B", "-m", "molt", "project", "--config", str(project.config),
             "opencode", "--", "debug", mode,
         ]
-        process, pidfile = iso.popen(command, env=gate.environment(opencode))
+        process = iso.popen(command, env=gate.environment(opencode))
         try:
             _wait_file(gate.armed, process, PROBE_TIMEOUT)
             assert process.poll() is None
@@ -752,7 +830,7 @@ def _gated_opencode(tmp_path: Path, iso: Isolation, test_name: str, mode: str,
             assert status["generation"] >= 2
             assert tree_a.is_dir()
 
-            pid = int(pidfile.read_text(encoding="utf-8").strip())
+            pid = _find_process(str(gate.wrapper))
             before_release = _read_cmdline(pid)
             assert "gate/opencode" in before_release, before_release
             assert "molt" not in before_release, before_release
