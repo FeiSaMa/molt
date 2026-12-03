@@ -1,6 +1,9 @@
 # #42 Tree Lifecycle 一致性与 GC 安全提案
 
-状态：草案。本文供维护者在实现前评审，不代表已实现的能力，也不构成实现或删除授权。
+状态：草案。候选 A 的只读观察子集已作为 `molt project --config PATH
+tree-inventory` 交付，其显式配对门禁为 `molt project --config PATH trees
+--check-metadata`；prune、GC 与删除仍未实现。本文其余部分仍是提案，不构成
+删除授权。
 
 ## 当前状态
 
@@ -13,6 +16,29 @@
 观察边界：仅当在已验证且绑定稳定的父级下首次确认根路径必需分量、slot 或 `project/` 确实不存在时，才报告 `missing: true`；slot 存在但 `meta.json` 缺失，或权限/类型/身份异常，则 exit 2。每轮观测结束前复核根、slot、meta 及 project 的路径绑定、类型和身份，并复核支撑 missing 的缺失结论；slot 名称绑定在 meta/project 检查之后再次确认。已观察对象消失、换名、变 symlink 或被同名替换则 exit 2，旧 fd 可读不算通过。只承诺拒绝可观测漂移，不承诺原子快照或返回后稳定。
 
 索引行除 `format` 外，含 `role`、`snapshot`、`generation`、`branch`、`label`、`task_sha256`、`session`、`created_at`、`writer`、`pinned`、`retention_until`、`tree`、`meta`。`pinned` 恒为 `false`，`retention_until` 恒为 `null`。目前没有 GC、去重或删除能力。
+
+## 已交付的候选 A 观察子集
+
+截至 2026-12-03，`tree-inventory` 只读盘点当前 `edits`/`exports` 根和本 workspace
+的 `trees.jsonl`，报告每个 slot 的 `verified` / `missing` / `unsafe` /
+`unverifiable` / `changed`、布局、直属临时/未知项计数及精确索引引用。它不加载
+session、不连 broker/kernel、不写 sidecar、树或索引，也不持有会使发布者非阻塞
+追加跳过的索引锁（见 [Project state](../operations/project-state.md)）。
+
+该观察子集不实现 prune、GC、删除、tombstone 或自动清理，也不判断活动使用、
+reservation/lease、pin、retention 或真实外部持有者。`missing` 仅是观察时的路径
+结果，不等于已删除、GC 完成或可删除；无索引匹配不能证明非活动、无预留或无外部
+引用；盘点也不认证树内容或发布者身份。并发发布期间的观察可能被索引版本漂移打断
+并返回 exit 3，重新观察不构成删除或修复授权。
+
+同一观察范围内，`trees --check-metadata` 已交付索引与 `meta.json` 的显式配对
+门禁：全索引通过 canonical/schema/C1 文本归属后，按索引行读取并严格比较引用的
+11 个共享字段；`missing` 仅表示 `project/` 稳定缺失。它同样不锁索引、不读树
+内容、不连 broker/kernel；配置在独立读窗内固定，之后替换不再重读。稳定缺 meta
+或坏 meta 为 exit 2；可信缺失后出现，或已建立证据在收尾时变化，为 exit 3。
+字段规则、角色优先级和退出码见
+[Project state](../operations/project-state.md#tree-metadata-check)。该结果仍不
+证明索引完整性、持久提交、活动状态或删除授权。
 
 ## 对象与引用
 

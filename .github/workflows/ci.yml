@@ -118,6 +118,21 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --extra dev --locked
+      - name: Repository contract and packaging checks
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          uv run pytest -q -rs \
+            tests/test_kernel_canonical_vectors.py \
+            tests/test_cli_version.py \
+            tests/test_version_source.py \
+            tests/test_provenance.py \
+            tests/test_installed_readme.py \
+            tests/test_native_cli_wrapper.py \
+            tests/test_native_service_hardening.py \
+            tests/test_boundary.py \
+            tests/test_fix_documentation_contract.py \
+            tests/test_doctor_repo_policy.py
       - name: 构建 synthetic audit 使用的 kernel
         run: cargo build -p molt-kernel
       - name: Kernel 事务恢复和旧入口拒绝
@@ -157,8 +172,18 @@ jobs:
         env:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
         run: uv run pytest -q tests/test_kernel_client.py tests/test_kernel_cli_contract.py tests/test_kernel_transactions.py
+      - name: External integration and synthetic booking
+        env:
+          MOLT_KERNEL_BIN: target/debug/molt-kernel
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run pytest -q -rs tests/test_external_integration.py tests/test_synthetic_booking.py
       - name: Build kernel for project CLI recovery tests
         run: cargo build -p molt-kernel --features fault-injection
+      - name: Version CLI workflow, managed files and disconnect recovery
+        env:
+          MOLT_KERNEL_BIN: target/debug/molt-kernel
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run pytest -q -rs tests/test_version_cli.py
       - name: Project CLI pinned reads, dirty edits and request recovery
         env:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
@@ -192,6 +217,10 @@ jobs:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run pytest -q -rs tests/test_real_harness_pinned_inputs.py
+      - name: Gate armed handshake race (no kernel or harness)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: env -u MOLT_KERNEL_BIN uv run pytest -q tests/test_gate_armed_race.py
       - name: Project advise policy and rules
         env:
           PYTHONDONTWRITEBYTECODE: "1"
@@ -210,7 +239,19 @@ jobs:
         env:
           MOLT_KERNEL_BIN: target/debug/molt-kernel
           PYTHONDONTWRITEBYTECODE: "1"
-        run: uv run pytest -q tests/test_project_trees.py
+        run: |
+          set -o pipefail
+          uv run pytest -q -rs tests/test_project_trees.py tests/test_project_tree_inventory.py \
+            | tee /tmp/project-tree-tests.log
+          ! grep -qi 'skipped' /tmp/project-tree-tests.log
+      - name: Project tree inventory offline (no kernel)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -o pipefail
+          env -u MOLT_KERNEL_BIN uv run pytest -q -rs -m 'not integration' \
+            tests/test_project_tree_inventory.py | tee /tmp/project-tree-inventory-offline.log
+          ! grep -qi 'skipped' /tmp/project-tree-inventory-offline.log
       - name: TUI entrypoint contract (`molt` / `molt tui`)
         env:
           PYTHONDONTWRITEBYTECODE: "1"

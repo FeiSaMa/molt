@@ -120,6 +120,8 @@ MOLT_KERNEL_BIN="$bundle/bin/molt-kernel" \
   "$work/test_version_cli.py::test_managed_file_capture_and_merge"
 
 "$work/venv/bin/python" -I -B - "$bundle/bin/molt-kernel" "$test_state/sidecar" <<'PY'
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -147,5 +149,43 @@ assert promoted["changed"] and promoted["generation"] == 1
 assert reader["snapshot"] == promoted["snapshot"]
 assert (Path(reader["tree"]) / "opencode.json").read_bytes() == payload
 assert _project(config, "why", "--event", promoted["event"])["record"] == promoted
+# The kernel is stopped. The child must import the installed wheel, not the checkout.
+inventory = subprocess.run(
+    [sys.executable, "-I", "-m", "molt", "project", "--config", str(config),
+     "tree-inventory"],
+    capture_output=True, text=True, timeout=30,
+)
+assert inventory.returncode == 0, inventory.stderr
+assert inventory.stderr == ""
+rows = json.loads(inventory.stdout)
+assert len(rows) == 2, rows
+by_role = {row["index_refs"][0]["role"]: row for row in rows}
+assert set(by_role) == {"begin", "read-tree"}
+assert by_role["begin"]["slot"] == str(edit.parent)
+assert by_role["read-tree"]["slot"] == str(Path(reader["tree"]).parent)
+for line, role in ((1, "begin"), (2, "read-tree")):
+    row = by_role[role]
+    assert row["index_refs"] == [{"line": line, "role": role}]
+    assert row["observation"] == "verified"
+    assert row["layout"] == "project_present"
+metadata = subprocess.run(
+    [sys.executable, "-I", "-m", "molt", "project", "--config", str(config),
+     "trees", "--check-metadata"],
+    capture_output=True, text=True, timeout=30,
+)
+assert metadata.returncode == 0, metadata.stderr
+assert metadata.stderr == ""
+metadata_rows = json.loads(metadata.stdout)
+assert len(metadata_rows) == 2, metadata_rows
+by_meta_role = {row["role"]: row for row in metadata_rows}
+assert set(by_meta_role) == {"begin", "read-tree"}
+for role, tree in (("begin", edit), ("read-tree", Path(reader["tree"]))):
+    row = by_meta_role[role]
+    assert row["missing"] is False
+    assert Path(row["tree"]) == Path(tree).absolute()
+    assert Path(row["meta"]) == Path(tree).absolute().parent / "meta.json"
+assert by_meta_role["read-tree"]["snapshot"] == "sha256:" + promoted["snapshot"]
 print("installed project state: skip, draft, promote and pinned read-tree passed")
+print("installed tree inventory: begin/read-tree slots and index refs matched")
+print("installed tree metadata: begin/read-tree meta.json matched the index")
 PY

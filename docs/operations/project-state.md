@@ -21,6 +21,8 @@ molt project --config PATH begin [--branch BRANCH] [--keep-old] [--label TEXT] [
 molt project --config PATH read-tree [--label TEXT] [--task TEXT] [--session TEXT]
 molt project --config PATH opencode [--label TEXT] [--task TEXT] [--session TEXT] -- run ...
 molt project --config PATH trees [--label TEXT] [--role begin|read-tree|opencode]
+molt project --config PATH trees --check-metadata [--label TEXT] [--role begin|read-tree|opencode]
+molt project --config PATH tree-inventory
 ```
 
 - `skip` compares the current edit with the session baseline and records the
@@ -29,6 +31,9 @@ molt project --config PATH trees [--label TEXT] [--role begin|read-tree|opencode
   requires at least one. It records the session generation, head and branch.
   Both commands require an existing edit session with no pending request.
   They run with the kernel stopped and leave the session and edit tree intact.
+- `tree-inventory` is the read-only slot and index observation described in
+  [Tree inventory](#tree-inventory). It takes no filter arguments and does not
+  require a session, sidecar, broker or kernel.
 - `drafts` returns a JSON array in audit order, including drafts that have
   been promoted. It verifies each listed draft's metadata.
 - `why` verifies the full audit chain and the draft metadata associated with
@@ -203,6 +208,9 @@ empty array. A bad line, bad schema, or unsafe index file yields
 `ProjectStateCorrupt` and exit 2. `trees.jsonl` may exist without `audit.jsonl`;
 sidecar inventory, mode, draft and audit operations accept its presence. There
 is no garbage collection, deduplication, or deletion for exported trees.
+Plain `trees` remains unchanged and does not read metadata payloads; the
+explicit pairing check is described in
+[Tree metadata check](#tree-metadata-check).
 
 `trees` implements the read-only C1 ownership and identity check at the query
 boundary. A `begin` record's `tree` must be the `project/` directory of a slot
@@ -253,6 +261,231 @@ not creating the new roots does not change the result. Writers still publish and
 append under the new roots. An index that mixes both root sets is not guaranteed
 to be queryable after restoring the original configuration. Nothing migrates,
 rewrites, prunes or ignores the old rows.
+
+## Tree metadata check
+
+`trees --check-metadata` is the explicit pairing gate between the tree index and
+the `meta.json` records it references. The flag is opt-in: plain `trees`, the
+three publishing commands, `tree-inventory` and the persisted formats are
+unchanged, and the default query still does not read metadata payloads. The
+command accepts the same exact `--label` and `--role` filters; they select rows
+from the checked result and never narrow which index lines, roots or slots are
+observed.
+
+After the common CLI gates, the command loads only the project configuration,
+the workspace and this workspace's `trees.jsonl`. It does not load the project
+session, create the session lock, connect to the broker or kernel, enumerate
+either root, or read `project/`, `preparing/` or any tree content. It takes no
+lock on the index, so a concurrent publisher's nonblocking append is never made
+to skip because of this command. Configuration, workspace, sidecar and index
+are checked globally even when the index is empty or missing; a valid empty or
+missing index returns `[]`. Only roots and slots referenced by valid index
+lines are observed: an unreferenced root does not fail the query because of its
+own type, owner, mode or absence. A statically unsafe workspace, sidecar or
+index still fails an otherwise empty check.
+
+Every index line must be canonical JSON with format `molt.tree-index/1`, pass
+the existing schema and size limits, and name a slot directly under the root
+for its role with exact `<canonical root>/<slot>/project` and
+`<canonical root>/<slot>/meta.json` paths. Only after the full index passes
+these textual checks is the same-slot `read-tree` plus `opencode` role conflict
+evaluated. A reported conflict needs no slot or metadata object to exist or be
+readable, and is not hidden by an earlier missing or unsafe slot. Different
+canonical roots with the same slot basename do not conflict. Identical duplicate
+lines are preserved in file order; each line is compared separately.
+
+Line-local textual failures — a partial trailing line, an empty or oversized
+line, non-canonical JSON, a schema failure, or a `tree`/`meta` path outside the
+role's canonical root and slot — report the smallest original 1-based line
+number with an ` (index line N)` suffix. Index-global safety or limit failures
+(unsafe workspace, sidecar or index, the index byte limit and the record limit)
+carry no line number and are decided before any line-local failure.
+
+For each referenced slot, the root must be a real `0700` directory owned by the
+current user, or a stable configured alias to one. The slot must be a real
+`0700` directory and `meta.json` a current-user `0600` single-link regular file.
+`meta.json` must be canonical UTF-8 JSON without a trailing LF and must pass
+`molt.tree-meta/1`; only its pinned object is opened for data. The metadata and
+its index line are then compared strictly for `role`, `snapshot`, `generation`,
+`branch`, `label`, `task_sha256`, `session`, `created_at`, `writer`, `pinned`
+and `retention_until`. Values are not normalized: the original `created_at`
+spelling, Unicode text and the `sha256:` prefix must be identical, `Z` and
+`+00:00` are different, and `null` is not an empty string. `format` is validated
+per record type and is not compared across types. `tree` and `meta` exist only
+on the index line; `meta.json` has no such fields. `missing: true` is returned
+only when the slot and metadata match and a stably bound parent confirms
+`project/` is absent; a missing or unsafe root, slot or `meta.json` is a static
+failure. Opening `project/` for the first time must itself succeed: for a
+referenced line an unsafe or unidentifiable first observation is a static
+failure (exit 2). Once `project/` has been opened, any later failure to recheck
+it — name binding, identity read, disappearance or replacement — is observed
+drift (exit 3), not a static failure. Ordinary `trees` keeps its existing
+binding status for both cases. No row is printed for a failed check.
+
+Diagnostics use original 1-based index line numbers and fixed category, role and
+field names; metadata and index values are not echoed. A static failure exits 2.
+A stably unreadable or malformed metadata payload also exits 2. Global safety
+and limit failures are decided before line-local text failures; line-local text
+failures take the smallest line number; the role conflict is decided before any
+slot is observed; observation stops at the first failing line. If an established
+binding, safety attribute, trusted absence or payload version changes during the
+observation, including a same-size in-place rewrite, replacement, appearance
+after a trusted absence, or a later failure after an earlier slot was accepted,
+the command exits 3 and asks the caller to re-observe. Every observed line keeps
+its own binding and version evidence for the closing recheck, so a metadata
+version, identity or attribute change between duplicate lines for one slot is
+drift even when the later line itself compares clean. Drift overrides every
+static result. Established workspace, sidecar, index, root, slot, metadata and
+`project/` evidence is closed again before either result, whether the check
+succeeds or stops at the first static failure. On success, standard output is
+one UTF-8 JSON array holding the original index fields plus `missing`, one
+trailing LF and empty standard error. Exit 2 and exit 3 leave standard output
+empty. A failure before the first output byte also exits 1 with empty standard
+output; a write failure after output began exits 1 and may leave an
+already-written prefix, which is not retracted or retried. The command is not an
+atomic snapshot, does not prove that the index is complete or durably
+committed, and is not deletion authorization.
+
+The configuration file is a control input with its own bounded observation
+window. Its final object is pinned first and must be a regular file of at most
+64 KiB; it is read once through the pinned object. The read is accepted only
+when the pinned object, the explicit `--config` path (including a stable alias
+to a regular file) and the content version are unchanged across that read. An
+observable rewrite, replacement or alias re-point during the window exits 3,
+including when the read itself failed. Once the window closes, the captured
+configuration is the control input for the rest of the command; later
+replacement of the file or its alias does not by itself change the result. The
+selected workspace and referenced roots are then re-observed for the duration
+of the check. The configuration and each metadata file are limited to 64 KiB;
+the index keeps its existing 10,000-line, 64 MiB total and 64 KiB per-line
+limits. An over-limit input exits 2 without truncation.
+
+## Tree inventory
+
+`tree-inventory` is a read-only observation of the current `edits` and
+`exports` roots and this workspace's `trees.jsonl`. It does not load the
+project session, create the session lock, initialize sidecars or connect to
+the kernel. It opens the configured workspace only when it exists and is
+owned by the current user without group or other permissions. It never
+creates a root, slot or sidecar. It takes no lock on the tree index, so a
+concurrent writer's nonblocking append is never made to skip because of this
+command. The result is not an atomic snapshot and carries no post-return
+guarantee. `trees` and the publishing commands are unchanged.
+
+The command takes only the project configuration and has no filter
+arguments. Relative `workspace`, `edits` and `exports` values are resolved
+from the directory of the explicit `--config` spelling, not from the parent
+of a resolved alias target. Only `edits` and `exports` accept
+stable configured aliases, as in `trees`: final or ancestor symbolic links
+are resolved for the explicit configuration spelling, then all observation
+and output use the canonical root. A missing root under a stable parent is
+reported as missing; a dangling or circular alias, a relative root with an
+unverified component, or a binding that cannot be verified exits 2.
+
+The explicit configuration file may itself remain an alias to a regular
+file. Its final object is pinned first and must be a regular file of at most
+64 KiB whose bytes decode to a JSON object; it is read once through the
+pinned object. The pinned file's
+identity and content version are compared before and after the read attempt,
+including when the read itself failed. The initially resolved path and the
+explicit `--config` path are then checked only for the same regular-file
+identity; those checks do not resample the content version. A failed recheck
+or a sampled mismatch exits 3 with no standard output and asks the caller to
+re-observe. A same-inode rewrite that follows the post-read sample is not
+promised to be observed, even if it persists through the path recheck. A
+special node is never opened as data. After a
+successful check the captured configuration is used; later replacement of
+the file or its alias does not by itself change the result. If an
+established configuration-to-root, workspace, root, sidecar or index binding
+changes, or the index appears, disappears or changes version during the
+observation, the command exits 3 and emits no standard output.
+
+The observation set for each root is the matching `molt-tree-<non-empty
+suffix>` direct names first seen under the canonical root plus the slots
+referenced by the valid index. Other names do not produce rows. A matching
+non-directory is observed as an unsafe slot, not a trusted tree. Only direct
+slot names and the three fixed entries are inspected; the command never
+descends into `project/`, `preparing/` or any staged tree, and never scans an
+old root or another workspace.
+
+`edits` rows come first, then `exports`; slots in one root are ordered by
+Unicode code point. Each slot produces exactly one JSON object:
+
+| Field | Value |
+| --- | --- |
+| `root` | `edits` or `exports`. |
+| `slot` | Canonical absolute slot path. The name is not an inode proof. |
+| `observation` | `verified`, `missing`, `unsafe`, `unverifiable` or `changed`. |
+| `index_refs` | Matching lines as `[{"line": N, "role": "..."}, ...]`, or `[]`. |
+| `project`, `meta`, `preparing` | `present` or `missing` when `verified`; otherwise null. |
+| `layout` | `project_present`, `project_without_meta`, `preparing` or `incomplete` when `verified`; otherwise null. |
+| `temporary_entries` | Direct names with the non-empty `.meta-*` prefix when `verified`; otherwise null. |
+| `unknown_entries` | Other direct names excluding `project`, `meta.json` and `preparing` when `verified`; otherwise null. |
+
+`project_present` means `project/` and `meta.json` are present and
+`preparing/` is missing. `project_without_meta` means only `project/` is
+present. `preparing` means only `preparing/` is present. Every other
+combination, including `project/` together with `preparing/` or only
+`meta.json`, is `incomplete`. `project_present` does not authenticate publish
+history or content. A slot that was absent from the first root scan and is
+only referenced by the index is `missing` only after both observations and
+the root recheck confirm stable absence; an unsafely typed or owned slot is
+`unsafe`. A previously seen slot or inspected direct entry that disappears,
+appears or is replaced during the observation is `changed`; an error without
+enough evidence to establish the shape or a change is `unverifiable`.
+
+Each index line must be canonical JSON with format `molt.tree-index/1` and
+must pass the existing schema, file safety, line count and byte limits. Its
+`role` selects the current root: `begin` uses `edits`; `read-tree` and
+`opencode` use `exports`. Its `tree` and `meta` values must exactly name
+`<canonical root>/<slot>/project` and `<canonical root>/<slot>/meta.json`.
+Old roots, wrong role roots, cross-slot paths, non-exact spellings, aliases
+and every other bad line exit 2 with empty standard output, whether or not
+the referenced path exists. Duplicate lines are preserved. One slot may
+reference several lines and roles; the output never infers a slot-level role
+or publisher. `index_refs: []` only means that this index view had no
+matching path. It says nothing about inode history, persistence, current
+availability or external holders, and is not compared with `meta.json`
+content.
+
+The canonical root and slot must be real directories owned by the current
+user with mode `0700`. `project/` only needs to be a real directory.
+`meta.json` must be a regular file owned by the current user with mode `0600`
+and one link. `preparing/` must be a real directory owned by the current user
+with mode `0700` or `0500`. Probes use non-following identity, type and
+attribute operations and directory listings only. The command does not read
+`project/`, `preparing/` or `meta.json` payloads and does not access entries
+that are only counted. Apart from the explicit configuration file, the only
+object opened for data is the tree index after its regular-file safety checks
+and after it is pinned for this observation; a replaceable name is never
+opened as data, and a special node is never opened as data.
+
+The index is read with the existing 10,000-line and 64 MiB limits and a
+64 KiB limit per line. Each root scan is limited to 20,000 direct entries
+including non-matching names, and each slot scan to 100,000 direct entries
+including known and unknown names. A scan stops as soon as one entry beyond its
+limit is pulled, so the full directory is never materialized. These are bounded
+observations, not truncated output: exceeding a limit exits 2. No recursion or
+implicit cleanup runs.
+
+On success standard output is one UTF-8 JSON array, possibly `[]`, with one
+trailing LF and empty standard error. Bytes do not depend on the locale or
+`PYTHONIOENCODING`. Inventory bytes are written unbuffered, so there is no
+buffered payload for interpreter shutdown to flush again. A detected short
+write, `BrokenPipeError` or `BlockingIOError` exits 1; already-written bytes
+are not withdrawn. Invalid input, an over-limit observation, an
+unrepresentable or control-character slot path, or a static safety failure
+exits 2 with a diagnostic on standard error. This includes an ordinary
+configuration read error, an over-limit configuration, ordinary JSON
+rejection, and a rejected non-object or configuration structure. An observed
+configuration read-window mismatch or failed recheck, and an observed global
+binding or index version change, exit 3 with a diagnostic and no standard
+output; re-observe rather than treating it as a lock conflict. JSON decoding
+that exhausts the recursion limit remains an outer failure (exit 1), as do
+other outer failures. Local conditions are reported only in the array. The
+command does not report
+`deletable`, `garbage`, `orphan` or `active`, and `missing` does not mean
+deleted, collected or safe to remove.
 
 生命周期与 GC 安全语义提案见 [Tree Lifecycle](../research/tree-lifecycle.md)。
 

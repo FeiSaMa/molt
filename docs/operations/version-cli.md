@@ -173,6 +173,33 @@ read_job "$current"
 若进程在写入 broker 意图之前退出，查询确认 `not_found` 后才可重新保存。
 低阶诊断使用 `v status`、`v request-status REQUEST_ID` 和本手册的恢复流程。
 
+### 树索引与只读盘点
+
+```bash
+p trees --label nightly --role read-tree
+p trees --check-metadata
+p tree-inventory
+```
+
+`p trees [--label TEXT] [--role begin|read-tree|opencode]` 按索引文件顺序列出记录，
+过滤为精确匹配。查询取共享锁、不修改文件，默认不读取 `meta.json` 载荷。
+索引正被写入时立即报 `project tree index is busy` 并以 3 退出；索引缺失返回空数组，
+坏行、坏 schema 或不安全的索引文件以 2 退出。
+
+`p trees --check-metadata` 严格核对整个索引及其引用的 `meta.json`。`--label` 与
+`--role` 只筛选结果，不缩小检查范围。写出首个输出字节之前失败时标准输出为空：静态
+错误或无法稳定读取的载荷以 2 退出，观察窗口内绑定或内容版本变化以 3 退出并提示重新
+观察。输出写入失败以 1 退出并可能已写出前缀，不撤回、不重试。该检查不证明索引完整或
+已提交，也不是删除授权。
+
+`p tree-inventory` 只读盘点当前 `edits` 与 `exports` 根下的 slot、`preparing` /
+`project` / `meta.json` 以及索引引用。它不加载项目会话、不创建目录、不取索引锁，
+不做删除或 GC。`index_refs` 只表示本次命令读到的索引视图，结果不是原子快照，也没有
+返回后保证。
+
+详细契约见[项目本地状态契约](project-state.md#tree-metadata-and-index)、
+[元数据检查](project-state.md#tree-metadata-check)与[只读盘点](project-state.md#tree-inventory)。
+
 ### 可选的 OpenCode 启动入口
 
 若项目的受管清单包含 OpenCode 所需配置，可用

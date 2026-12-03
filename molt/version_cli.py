@@ -6,12 +6,15 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 from molt.project_advise import advise as project_advise
 from molt.project_cli import Project, opencode_arguments, run_opencode
+from molt.project_state import ProjectInventoryDrift, ProjectInventoryError
 from molt.version_workers import LlamaWorker
 from molt.versioning import RecoveryRequired, VersionConflict, VersionSandbox
 
@@ -115,6 +118,184 @@ def _json_file(path: Path) -> dict:
     return result
 
 
+def _read_bound_regular(fd: int, limit: int) -> bytes:
+    """Read a pinned regular file through procfs, never through its name."""
+    try:
+        reader = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as exc:
+        raise OSError(f"cannot read the bound regular file: {exc}") from None
+    try:
+        try:
+            info = os.fstat(reader)
+        except OSError as exc:
+            raise OSError(f"cannot read the bound regular file: {exc}") from None
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("bound object is not a regular file")
+        with os.fdopen(reader, "rb", closefd=False) as handle:
+            try:
+                return handle.read(limit + 1)
+            except OSError as exc:
+                raise OSError(f"cannot read the bound regular file: {exc}") from None
+    finally:
+        with suppress(OSError):
+            os.close(reader)
+
+
+def _control_signature(info: os.stat_result) -> tuple[int, int, int]:
+    return (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _bounded_control_json(path: Path) -> dict:
+    """Read the control config inside one verified, bounded observation window.
+
+    The final object is pinned first and only a regular file is read through
+    procfs. The explicit path and the read content version are rechecked after
+    the read, including when the read itself failed. Once this window closes
+    the captured object is the control input; later file replacements are not
+    re-read and do not by themselves change the result.
+    """
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ProjectInventoryError(f"{path}: {exc}", category="state") from None
+    try:
+        fd = os.open(resolved, os.O_PATH | os.O_NOFOLLOW)
+    except (OSError, ValueError) as exc:
+        raise ProjectInventoryError(f"{path}: {exc}", category="state") from None
+    try:
+        try:
+            info = os.fstat(fd)
+        except OSError as exc:
+            raise ProjectInventoryError(f"{path}: {exc}", category="state") from None
+        if not stat.S_ISREG(info.st_mode):
+            raise ProjectInventoryError(
+                f"{path}: 配置必须是普通文件，不打开特殊节点", category="state",
+            )
+        if info.st_size > 65536:
+            raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB", category="state")
+        identity = (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
+        before = _control_signature(info)
+        read_error: ProjectInventoryError | None = None
+        data = b""
+        try:
+            data = _read_bound_regular(fd, 65536)
+        except OSError as exc:
+            read_error = ProjectInventoryError(f"{path}: {exc}", category="state")
+        drift = False
+        try:
+            after_info = os.fstat(fd)
+        except OSError:
+            drift = True
+        else:
+            if (
+                (after_info.st_dev, after_info.st_ino, stat.S_IFMT(after_info.st_mode)) != identity
+                or _control_signature(after_info) != before
+            ):
+                drift = True
+        for candidate in (resolved, path):
+            try:
+                current = os.stat(candidate)
+            except OSError:
+                drift = True
+                continue
+            if (
+                not stat.S_ISREG(current.st_mode)
+                or (current.st_dev, current.st_ino, stat.S_IFMT(current.st_mode)) != identity
+            ):
+                drift = True
+    finally:
+        os.close(fd)
+    if drift:
+        raise ProjectInventoryDrift(f"{path}: configuration changed during the observation")
+    if read_error is not None:
+        raise read_error
+    if len(data) > 65536:
+        raise ProjectInventoryError(f"{path}: JSON 输入超过 64 KiB", category="state")
+    try:
+        result = json.loads(data)
+    except ValueError as exc:
+        raise ProjectInventoryError(f"{path}: {exc}", category="state") from None
+    if not isinstance(result, dict):
+        raise ProjectInventoryError(f"{path}: 需要 JSON 对象", category="state")
+    return result
+
+
+def _write_inventory(payload: bytes) -> None:
+    """Write payload bytes directly to fd 1 without a Python text buffer.
+
+    Using ``sys.stdout.buffer`` leaves a buffered writer that CPython retries
+    during interpreter shutdown; a closed pipe can then change an explicit
+    exit 1 into 120. This path is deliberately unbuffered: there is no second
+    flush of the payload. A short or failed write is reported to the caller.
+    """
+    data = memoryview(payload)
+    while data:
+        written = os.write(1, data)
+        if written <= 0:
+            raise OSError("short write to stdout")
+        data = data[written:]
+
+
+def _project_tree_inventory(args: argparse.Namespace) -> int:
+    try:
+        if args.config is None:
+            raise ProjectInventoryError("project 子命令需要 --config", category="state")
+        config = _bounded_control_json(args.config)
+        try:
+            project = Project(args.config, config, allow_missing_roots=True)
+        except (OSError, ValueError) as exc:
+            raise ProjectInventoryError(str(exc), category="state") from None
+        result = project.inventory()
+        payload = (
+            json.dumps(result, ensure_ascii=False, allow_nan=False) + "\n"
+        ).encode("utf-8")
+    except ProjectInventoryDrift as exc:
+        print(f"error: {exc}; re-observe for a consistent view", file=sys.stderr)
+        return 3
+    except ProjectInventoryError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        _write_inventory(payload)
+    except (OSError, ValueError):
+        print("error: cannot write tree inventory output", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _project_tree_metadata_check(args: argparse.Namespace) -> int:
+    try:
+        if args.config is None:
+            raise ProjectInventoryError("project 子命令需要 --config", category="state")
+        config = _bounded_control_json(args.config)
+        try:
+            project = Project(args.config, config, allow_missing_roots=True)
+        except (OSError, ValueError) as exc:
+            raise ProjectInventoryError(str(exc), category="state") from None
+        result = project.metadata_check(label=args.label, role=args.role)
+        payload = (
+            json.dumps(result, ensure_ascii=False, allow_nan=False) + "\n"
+        ).encode("utf-8")
+    except ProjectInventoryDrift as exc:
+        print(f"error: {exc}; re-observe for a consistent view", file=sys.stderr)
+        return 3
+    except ProjectInventoryError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        _write_inventory(payload)
+    except (OSError, ValueError):
+        print("error: cannot write tree metadata check output", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _kernel_path(path: Path | None) -> Path:
     if path is None:
         command = shutil.which("molt-kernel")
@@ -200,6 +381,10 @@ def cmd_version(args: argparse.Namespace) -> int:
         return 2
     try:
         if args.command == "project":
+            if args.project_command == "tree-inventory":
+                return _project_tree_inventory(args)
+            if args.project_command == "trees" and args.check_metadata:
+                return _project_tree_metadata_check(args)
             if args.project_command == "advise":
                 result = project_advise(
                     task=args.task, task_class=args.task_class, changed=args.changed,

@@ -33,6 +33,8 @@ def test_native_cli_wrapper_returns_kernel_connection_failure(tmp_path: Path) ->
     )
 
     assert result.returncode == 1, result.stderr
+    assert "error:" in result.stderr
+    assert "No such file" in result.stderr
 
 
 def test_arch_package_cli_wrapper_returns_kernel_connection_failure(tmp_path: Path) -> None:
@@ -63,4 +65,6 @@ def test_arch_package_cli_wrapper_returns_kernel_connection_failure(tmp_path: Pa
     )
 
     assert result.returncode == 1, result.stderr
+    assert "error:" in result.stderr
+    assert "No such file" in result.stderr
     assert "sys.exit(main())" in match.group(1)
