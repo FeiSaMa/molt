@@ -171,8 +171,9 @@ read_job "$current"
 保存返回 4 或进程意外中断时，先运行 `p recover`。恢复通过 broker 查询原 request ID。
 若 broker 没有匹配 intent，或只有与本项目无关的 intent，查询为 `not_found` 时恢复只清除
 本项目 pending，不会自动保存、不会新增 generation；此后是否重新保存是单独的人工决定。
-若存在匹配 intent，恢复按原参数重放原请求；原 generation 已被其他提交推进时，
-`p recover` 以 4 退出并保留 intent。查询本身不可用时结果保持 unknown，继续保留 intent。
+若存在匹配 intent，只有在权威的同 ID 查询明确允许重试、完整原参数与原请求匹配、且原
+generation 未变时，恢复才按原参数重放原请求。原 generation 已被其他提交推进时，`p recover`
+以 4 退出并保留 intent；查询不可用或完整原参数无法核对时结果保持 unknown，继续保留 intent。
 已提交时会将该批次推进为新编辑基线，并保留中断后的本地修改。
 低阶诊断使用 `v status`、`v request-status REQUEST_ID` 和本手册的恢复流程。
 
@@ -345,16 +346,18 @@ v request-status "$request"
 v status
 ```
 
-查询为 `committed` 时 broker 核对原结果并完成 journal。仅在 kernel 明确允许
-原 ID 重试且原 generation 仍匹配时，`recover` 重放已持久化的参数。
+查询为 `committed` 时 broker 核对原结果并完成 journal。仅在权威的同 ID 查询明确允许重试、
+完整原参数与原请求匹配且原 generation 仍匹配时，`recover` 重放已持久化的参数。
 结果仍未知时保留原 intent，等状态恢复可判定后继续查询。
 
 查询为 `not_found` 只证明 kernel 没有该 request ID 的已提交记录，不是自动改写或自动保存的授权。
-- broker 存在匹配的原 intent：恢复按已持久化的原参数重放；只有 kernel 明确允许原 ID 重试且
-  原 generation 仍匹配时才重放。原 generation 已被其他提交推进时，`p recover` 以 4 退出并
-  保留 intent，由人工决定是否放弃该批次。
-- broker 没有匹配 intent，或只有与本项目无关的其它 request ID：`project recover` 只清除
-  本项目 pending，不读取、完成或改写其它 broker intent。此后是否重新保存是单独的人工决定。
+- broker 存在匹配的原 intent：只有在权威的同 ID 查询明确允许重试、已持久化的完整原参数与
+  原请求匹配、且原 generation 未变时，恢复才重放原请求。原 generation 已被其他提交推进时，
+  `p recover` 以 4 退出并保留 intent，由人工决定是否放弃该批次；完整原参数无法核对时结果
+  保持 unknown，继续保留 intent。
+- broker 没有匹配 intent，或只有与本项目无关的其它 request ID：broker 可能读取并比较 journal
+  以判断 intent 是否匹配，但 `project recover` 只清除本项目 pending，绝不完成或改写与本项目
+  无关的其它 broker intent。此后是否重新保存是单独的人工决定。
 - 查询不可用或结果仍无法判定：结果保持 unknown，保留 intent，等状态恢复可判定后继续查询。
 
 在同一个原 ID 上重放前，调用方须用自己独立保存的原参数元组
