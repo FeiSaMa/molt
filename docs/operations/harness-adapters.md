@@ -205,3 +205,15 @@ See the related contracts for [Version CLI and isolated OpenCode setup](version-
 ### 证据与边界
 
 证据根：`~/.local/state/molt/work/2026-12-05-harness-submit-recovery/`（目录 0700，文件 0600），关键文件为 `01-kernel-sha256.txt`、`02-pinned-real-harness.log`、`03-environment.txt` 与 `pinned/<scenario>/`。隔离仍为「宿主根只读 + protected path tmpfs 遮蔽 + carve-out 重挂 + 嵌套 user/network namespace，仅 lo、无默认路由」，自检通过；未发起外网连接。该复测不表示 M2 验收完成，不改变 Phase 1 完成条件或 reader/retention 契约。
+
+### D5 单次本地模型 dispatch（caller-mediated，2026-12-05）
+
+本次经明确授权，在一次性边界内启动一个 trial-owned `llama-server` 并执行一次 OpenCode 模型 dispatch。结论只覆盖下列版本、命令、合成输入与运行环境，不表示原生 OpenCode 提交/恢复能力或 M2/Phase 1 完成。
+
+- 执行端与模型：`opencode v2.4.4`，`/usr/bin/opencode`，sha256 `1224552c2037c231e7a1647b6b08e6ac9060178e0ee4e2446c3c13116b581058`；`llama-server` 为 `/usr/lib/llama.cpp-vulkan/llama-server`，sha256 `3d86ec8664937c55c48007e47acc48b6deb6ee5654eb3029215f193aee330df5`；模型 `qwen3.5-9B-Q4_K_M.gguf`，sha256 `02d45dc1cf451ba2475ac33b301c2dd8f985abe4c182ce04a1f2f5bf0260278d`；mmproj `mmproj-9B-F16.gguf`，sha256 `f836f08f921193f4d6b6a6952dba0a6fb116759d26a757bcb395d570d73976ca`。设备为 `Vulkan0: Intel(R) Graphics (PTL)`。
+- 边界：单个 bwrap 实例（`--unshare-net --clearenv --unshare-pid --unshare-ipc --unshare-uts --die-with-parent`）内嵌 `unshare -Urn`；只有 `lo`，无默认或非本地路由，`192.0.2.1` 与 `2001:db8::1` 查询均不可达；`/project` 是只读固定 A 树，`/private` 与 `/scratch` 为一次性可写目录；没有宿主 HOME、molt socket、凭据或继承 fd。服务只监听 `127.0.0.1:38411`。
+- 命令：`llama-server --model /model/qwen3.5-9B-Q4_K_M.gguf --mmproj /model/mmproj-9B-F16.gguf --alias qwen3.5-9B-Q4_K_M.gguf --host 127.0.0.1 --port 38411 --device Vulkan0 --n-gpu-layers 999 --ctx-size 8192 --parallel 1 --no-webui`；同一实例内先运行 `opencode --standalone debug agents`，再运行 `opencode --standalone run --agent reader --model local/qwen3.5-9B-Q4_K_M.gguf --format json '<read seed.txt and reply one JSON object>'`（无 `--auto`；prompt 不含 seed 值）。
+- 结果：OpenCode exit 0；`read` 工具读取 `/project/seed.txt`；最终文本事件严格为 `{"trial_value":"<32-hex seed>"}`。校验器确认恰好一个 `trial_value` 对象、值等于 seed、prompt 不含 seed。`debug agents` 的实际 reader 规则为 deny-all 之后 allow `read`/`glob`/`grep`，shell/edit 命中 deny。`/project` 前后快照逐字节一致；server 已停止、端口已关闭、无残留进程。
+- caller-mediated commit：授权调用方（非模型）把已校验对象写入活动 edit 的 `trial-result.json`，`project preview` 显示 `add`，`project save --reason 'OpenCode synthetic trial' --reason-source 'harness-conformance'` 成功；generation 由 1 增至 2，snapshot `dbd0b4a21c5aeef916f4262e0fa2d4e892f23afadbfd5278dd2a8fa18760db18`，event `sha256:68841eab2ea0a75be2adb70dc18cf7576054015bfa27ead3ed8ad3ca4942739d`；原 request ID `synthetic-versions-744d01fc-5a4e-4436-81a1-219b4b33f199` 的 `request-status` 为 committed，`audit` 理由匹配。新固定树的 `trial-result.json` 与模型最终文本逐字节一致，旧 A 树不变。此前一次 caller-side 路径纠错产生 `changed:false` 且没有 `generation.commit`，随后才是唯一一次预期提交。
+- 限定：这是一次 local-CLI/caller-mediated 模型读取与调用方提交，不是 OpenCode native submit/recovery，也不是 `execution_input_attestation`；本节的十行能力矩阵保持「未验证」。未使用 Codex、外部账号、付费 provider、业务写入或 CI，未重试 OpenCode。
+- 证据：`~/.local/state/molt/work/2026-12-05-harness-submit-recovery/d5/`（0700）及 `raw/`；原始 NDJSON/stderr、bwrap argv、路由/设备、快照、save/status/audit 与 teardown 记录均为私有 0600 文件。
