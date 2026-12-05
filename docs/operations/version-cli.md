@@ -170,7 +170,9 @@ read_job "$current"
 
 保存返回 4 或进程意外中断时，先运行 `p recover`。恢复通过 broker 查询原 request ID，
 必要时原样重放。已提交时会将该批次推进为新编辑基线，并保留中断后的本地修改。
-若进程在写入 broker 意图之前退出，查询确认 `not_found` 后才可重新保存。
+若进程在写入 broker 意图之前退出或原 ID 查询为 `not_found`，恢复只清除项目侧 pending，
+不会自动保存、不会新增 generation；确认 `not_found` 后才可重新保存。
+原 generation 已被其他提交推进时，`p recover` 以 4 退出并保留 intent，需要人工决定。
 低阶诊断使用 `v status`、`v request-status REQUEST_ID` 和本手册的恢复流程。
 
 ### 树索引与只读盘点
@@ -210,6 +212,8 @@ p tree-inventory
 每次作业使用新的 HOME 和 XDG 目录，可用 `run --help` 查看参数。连接已有服务、
 复用已有会话和切换工作目录的参数不适用于此入口。新作业在启动时固定一棵树，
 已启动的作业可继续读取旧导出目录。常驻 OpenCode 的热重载尚未验收。
+该入口交付的是固定读取；导出成功不证明 OpenCode 提交、恢复或外部执行成功。
+树发布与索引记录是观察和交付，不是保留或防删除保护。
 
 机器调用方应独立捕获 stderr，只解析首行的 pin JSON；该行只含 `snapshot` 与
 `tree`。后续行允许来自 wrapper 或子程序的诊断（例如树索引降级警告），整段
@@ -343,6 +347,18 @@ v status
 查询为 `committed` 时 broker 核对原结果并完成 journal。仅在 kernel 明确允许
 原 ID 重试且原 generation 仍匹配时，`recover` 重放已持久化的参数。
 结果仍未知时保留原 intent，等状态恢复可判定后继续查询。
+
+查询为 `not_found` 只证明 kernel 没有该 request ID 的已提交记录，不代表可以换参数重来。
+在同一个原 ID 上重放前，调用方须用自己独立保存的原参数元组
+（`request_id`、`manifest_hash`、`ts`）核对候选请求；任一参数变化就停止并交由人工决定。
+这是调用方预检，不是 kernel 冲突：不要修改参数后复用原 ID，也不要把 `not_found`
+当成可自动改写的授权。kernel 的 `request_conflict` 只在参数不一致的同一 ID 真正到达
+提交路径时出现，属于另一条已有测试覆盖的负路径。
+
+broker 中可能存在与本项目 pending 无关的其它 request ID。`project recover` 只处理
+本项目自己的 pending；查询到 `not_found` 时清除本项目 pending，但不读取、完成或改写
+其它 broker intent。按原 generation 已失配时，恢复以 4 退出并保留 intent，由人工决定
+是否放弃该批次。
 
 ## 工作区备份与恢复
 
