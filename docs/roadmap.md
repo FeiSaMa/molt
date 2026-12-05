@@ -2,10 +2,10 @@
 
 2026-11-21（UTC+8），基于本地源码 `9568a60`、工作区文档和 Linux x86_64 rc8 候选包的既有验收记录。开源是可选择的发展方向，公开范围与发行时间由维护者决定。
 
-## 0. 当前状态（2026-12-01）
+## 0. 当前状态（2026-12-05）
 
-- 当前 main 的最新提交以[main 提交历史](https://github.com/FeiSaMa/molt/commits/main)为准，本文不写死提交 SHA，避免随合并过期。#42 的 Project 树元数据与 `trees` 索引已合并（PR #62）。
-- 近期执行顺序以[长期架构](roadmap/long-term-architecture.md)的“当前执行优先级”为准。Project Governance 收口 → Tree Lifecycle（先定 GC 语义）→ External Harness Conformance → Independent Trial（#34）→ Run Contract（M4）。M2 与 M4 的契约入口分别为[M2 Adapter 契约](research/adapter-contract.md)和[M4 Run Contract](research/run-contract.md)。
+- 当前 main 的最新提交以[main 提交历史](https://github.com/FeiSaMa/molt/commits/main)为准，本文不写死提交 SHA，避免随合并过期。#42 的 Project 树元数据与 `trees` 索引已合并（PR #62）；2026-12-05 的工作基线为 `dc7a6b94aa1142c89218dc156fc8c8cb811dfb55`。
+- 当前执行阶段为 **Phase 1（Universal Integration）DOING**：Phase 0 门槛已满足，Phase 1 完成条件尚未满足。近期执行顺序以[长期架构](roadmap/long-term-architecture.md)的“当前执行优先级”为准。Project Governance 收口 → Tree Lifecycle（先定 GC 语义）→ External Harness Conformance → Independent Trial（#34）→ Run Contract（M4）。M2 与 M4 的契约入口分别为[M2 Adapter 契约](research/adapter-contract.md)和[M4 Run Contract](research/run-contract.md)。M2 的多 Harness 无模型固定输入复测仍只提供范围受限的观察，不能把任何能力行升级为「支持」，也不表示 Phase 1 完成。
 - 下文 R01–R04 是 2026-11-27 的历史执行记录，绑定旧候选 `3e7d01b` 与 run `45972772110`，不得作为当前 main 的 CI 或验收结论。
 
 ## 当前候选包边界

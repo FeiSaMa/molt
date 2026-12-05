@@ -15,7 +15,7 @@ These harness scripts live in `examples/` in a source checkout and are not inclu
 
 The project configuration uses `workspace`, `edits`, `exports`, and `files`. The files list must include `harness-state.json`. Relative workspace paths are resolved from the configuration directory.
 
-The lifecycle reads the CLI version, begins an edit, saves the fixed synthetic state, reads the pinned tree, begins another edit, advances generation through `molt version branch`, confirms the expected stale-generation save error, then runs `project recover` to report the current generation. The version branch command deliberately makes the second project edit stale.
+The lifecycle reads the CLI version, begins an edit, saves the fixed synthetic state, reads the pinned tree, begins another edit, replaces the edit file with distinct unsaved bytes, advances generation through `molt version branch`, confirms the expected stale-generation save error, asserts that the stale save kept the unsaved bytes, then runs `project recover` and asserts the unsaved bytes are still present. The version branch command deliberately makes the second project edit stale. A save that is stale or a recovery with no pending broker intent must not dispatch another commit.
 
 ## Record schema
 

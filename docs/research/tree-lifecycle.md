@@ -44,6 +44,7 @@ reservation/lease、pin、retention 或真实外部持有者。`missing` 仅是�
 
 - slot 是按 `role` 归属到对应根目录的 `molt-tree-<random>/`。`role=begin` 归属编辑根 `<edits>`，`role=read-tree` 和 `role=opencode` 归属导出根 `<exports>`。已发布的 `project/` 是命令交付的树，`meta.json` 是同一 slot 中的元数据文件。
 - `trees.jsonl` 正常写入的索引行通过绝对路径引用 slot 内的 `project/` 和 `meta.json`；`trees` 现按 C1 只读校验 `tree` 与 `meta` 同属一个 slot、slot 归属对应根，以及根、slot、`meta.json` 和 `project/` 的类型、属主与权限，但不认证对象内容。索引只追加，独立于 audit 哈希链。元数据或索引写入失败后，调用方仍可能收到已发布的树路径。
+- 发布与保护是两件事。写入 slot、`meta.json` 或索引行只表示命令已交付或观察到一个树，不构成 reservation、lease、pin、保留期或删除保护；当前 `pinned` 恒为 `false`、`retention_until` 恒为 `null`。发布成功也不等于索引持久、对象内容可信或未来 prune/GC 可以安全执行。
 - 项目编辑会话可以继续持有 `project/` 的路径。外部读者也可以持有该路径或将其用作工作目录，索引无法枚举这些持有者。
 
 ## 一致性要求
@@ -90,7 +91,7 @@ reservation/lease、pin、retention 或真实外部持有者。`missing` 仅是�
 - 是否允许将历史索引记录原样归档，以及归档后如何从 slot 和删除决策追溯到原始索引行。
 - slot 跨目录移动后的身份验证与索引修复方式。
 - sidecar 容量限制与导出树容量的关系，以及怎样为决策记录保留空间。
-- 发布后的保护采用 `reservation` / `lease` 还是安全最小年龄，如何移交给 OpenCode 作业及识别作业结束，以及 v1 外部读者适用何种保护。
+- 发布后的保护采用 `reservation` / `lease` 还是安全最小年龄，如何移交给 OpenCode 作业及识别作业结束，以及 v1 外部读者适用何种保护。在该决定作出、实现并验收之前，发布、索引记录和 `tree-inventory` / `trees --check-metadata` 的观察都不产生保护，也不构成删除授权。
 
 ## 未来验收方向
 

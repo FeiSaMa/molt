@@ -21,6 +21,7 @@ if (typeof projectConfig.workspace !== 'string') {
 }
 const workspace = path.resolve(configDir, projectConfig.workspace);
 const stateContent = 'synthetic harness state\n';
+const unsavedContent = 'unsaved harness state\n';
 
 function run(args) {
   const result = spawnSync(moltBin, args, { encoding: 'utf8' });
@@ -58,7 +59,7 @@ if (readContent !== stateContent) {
 }
 
 result = json(['project', '--config', config, 'begin']);
-writeFileSync(path.join(result.edit, 'harness-state.json'), stateContent);
+writeFileSync(path.join(result.edit, 'harness-state.json'), unsavedContent);
 const stale = spawnSync(moltBin, [
   'version', '--workspace', workspace, 'branch', 'harness-stale', result.head,
   '--expect-generation', String(result.generation),
@@ -81,8 +82,16 @@ if (staleSave.status !== 3 || !staleSave.stderr.includes('stale generation')) {
   process.stderr.write(staleSave.stderr || `stale save exited ${staleSave.status}\n`);
   process.exit(1);
 }
+const staleEditContent = readFileSync(path.join(result.edit, 'harness-state.json'), 'utf8');
+if (staleEditContent !== unsavedContent) {
+  fail('stale save did not preserve the later unsaved bytes');
+}
 
 const recovered = json(['project', '--config', config, 'recover']);
+const recoverEditContent = readFileSync(path.join(result.edit, 'harness-state.json'), 'utf8');
+if (recoverEditContent !== unsavedContent) {
+  fail('recover did not preserve the later unsaved bytes');
+}
 const record = {
   harness: 'node',
   molt_version: moltVersion,

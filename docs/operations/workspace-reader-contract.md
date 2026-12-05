@@ -43,6 +43,7 @@ Reader 必须忽略未知键。键序、空白和未来是否添加字段均不�
 - `exports` 的权限必须是 `0700`，且属主为当前用户。`tree` 在版本 workspace 外。树中的文件为普通文件，权限为 `0400`，树根和子目录权限为 `0500`，树中没有符号链接。
 - `read-tree` 对已提交状态只读，在 workspace 中可能创建或更新 `project-session.lock`。`read-tree` 使用非阻塞独占锁，锁被占用时本次调用以退出码 `3` 失败。
 - 已返回的 pin 核心字段为 `snapshot` 和 `tree`，`contract` 是契约标识。后续或并发的 `switch`、`rollback`，以及未来的 `promote`，都不会改写已返回的 pin 或其目录。只要调用方保留该目录，旧作业便能继续读取。再次读取同一个活动快照也会发布新目录。
+- 发布与保护分离：成功发布导出树只表示本次 pin 的目录已交付，不构成 reservation、lease、pin、保留期或防删除保护。v1 不提供 GC；调用方需在读者结束后自行清理，并在保留期间负责目录不被外部移动或改写。
 - 导出目录会累积。调用方负责在读者结束后清理，v1 不提供 GC。
 
 ## Reader 步骤
@@ -80,6 +81,8 @@ record pin.snapshot with the job
 ## 信任边界
 
 v1 没有自包含 manifest 或签名。`snapshot` 由 CLI 声明，CLI 在导出时核对对象的 size 和 SHA-256。Reader 应在作业记录中保存 `snapshot` 以便核对，单凭导出树无法重算快照 ID。需要独立核验时，可用 `molt version --workspace <workspace> show <snapshot>` 查看快照，或用 `molt version --workspace <workspace> audit <event>` 查看相关事件。不得把本地哈希链当作执行真实性证明。
+
+v1 的发布、`snapshot` 记录和 `tree` 路径都不构成保留或防删除保护；契约只约定已交付目录的只读内容语义，不承诺目录在调用方保留期内不被同一 OS 用户的其他进程移动、改写或删除。
 
 Reader 的 `lstat`、`realpath` 和逐级路径检查用于发现读取时已存在的符号链接、非普通文件和路径逃逸。v1 假设导出目录在读取期间不被并发修改；若同一 OS 用户或其他进程能在检查与读取之间替换目录或文件，Reader 不能提供 race-free 保证。需要更强隔离时，应使用独立用户、命名空间或只读挂载，并在读者结束前保持导出树为 `0400`/`0500` 且不被改写。
 

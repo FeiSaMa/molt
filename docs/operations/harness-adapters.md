@@ -1,6 +1,6 @@
 # M2-01 OpenCode pinned-read adapter validation
 
-**Status** — Scoped to reading a pinned snapshot with synthetic inputs. M1 and M2 acceptance remain open.
+**Status** — Scoped to reading a pinned snapshot with synthetic inputs. M1 and M2 acceptance remain open. The 2026-12-05 candidate rerun adds no-model pinned-input observations only; no capability row becomes `supported`, and native OpenCode submit/recovery and Codex model behavior remain unverified.
 
 ## OpenCode profile
 
@@ -35,6 +35,8 @@
 The sdist includes this document through `docs/operations`, CI runs the new test only from a source checkout, and the wheel and Linux bundle manifests remain unchanged.
 
 The adapter evidence covers the pinned read path. Validation of adapter commit, error handling, and unknown-result recovery is pending. M1-02b real external harness validation and the M3 independent trial are also pending.
+
+Debug/sandbox/fake/caller-mediated/local-CLI observations are scoped observations only. They never promote a Harness capability to `supported`; a capability row needs an Adapter revision, the exact command, executable identity, and evidence for that exact scenario. Absence from a partial help list or document is not evidence of `unsupported`.
 
 Observations about third-party access apply only to the recorded runs. Stronger isolation requires a clean environment and filesystem or network namespaces where those boundaries are needed.
 
@@ -142,3 +144,76 @@ See the related contracts for [Version CLI and isolated OpenCode setup](version-
   exit 0，7 passed。
 - 回归：`pytest -q -rs tests/test_opencode_adapter.py tests/test_harness_conformance.py` exit 0，4 passed；`ruff check .` exit 0。
 - 证据根：`~/.local/state/molt/work/2026-12-01-real-harness-conformance/`（目录 0700，文件 0600）。原始日志包括 `01-harness-versions.log`、`02-isolation-probe.log`、`12-codex-exit-code-probe.log`、`13-codex-filesystem-probe.log`、`27-pytest-real-harness-all.log`、`36-pytest-real-all.log`、`37-ruff-all.log`、`38-pytest-regression.log`；逐测试证据在 `test-artifacts/<scenario>/`。
+
+## 2026-12-05 候选：固定输入无模型复测与能力围栏
+
+本节记录 2026-12-05（UTC）在仓库外一次性受控边界内对同一固定输入测试模块的复测。**版本号、输出结构与 CLI 行为均为当日观测（volatile）**，结论只覆盖记录的命令与输入；不表示 M2 验收完成，也不改变 [adapter contract](../research/adapter-contract.md) 的规范矩阵。
+
+### 环境与命令
+
+- 工作基线：`dc7a6b94aa1142c89218dc156fc8c8cb811dfb55`（2026-12-05）；候选为该节所在提交。复测的系统快照、日志和逐测试证据位于仓库外证据目录。
+- OpenCode：`opencode v2.4.4`，`/usr/bin/opencode`，sha256 `1224552c2037c231e7a1647b6b08e6ac9060178e0ee4e2446c3c13116b581058`。
+- Codex：`codex-cli 0.173.0-alpha.4.1`（alpha 预发布），`/usr/local/bin/codex` → `/usr/lib/chatgpt/resources/codex`，sha256 `d4ecbfd77bf580de8e10c5c6f1044939e85f239338cb47b865bfae282d664dcc`。
+- 本地状态后端：仓库外新鲜 fault-injection 构建，`cargo build --locked -p molt-kernel --features fault-injection --target-dir <repo-external>/target`，sha256 `136390daedcd31a92b0f9a651491ff6bf9b3ff5728aa19253e46deb80afbe5c3`。
+- 命令（cwd 为仓库根）：`MOLT_KERNEL_BIN=<built-kernel> MOLT_REQUIRE_REAL_HARNESS=1 MOLT_EVIDENCE_DIR=<evidence>/pinned PYTHONDONTWRITEBYTECODE=1 uv run --locked --extra dev --python 3.12.13 pytest -q -rs --basetemp <repo-external>/pinned tests/test_real_harness_pinned_inputs.py`。
+- 结果：`7 passed`，无 skip、无模型调用、无外部账号。逐测试证据包括 `isolation.json`、`harness.json`、`pin.json`、`status-after-b.json`、`save-B.json`、`codex-read.json`、`write-probe.json`、`failure.json` 与 `isolation-commands.jsonl`。
+
+### 本轮观察（均非 Harness 能力证明）
+
+- OpenCode `debug agents` / `debug config`：真实的 `/usr/bin/opencode` 在 gate 放行后以固定树 A 为 cwd 读取；保存 B 并把活动指针移到 B 后，进程仍读到 A 独有的 agent 描述与配置项，不含 B 的内容。固定树 A 的内容和权限在前后快照中未变。这是 local-CLI / debug 观察，不是模型读取。
+- OpenCode 固定输入缺失或损坏：缺少 A 独有 CAS 对象时 `project opencode` exit 1 且 pin 之前失败，无新导出树、无索引追加、无 harness 启动；损坏对象以 `integrity_error` 同样失败。这是 molt CLI 导出路径的观察，不是 OpenCode 自身行为。
+- Codex 沙箱读取：`codex sandbox -P :read-only` 读取 A 树中 B 已删除的文件，字节与 sha256 等于 A；这是沙箱运行时读取，不是 `codex exec` 模型读取。
+- Codex 写拒绝：同一沙箱 profile 下 A 树内新文件与树外目标写入均非零退出，目标未生成；`attempted` 表明子命令已执行。这是沙箱层观察。
+- OpenCode / Codex 的提交、冲突、原请求查询、幂等重放、未发出确认与取消：本轮未覆盖。历史记录中“未见 request-id”只是已检查操作面的观察，不是能力缺失结论。
+
+### 能力矩阵：OpenCode v2.4.4
+
+| 语义能力 | 状态 | 本轮观察范围与证据 |
+| --- | --- | --- |
+| 读取固定 Snapshot | 未验证 | local-CLI / debug 观察：A 固定后保存 B 且 `active=B`，gate 放行进程仍以 A 为 cwd；`opencode-agents-pinned-a`、`opencode-config-pinned-a` 的 `pin.json`、`cmdline-*.txt`、`status-after-b.json`。不是模型读取。 |
+| 固定后移动活动指针仍读取原输入 | 未验证 | 同一 gate 观察：活动指针从 A 移到 B 后仍读 A 独有内容；固定树快照前后一致。仍是 local-CLI 观察。 |
+| 固定输入缺失或损坏时显式失败 | 未验证 | `missing-object/failure.json`、`corrupt-object/failure.json` 覆盖 molt CLI 导出路径的 fail closed；未构造 Harness 侧输入处理场景。 |
+| 证明实际消费声明输入 | 未验证 | 无 `execution_input_attestation` 证据；debug 输出只证明进程读取 cwd 配置。 |
+| 提交本地变化或结果 | 未验证 | 无模型调用；debug 路径没有提交。 |
+| 显式报告提交冲突 | 未验证 | 未产生提交，未触发冲突路径。 |
+| 按原请求查询结果 | 未验证 | 本轮未覆盖；历史“已检查操作面未见 request-id”不构成不支持结论。 |
+| 同请求幂等重放 | 未验证 | 本轮未覆盖。 |
+| 确认原请求从未发出 | 未验证 | 本轮未覆盖。 |
+| 请求取消并确认生效 | 未验证 | 无模型驱动的运行中 turn。 |
+
+### 能力矩阵：Codex 0.173.0-alpha.4.1
+
+| 语义能力 | 状态 | 本轮观察范围与证据 |
+| --- | --- | --- |
+| 读取固定 Snapshot | 未验证 | 沙箱层读取：A 固定后保存 B，`codex sandbox -P :read-only` 读取 A 独有文件，字节与 sha256 等于 A；`codex-read-pinned-a/codex-read.json`。不是模型读取。 |
+| 固定后移动活动指针仍读取原输入 | 未验证 | 同一沙箱观察；活动指针已到 B，A 树文件仍可读。 |
+| 固定输入缺失或损坏时显式失败 | 未验证 | 未对 Codex 构造缺失或损坏输入；molt CLI 的缺失/损坏观察不替代 Harness 行为。 |
+| 证明实际消费声明输入 | 未验证 | 沙箱读取哈希只证明文件可读，不证明模型消费。 |
+| 提交本地变化或结果 | 未验证 | 只读沙箱没有提交路径，未调用模型。 |
+| 显式报告提交冲突 | 未验证 | 未产生提交。 |
+| 按原请求查询结果 | 未验证 | 本轮未覆盖；`exec resume` 按既有 thread 开新 turn，不是原请求查询。 |
+| 同请求幂等重放 | 未验证 | 本轮未覆盖。 |
+| 确认原请求从未发出 | 未验证 | 本轮未覆盖。 |
+| 请求取消并确认生效 | 未验证 | 无模型驱动的运行中 turn。 |
+
+### 能力围栏
+
+- debug、sandbox、fake 可执行文件、caller-mediated 与 local-CLI 观察都只是限定范围的观察，不能把任何一行升级为「支持」。
+- 原生 OpenCode 提交与未知结果恢复、Codex 模型驱动读取均保持「未验证」；本轮证据不能替代 M2 的必验对象。
+- 上一节与更早的历史记录保持原文；本节不重写历史结论，也不把「未观察到某项」当作「不支持」。
+
+### 证据与边界
+
+证据根：`~/.local/state/molt/work/2026-12-05-harness-submit-recovery/`（目录 0700，文件 0600），关键文件为 `01-kernel-sha256.txt`、`02-pinned-real-harness.log`、`03-environment.txt` 与 `pinned/<scenario>/`。隔离仍为「宿主根只读 + protected path tmpfs 遮蔽 + carve-out 重挂 + 嵌套 user/network namespace，仅 lo、无默认路由」，自检通过；未发起外网连接。该复测不表示 M2 验收完成，不改变 Phase 1 完成条件或 reader/retention 契约。
+
+### D5 单次本地模型 dispatch（caller-mediated，2026-12-05）
+
+本次经明确授权，在一次性边界内启动一个 trial-owned `llama-server` 并执行一次 OpenCode 模型 dispatch。结论只覆盖下列版本、命令、合成输入与运行环境，不表示原生 OpenCode 提交/恢复能力或 M2/Phase 1 完成。
+
+- 执行端与模型：`opencode v2.4.4`，`/usr/bin/opencode`，sha256 `1224552c2037c231e7a1647b6b08e6ac9060178e0ee4e2446c3c13116b581058`；`llama-server` 为 `/usr/lib/llama.cpp-vulkan/llama-server`，sha256 `3d86ec8664937c55c48007e47acc48b6deb6ee5654eb3029215f193aee330df5`；模型 `qwen3.5-9B-Q4_K_M.gguf`，sha256 `02d45dc1cf451ba2475ac33b301c2dd8f985abe4c182ce04a1f2f5bf0260278d`；mmproj `mmproj-9B-F16.gguf`，sha256 `f836f08f921193f4d6b6a6952dba0a6fb116759d26a757bcb395d570d73976ca`。设备为 `Vulkan0: Intel(R) Graphics (PTL)`。`mmproj-9B-F16.gguf` 经用户明确授权作为本次单一 trial 的辅助 projector，只读挂载；它不是第二个模型，原生 OpenCode 提交/恢复与 `execution_input_attestation` 仍为未验证。授权记录：`~/.local/state/molt/work/2026-12-05-harness-submit-recovery/d5/13-user-authorization.md`。
+- 边界：单个 bwrap 实例（`--unshare-net --clearenv --unshare-pid --unshare-ipc --unshare-uts --die-with-parent`）内嵌 `unshare -Urn`；只有 `lo`，无默认或非本地路由，`192.0.2.1` 与 `2001:db8::1` 查询均不可达；`/project` 是只读固定 A 树，`/private` 与 `/scratch` 为一次性可写目录；没有宿主 HOME、molt socket、凭据或继承 fd。服务只监听 `127.0.0.1:38411`。
+- 命令：`llama-server --model /model/qwen3.5-9B-Q4_K_M.gguf --mmproj /model/mmproj-9B-F16.gguf --alias qwen3.5-9B-Q4_K_M.gguf --host 127.0.0.1 --port 38411 --device Vulkan0 --n-gpu-layers 999 --ctx-size 8192 --parallel 1 --no-webui`；同一实例内先运行 `opencode --standalone debug agents`，再运行 `opencode --standalone run --agent reader --model local/qwen3.5-9B-Q4_K_M.gguf --format json '<read seed.txt and reply one JSON object>'`（无 `--auto`；prompt 不含 seed 值）。
+- 结果：OpenCode exit 0；`read` 工具读取 `/project/seed.txt`；最终文本事件严格为 `{"trial_value":"<32-hex seed>"}`。校验器确认恰好一个 `trial_value` 对象、值等于 seed、prompt 不含 seed。`debug agents` 的实际 reader 规则为 deny-all 之后 allow `read`/`glob`/`grep`，shell/edit 命中 deny。`/project` 前后快照逐字节一致；server 已停止、端口已关闭、无残留进程。
+- caller-mediated commit：授权调用方（非模型）把已校验对象写入活动 edit 的 `trial-result.json`，`project preview` 显示 `add`，`project save --reason 'OpenCode synthetic trial' --reason-source 'harness-conformance'` 成功；generation 由 1 增至 2，snapshot `dbd0b4a21c5aeef916f4262e0fa2d4e892f23afadbfd5278dd2a8fa18760db18`，event `sha256:68841eab2ea0a75be2adb70dc18cf7576054015bfa27ead3ed8ad3ca4942739d`；原 request ID `synthetic-versions-744d01fc-5a4e-4436-81a1-219b4b33f199` 的 `request-status` 为 committed，`audit` 理由匹配。新固定树的 `trial-result.json` 与模型最终文本逐字节一致，旧 A 树不变。此前一次 caller-side 路径纠错产生 `changed:false` 且没有 `generation.commit`，随后才是唯一一次预期提交。
+- 限定：这是一次 local-CLI/caller-mediated 模型读取与调用方提交，不是 OpenCode native submit/recovery，也不是 `execution_input_attestation`；本节的十行能力矩阵保持「未验证」。未使用 Codex、外部账号、付费 provider、业务写入或 CI，未重试 OpenCode。
+- 证据：`~/.local/state/molt/work/2026-12-05-harness-submit-recovery/d5/`（0700）及 `raw/`；原始 NDJSON/stderr、bwrap argv、路由/设备、快照、save/status/audit 与 teardown 记录均为私有 0600 文件。
