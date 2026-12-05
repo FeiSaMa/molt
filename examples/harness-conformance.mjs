@@ -103,8 +103,6 @@ const record = {
   commit_event: commit.event,
   stale_exit: staleSave.status,
   stale_diagnostic: staleDiagnostic,
-  stale_edit_content: staleEditContent,
-  recover_edit_content: recoverEditContent,
   recover_generation: recovered.current.generation,
 };
 process.stdout.write(`${JSON.stringify(record)}\n`);

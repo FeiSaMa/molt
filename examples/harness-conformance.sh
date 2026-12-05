@@ -72,9 +72,7 @@ jq -cn \
   --arg commit_snapshot "$commit_snapshot" \
   --arg commit_event "$commit_event" \
   --arg stale_diagnostic "$(head -n 1 <<<"$stale_diagnostic")" \
-  --arg stale_edit_content "$stale_edit_content" \
-  --arg recover_edit_content "$recover_edit_content" \
   --argjson commit_generation "$commit_generation" \
   --argjson stale_exit "$stale_exit" \
   --argjson recover_generation "$recover_generation" \
-  '{harness:$harness,molt_version:$molt_version,contract:$contract,read_snapshot:$read_snapshot,read_content:$read_content,commit_snapshot:$commit_snapshot,commit_generation:$commit_generation,commit_event:$commit_event,stale_exit:$stale_exit,stale_diagnostic:$stale_diagnostic,stale_edit_content:$stale_edit_content,recover_edit_content:$recover_edit_content,recover_generation:$recover_generation}'
+  '{harness:$harness,molt_version:$molt_version,contract:$contract,read_snapshot:$read_snapshot,read_content:$read_content,commit_snapshot:$commit_snapshot,commit_generation:$commit_generation,commit_event:$commit_event,stale_exit:$stale_exit,stale_diagnostic:$stale_diagnostic,recover_generation:$recover_generation}'

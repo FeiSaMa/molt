@@ -168,11 +168,12 @@ read_job "$current"
 `begin --keep-old [--branch BRANCH]` 保留旧目录并输出 `previous_edit`，再手动迁移所需改动。
 程序不会更新已有编辑目录。
 
-保存返回 4 或进程意外中断时，先运行 `p recover`。恢复通过 broker 查询原 request ID，
-必要时原样重放。已提交时会将该批次推进为新编辑基线，并保留中断后的本地修改。
-若进程在写入 broker 意图之前退出或原 ID 查询为 `not_found`，恢复只清除项目侧 pending，
-不会自动保存、不会新增 generation；确认 `not_found` 后才可重新保存。
-原 generation 已被其他提交推进时，`p recover` 以 4 退出并保留 intent，需要人工决定。
+保存返回 4 或进程意外中断时，先运行 `p recover`。恢复通过 broker 查询原 request ID。
+若 broker 没有匹配 intent，或只有与本项目无关的 intent，查询为 `not_found` 时恢复只清除
+本项目 pending，不会自动保存、不会新增 generation；此后是否重新保存是单独的人工决定。
+若存在匹配 intent，恢复按原参数重放原请求；原 generation 已被其他提交推进时，
+`p recover` 以 4 退出并保留 intent。查询本身不可用时结果保持 unknown，继续保留 intent。
+已提交时会将该批次推进为新编辑基线，并保留中断后的本地修改。
 低阶诊断使用 `v status`、`v request-status REQUEST_ID` 和本手册的恢复流程。
 
 ### 树索引与只读盘点
@@ -348,17 +349,19 @@ v status
 原 ID 重试且原 generation 仍匹配时，`recover` 重放已持久化的参数。
 结果仍未知时保留原 intent，等状态恢复可判定后继续查询。
 
-查询为 `not_found` 只证明 kernel 没有该 request ID 的已提交记录，不代表可以换参数重来。
+查询为 `not_found` 只证明 kernel 没有该 request ID 的已提交记录，不是自动改写或自动保存的授权。
+- broker 存在匹配的原 intent：恢复按已持久化的原参数重放；只有 kernel 明确允许原 ID 重试且
+  原 generation 仍匹配时才重放。原 generation 已被其他提交推进时，`p recover` 以 4 退出并
+  保留 intent，由人工决定是否放弃该批次。
+- broker 没有匹配 intent，或只有与本项目无关的其它 request ID：`project recover` 只清除
+  本项目 pending，不读取、完成或改写其它 broker intent。此后是否重新保存是单独的人工决定。
+- 查询不可用或结果仍无法判定：结果保持 unknown，保留 intent，等状态恢复可判定后继续查询。
+
 在同一个原 ID 上重放前，调用方须用自己独立保存的原参数元组
 （`request_id`、`manifest_hash`、`ts`）核对候选请求；任一参数变化就停止并交由人工决定。
 这是调用方预检，不是 kernel 冲突：不要修改参数后复用原 ID，也不要把 `not_found`
 当成可自动改写的授权。kernel 的 `request_conflict` 只在参数不一致的同一 ID 真正到达
 提交路径时出现，属于另一条已有测试覆盖的负路径。
-
-broker 中可能存在与本项目 pending 无关的其它 request ID。`project recover` 只处理
-本项目自己的 pending；查询到 `not_found` 时清除本项目 pending，但不读取、完成或改写
-其它 broker intent。按原 generation 已失配时，恢复以 4 退出并保留 intent，由人工决定
-是否放弃该批次。
 
 ## 工作区备份与恢复
 

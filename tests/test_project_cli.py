@@ -144,9 +144,16 @@ def _wait_ping(kernel: Path, state: Path, *processes) -> None:
     )
 
 
-def _wait_marker(marker: Path, *processes) -> None:
-    _wait_for(marker.exists, *processes)
+def _wait_marker(marker: Path, expected: str, *processes) -> None:
+    def ready() -> bool:
+        if not marker.exists():
+            return False
+        try:
+            return marker.read_text().strip() == expected
+        except OSError:
+            return False
 
+    _wait_for(ready, *processes)
 
 
 def _project(config, *args, expected=0):
@@ -559,17 +566,24 @@ def test_project_recover_not_found_refuses_advanced_base(tmp_path, monkeypatch):
     workspace, config = _setup(tmp_path, kernel)
     state = workspace / "state"
     with _server(kernel, state):
+        # Confirm G1 before staging A against it.
+        first = Path(_project(config, "begin")["edit"]) / "opencode.json"
+        first.write_text("G1")
+        g1 = _project(config, "save", "--reason", "confirmed G1")
+        assert g1["changed"] is True
+        assert g1["current"]["generation"] == 1
+
         edit = Path(_project(config, "begin")["edit"]) / "opencode.json"
-        edit.write_text("captured")
+        edit.write_text("staged A")
         _cut_project_save_before_dispatch(monkeypatch, config, "interrupted A")
         session_path = workspace / "project-session.json"
         broker_path = workspace / "broker.json"
         session_before = session_path.read_bytes()
         broker_before = broker_path.read_bytes()
-        request_a = json.loads(broker_before)["pending"]["params"]["request_id"]
+        broker_intent = json.loads(broker_before)["pending"]
+        request_a = broker_intent["params"]["request_id"]
+        assert broker_intent["expected"] == g1["current"]
 
-        with KernelClient(str(state / "kernel.sock")) as client:
-            manifest, _ = _manifest(client, b'{"provenance":"synthetic","generation":"G2"}\n')
         request_g2 = "generic-g2"
         ts_g2 = datetime.now(UTC).isoformat()
         environment = {
@@ -580,13 +594,24 @@ def test_project_recover_not_found_refuses_advanced_base(tmp_path, monkeypatch):
         g2 = subprocess.run(
             [
                 sys.executable, "-m", "molt", "commit",
-                "--manifest", manifest, "--request-id", request_g2, "--at", ts_g2,
+                "--manifest", g1["current"]["manifest_hash"],
+                "--request-id", request_g2, "--at", ts_g2,
             ],
             capture_output=True, text=True, timeout=15, env=environment,
         )
         assert g2.returncode == 0, g2.stderr
         g2_receipt = json.loads(g2.stdout)
-        assert g2_receipt["generation"] == 1
+        assert g2_receipt["generation"] == 2
+
+        # Pre-recovery: the skipped G1 request is not found and G2 is confirmed.
+        with KernelClient(str(state / "kernel.sock")) as client:
+            confirmed_before = client.current()
+            assert confirmed_before == g2_receipt
+            assert client.request_status(request_a) == {
+                "status": "not_found", "retry_with_same_request_id": True,
+            }
+            g2_status_before = client.request_status(request_g2)
+            assert g2_status_before == {"status": "committed", "result": g2_receipt}
 
         trace = tmp_path / "trace.jsonl"
         wrapper = _trace_wrapper(tmp_path)
@@ -599,17 +624,21 @@ def test_project_recover_not_found_refuses_advanced_base(tmp_path, monkeypatch):
         records = _trace_records(trace)
         assert len(records) == 1
         assert "generation.commit" not in records[0]["calls"]
+
+        # Recovery did not advance or rewrite the confirmed G2 history.
         with KernelClient(str(state / "kernel.sock")) as client:
-            assert client.current() == g2_receipt
-            assert client.request_status(request_g2)["status"] == "committed"
-            assert client.request_status(request_a)["status"] == "not_found"
-        assert edit.read_text() == "captured"
+            assert client.current() == confirmed_before == g2_receipt
+            assert client.request_status(request_g2) == g2_status_before
+            assert client.request_status(request_a) == {
+                "status": "not_found", "retry_with_same_request_id": True,
+            }
+        assert edit.read_text() == "staged A"
 
     audit = json.loads(subprocess.run(
         [kernel, "audit", "--state", state], check=True, capture_output=True, text=True, timeout=15,
     ).stdout)
-    assert audit["generation"] == 1
-    assert audit["log_seq"] == 1
+    assert audit["generation"] == 2
+    assert audit["log_seq"] == 2
     assert audit["current"] == g2_receipt
 
 
@@ -642,7 +671,7 @@ def test_project_recovery_interrupted_at_current_durable(tmp_path):
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        _wait_marker(head_marker, save, server)
+        _wait_marker(head_marker, "head.durable", save, server)
         session = json.loads((workspace / "project-session.json").read_text())
         request_id = session["pending"]["request_id"]
         broker = json.loads((workspace / "broker.json").read_text())
@@ -693,7 +722,7 @@ def test_project_recovery_interrupted_at_current_durable(tmp_path):
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        _wait_marker(current_marker, recover, server)
+        _wait_marker(current_marker, "current.durable", recover, server)
         assert current_marker.read_text().strip() == "current.durable"
         current = json.loads((state / "refs" / "current.json").read_text())
         assert current["generation"] == 1
