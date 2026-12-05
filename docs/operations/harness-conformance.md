@@ -15,7 +15,7 @@ These harness scripts live in `examples/` in a source checkout and are not inclu
 
 The project configuration uses `workspace`, `edits`, `exports`, and `files`. The files list must include `harness-state.json`. Relative workspace paths are resolved from the configuration directory.
 
-The lifecycle reads the CLI version, begins an edit, saves the fixed synthetic state, reads the pinned tree, begins another edit, replaces the edit file with distinct unsaved bytes, advances generation through `molt version branch`, confirms the expected stale-generation save error, asserts that the stale save kept the unsaved bytes, then runs `project recover` and asserts the unsaved bytes are still present. The version branch command deliberately makes the second project edit stale. A save that is stale or a recovery with no pending broker intent must not dispatch another commit.
+The lifecycle reads the CLI version, begins an edit, saves the fixed synthetic state, reads the pinned tree, begins another edit, replaces the edit file with distinct unsaved bytes, advances generation through `molt version branch`, confirms the expected stale-generation save error, asserts that the stale save kept the unsaved bytes, then runs `project recover` and asserts the unsaved bytes are still present. The version branch command deliberately makes the second project edit stale. A save that is stale or a recovery with no pending broker intent must not dispatch another commit. The scripts additionally emit `stale_edit_content` and `recover_edit_content` as diagnostic fields for byte-preservation evidence; the stable record schema below is unchanged.
 
 ## Record schema
 
@@ -31,8 +31,6 @@ The lifecycle reads the CLI version, begins an edit, saves the fixed synthetic s
 | `commit_event` | Event identifier returned by the synthetic save |
 | `stale_exit` | Exit code from the expected stale save, which is `3` |
 | `stale_diagnostic` | First line of the stale-generation diagnostic |
-| `stale_edit_content` | Exact edit-file bytes observed after the stale save |
-| `recover_edit_content` | Exact edit-file bytes observed after the no-pending `project recover` |
 | `recover_generation` | Current generation returned by `project recover` |
 
 Records contain synthetic identifiers and fixed test content. They omit timestamps and temporary paths. The scripts do not write harness records to disk.
