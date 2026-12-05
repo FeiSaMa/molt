@@ -2,10 +2,10 @@
 
 2026-11-21（UTC+8），基于本地源码 `9568a60`、工作区文档和 Linux x86_64 rc8 候选包的既有验收记录。开源是可选择的发展方向，公开范围与发行时间由维护者决定。
 
-## 0. 当前状态（2026-12-01）
+## 0. 当前状态（2026-12-05）
 
-- 当前 main 的最新提交以[main 提交历史](https://github.com/FeiSaMa/molt/commits/main)为准，本文不写死提交 SHA，避免随合并过期。#42 的 Project 树元数据与 `trees` 索引已合并（PR #62）。
-- 近期执行顺序以[长期架构](roadmap/long-term-architecture.md)的“当前执行优先级”为准。Project Governance 收口 → Tree Lifecycle（先定 GC 语义）→ External Harness Conformance → Independent Trial（#34）→ Run Contract（M4）。M2 与 M4 的契约入口分别为[M2 Adapter 契约](research/adapter-contract.md)和[M4 Run Contract](research/run-contract.md)。
+- 当前 main 的最新提交以[main 提交历史](https://github.com/FeiSaMa/molt/commits/main)为准，本文不写死提交 SHA，避免随合并过期。#42 的 Project 树元数据与 `trees` 索引已合并（PR #62）；2026-12-05 的工作基线为 `dc7a6b94aa1142c89218dc156fc8c8cb811dfb55`。
+- 当前执行阶段为 **Phase 1（Universal Integration）DOING**：Phase 0 门槛已满足，Phase 1 完成条件尚未满足。近期执行顺序以[长期架构](roadmap/long-term-architecture.md)的“当前执行优先级”为准。Project Governance 收口 → Tree Lifecycle（先定 GC 语义）→ External Harness Conformance → Independent Trial（#34）→ Run Contract（M4）。M2 与 M4 的契约入口分别为[M2 Adapter 契约](research/adapter-contract.md)和[M4 Run Contract](research/run-contract.md)。M2 的多 Harness 无模型固定输入复测仍只提供范围受限的观察，不能把任何能力行升级为「支持」，也不表示 Phase 1 完成。
 - 下文 R01–R04 是 2026-11-27 的历史执行记录，绑定旧候选 `3e7d01b` 与 run `45972772110`，不得作为当前 main 的 CI 或验收结论。
 
 ## 当前候选包边界
@@ -31,6 +31,8 @@ I01–I07 已在本地 rc8 候选包上完成单用户安装、升级与恢复�
 1. 在空工作区把 `settings.json` 和 `instructions.md` 作为一组文件，带理由保存 A、B 两版。作业启动时调用一次 `read-tree`，从返回的同一目录读取两份文件，并留存本次快照 ID。
 2. 固定 B 后回退到 A。逐份核对新读者看到 A、原读者仍看到 B，并用 B 的事件 ID 找到修改理由。想从 A 接着编辑时，从 A 建分支。回退本身只切换活动快照。
 3. 请一位没参与实现的开发者只凭可分享的文档，把同样的步骤用在自己的工具上。记录首次成功读回的耗时、需要口头解释的步骤，以及版本或理由实际帮他回答了什么问题。这个结果用来选下一次改动。首屏入口应与此顺序一致，后续同步中英文 README 时把 OpenCode 例子放在通用路径之后。
+
+源码试用材料以单个 tar 交付，由已验收的干净提交生成，并在仓库外完成 `SHA256SUMS`、提交身份、摘要和仓库外解包校验；不要附带已解包副本或预填反馈。[从源码归档的完整命令](operations/project-quickstart.md#from-a-source-archive--从源码归档) · [单 tar 交付与校验](operations/independent-trial.md#源码归档单-tar交付与校验)
 
 本次按当前手册，从源码和含项目 CLI 的 Linux 候选包（SHA-256 `13a09592c1e0f982ff697dbfbc820375bf33c54725881e83863d8aa21ed29930`）各跑了一遍合成示例。旧导出读到 B 的 `full`，新导出读到 A 的 `short`，审计读到 B 的保存理由。试用开始后，验收看独立开发者能否用自己的程序出示两组文件内容、快照 ID 和理由，并说明这解决了什么实际问题。
 

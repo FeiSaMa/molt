@@ -129,6 +129,53 @@ uses a Unix socket.
 （fixed export tree，与 `meta.json`、`trees.jsonl` 里的 retention `pinned` 字段无关）、
 审计结果和 `kernel.log`。如需自定义 `TMPDIR`，请使用短路径以容纳 Unix socket。
 
+### From a source archive / 从源码归档
+
+For an independent trial, deliver exactly one tar built from an authorized clean
+commit (`REV`). Keep the archive directory and checksum file outside the
+repository checkout; the tar itself is the only delivered artifact.
+
+独立试用只交付一个由已验收干净提交（`REV`）构建的 tar。归档目录和校验文件放在
+仓库 checkout 之外；tar 本身是唯一交付制品。
+
+```bash
+set -euo pipefail
+REV=$(git rev-parse --verify HEAD)
+ARTDIR=/absolute/repo-external/artifact-dir
+ARTNAME="molt-harness-submit-recovery-$REV.tar"
+mkdir -m 700 -p "$ARTDIR"
+git archive --format=tar --prefix=molt/ -o "$ARTDIR/$ARTNAME" "$REV"
+( cd "$ARTDIR" && sha256sum -- "$ARTNAME" > SHA256SUMS )
+( cd "$ARTDIR" && sha256sum --strict -c SHA256SUMS )
+test "$(git get-tar-commit-id < "$ARTDIR/$ARTNAME")" = "$REV"
+test "$(git archive --format=tar --prefix=molt/ "$REV" | sha256sum | cut -d' ' -f1)" \
+  = "$(cut -d' ' -f1 "$ARTDIR/SHA256SUMS")"
+work=$(mktemp -d)
+tar -C "$work" -xf "$ARTDIR/$ARTNAME"
+cd "$work/molt"
+```
+
+`SHA256SUMS` contains exactly one basename entry, and `sha256sum --strict -c`
+runs from `ARTDIR`. `git get-tar-commit-id` must print `REV`; the archive digest
+must equal a freshly regenerated `git archive --format=tar --prefix=molt/
+"$REV"` digest. Build and run from the extracted `molt/` directory, not from a
+repository checkout. The source demo stops its kernel on exit, so start a
+separate live kernel for the Node reader block and keep it running until that
+reader finishes.
+
+`SHA256SUMS` 只有一行 basename 条目，`sha256sum --strict -c` 在 `ARTDIR` 内运行。
+`git get-tar-commit-id` 必须输出 `REV`；tar 摘要必须等于重新生成的
+`git archive --format=tar --prefix=molt/ "$REV"` 摘要。构建和运行都在解包后的
+`molt/` 目录进行，不复用原 checkout。源码示例退出时会停止 kernel；Node reader
+步骤须单独启动并保持一个 live kernel，直到读完。
+
+The source demo expects the old reader to see `full` and `Write a full report`,
+the new reader to see `short` and `Write a summary`, and the audit result to
+carry `Use the full report format`.
+
+源码示例期望旧读者读到 `full` 与 `Write a full report`，新读者读到 `short` 与
+`Write a summary`，审计结果包含 `Use the full report format`。
+
 ## Connect your own reader / 接入自己的读者
 
 List the relative paths of your config, prompts, or tool definitions in the

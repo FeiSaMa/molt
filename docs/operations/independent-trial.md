@@ -23,6 +23,8 @@
 - 工作区、状态目录和证据目录：
 - 输入标记：`synthetic` / `redacted`
 
+源码试用以单个 tar 交付，目录外校验和绑定到同一个提交。以下模板保持空字段，由试用者本人填写；实现者不得预填结论。
+
 **Integration Profile**
 
 - 材料来源：源码 checkout / 本地构建 bundle / 原生候选包（如选原生候选包，另记是否包含 `/usr/share/molt/examples`）
@@ -44,6 +46,29 @@
 | 审计 | 检查 `$demo/audit-b.json` 中 `.evidence.reason.text`。 | B 的事件可查到理由 `Use the full report format`。 |  |
 | 接入自己的读者 | 按[快速开始中的 Node.js reader 示例](project-quickstart.md#use-a-nodejs-reader--接入-nodejs-作业)选择与候选匹配的命令，或记录自己的 CLI 调用。 | 作业启动时只读取一次并固定 `{snapshot, tree}`，结果记录快照 ID。 |  |
 | 恢复 | 提交结果未知时，在执行命令的终端把 `demo` 设为本次示例打印的目录，把 `molt_demo_cli` 和 `molt_demo_kernel` 分别设为本次示例调用时传入的 CLI 和 kernel 的绝对路径，避免误用 `PATH` 中的其他版本。若 kernel 已停止，先在一个终端运行 `"$molt_demo_cli" version --workspace "$demo/w" serve --kernel "$molt_demo_kernel"`，重启同一 state。kernel 就绪后，在另一个终端运行 `"$molt_demo_cli" project --config "$demo/project.json" recover`，由 CLI 沿用原 request ID。底层 `molt version request-status` 用于查询，`molt version recover` 用于低阶恢复，见[恢复手册](version-cli.md#断线查询与恢复)。普通演示未触发恢复时填 `N/A`。 | 不得换新 request ID 重提；确认原请求最终状态后再继续写入。 |  |
+
+### 源码归档（单 tar）交付与校验
+
+试用材料只交付一个 tar，不在归档内放第二份校验文件或已解包副本。以下命令在仓库根执行，`REV` 为已验收的干净提交，`ARTDIR` 为仓库外绝对目录：
+
+```bash
+set -euo pipefail
+REV=$(git rev-parse --verify HEAD)
+ARTDIR=/absolute/repo-external/artifact-dir
+ARTNAME="molt-harness-submit-recovery-$REV.tar"
+mkdir -m 700 -p "$ARTDIR"
+git archive --format=tar --prefix=molt/ -o "$ARTDIR/$ARTNAME" "$REV"
+( cd "$ARTDIR" && sha256sum -- "$ARTNAME" > SHA256SUMS )
+( cd "$ARTDIR" && sha256sum --strict -c SHA256SUMS )
+test "$(git get-tar-commit-id < "$ARTDIR/$ARTNAME")" = "$REV"
+test "$(git archive --format=tar --prefix=molt/ "$REV" | sha256sum | cut -d' ' -f1)" \
+  = "$(cut -d' ' -f1 "$ARTDIR/SHA256SUMS")"
+work=$(mktemp -d)
+tar -C "$work" -xf "$ARTDIR/$ARTNAME"
+cd "$work/molt"
+```
+
+`SHA256SUMS` 只有一行，文件名为 tar 的 basename；`sha256sum --strict -c` 从 `ARTDIR` 内运行。解包后的源码在仓库 checkout 之外构建和运行；不要复用原 checkout 的虚拟环境、kernel 或工作区。先运行源码示例，再按[快速开始](project-quickstart.md#run-the-reader-end-to-end-on-synthetic-files--用合成文件完整跑通读者)为 Node reader 单独启动并保持一个 live kernel；示例结束时停掉的 kernel 不能用于 reader 步骤。期望读到旧读者 `full` 与 `Write a full report`，新读者 `short` 与 `Write a summary`，审计理由为 `Use the full report format`。
 
 `demo` 是快速开始脚本打印的示例目录路径。将它设为实际输出路径后，可逐项核对快照、文件内容和理由：
 

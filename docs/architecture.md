@@ -34,7 +34,8 @@ broker。遇到过期基线或结果未知时，编辑目录仍可用于检查�
 broker 将快照及其父节点、分支引用、活动快照和证据索引纳入一次事务。回退切换活动快照，
 保留分支头和历史。受管文件读取以已提交的活动快照为起点，导出完整的只读目录供一个新作业
 使用。旧读者可以继续读取此前固定的目录。编辑目录有自己的生命周期，回退后若要从目标
-快照继续开发，可从该快照建分支。
+快照继续开发，可从该快照建分支。导出树发布、索引记录和只读盘点属于交付或观察，不是
+reservation、lease、pin、保留期或删除保护；当前也没有 GC、去重或删除实现。
 
 普通保存记录操作者提供的理由与来源。隔离提案入口另外记录生成主体、判断、校验结果和
 批准来源。v3 摘要区分原始事件、可重算的快照投影和未验证的模型推断，旧 v2 摘要保留
@@ -48,7 +49,7 @@ broker 将快照及其父节点、分支引用、活动快照和证据索引纳�
 - `off` 是协作式工作流约束，不是权限系统：它约束 `save` 的提交路径，显式 `--mode on` 可覆盖，独立的 `project promote --id` 仍可运行；不能阻止调用方绕过这些命令直接操作。`--actor human` 是调用方自报字段，无法验证身份或实际授权。
 - `advise` 对调用方输入应用确定性规则。判断依据限于所提供的输入，真实变化须另行核实。
 - 本地 sidecar 及其 audit 哈希链可用于复核记录，其保证范围不含防篡改（tamper-proof）。
-- 树元数据与索引写入为 best-effort。`trees.jsonl` 独立于 sidecar 的 audit 哈希链。导出树当前没有 GC、去重或删除机制，`opencode` 生成的树在作业启动前写入同一索引。`trees` 提供索引视图，`tree-inventory` 只读盘点 `edits` / `exports` 根下的 slot、`preparing` / `project` / `meta.json` 与索引引用，`trees --check-metadata` 严格核对整个索引与其引用的 meta 载荷；三者都是只读观察，不实现 GC、删除或保留判断，`missing` 不代表可删除。字段与检查语义见[项目本地状态契约](operations/project-state.md#tree-metadata-and-index)、[元数据检查](operations/project-state.md#tree-metadata-check)与[只读盘点](operations/project-state.md#tree-inventory)。生命周期与 GC 安全语义见 [Tree Lifecycle 提案](research/tree-lifecycle.md)。
+- 树元数据与索引写入为 best-effort。`trees.jsonl` 独立于 sidecar 的 audit 哈希链。导出树当前没有 GC、去重或删除机制，`opencode` 生成的树在作业启动前写入同一索引。`trees` 提供索引视图，`tree-inventory` 只读盘点 `edits` / `exports` 根下的 slot、`preparing` / `project` / `meta.json` 与索引引用，`trees --check-metadata` 严格核对整个索引与其引用的 meta 载荷；三者都是只读观察，不实现 GC、删除或保留判断，`missing` 不代表可删除。发布、索引与这些观察都不产生 reservation、lease、pin 或保留期保护，也不构成删除授权。字段与检查语义见[项目本地状态契约](operations/project-state.md#tree-metadata-and-index)、[元数据检查](operations/project-state.md#tree-metadata-check)与[只读盘点](operations/project-state.md#tree-inventory)。生命周期与 GC 安全语义见 [Tree Lifecycle 提案](research/tree-lifecycle.md)。
 
 ## 兼容性与边界
 
