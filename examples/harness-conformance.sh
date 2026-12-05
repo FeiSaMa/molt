@@ -43,7 +43,8 @@ fresh=$("$molt_bin" project --config "$config" begin)
 generation=$(jq -er '.generation' <<<"$fresh") || fail 'begin did not return generation'
 head=$(jq -er '.head | strings' <<<"$fresh") || fail 'begin did not return head'
 edit_dir=$(jq -er '.edit | strings' <<<"$fresh") || fail 'begin did not return edit'
-printf 'synthetic harness state\n' >"$edit_dir/harness-state.json"
+unsaved=$'unsaved harness state\n'
+printf '%s' "$unsaved" >"$edit_dir/harness-state.json"
 "$molt_bin" version --workspace "$workspace" branch harness-stale "$head" --expect-generation "$generation" >/dev/null
 
 set +e
@@ -52,9 +53,15 @@ stale_exit=$?
 set -e
 [[ "$stale_exit" -eq 3 ]] || fail "stale save exited $stale_exit instead of 3"
 [[ "$stale_diagnostic" == *'stale generation'* ]] || fail 'stale save diagnostic did not contain stale generation'
+stale_edit_content=$(cat "$edit_dir/harness-state.json"; printf 'x')
+stale_edit_content=${stale_edit_content%x}
+[[ "$stale_edit_content" == "$unsaved" ]] || fail 'stale save did not preserve the later unsaved bytes'
 
 recovered=$("$molt_bin" project --config "$config" recover)
 recover_generation=$(jq -er '.current.generation' <<<"$recovered") || fail 'recover did not return current generation'
+recover_edit_content=$(cat "$edit_dir/harness-state.json"; printf 'x')
+recover_edit_content=${recover_edit_content%x}
+[[ "$recover_edit_content" == "$unsaved" ]] || fail 'recover did not preserve the later unsaved bytes'
 
 jq -cn \
   --arg harness 'bash' \
@@ -65,7 +72,9 @@ jq -cn \
   --arg commit_snapshot "$commit_snapshot" \
   --arg commit_event "$commit_event" \
   --arg stale_diagnostic "$(head -n 1 <<<"$stale_diagnostic")" \
+  --arg stale_edit_content "$stale_edit_content" \
+  --arg recover_edit_content "$recover_edit_content" \
   --argjson commit_generation "$commit_generation" \
   --argjson stale_exit "$stale_exit" \
   --argjson recover_generation "$recover_generation" \
-  '{harness:$harness,molt_version:$molt_version,contract:$contract,read_snapshot:$read_snapshot,read_content:$read_content,commit_snapshot:$commit_snapshot,commit_generation:$commit_generation,commit_event:$commit_event,stale_exit:$stale_exit,stale_diagnostic:$stale_diagnostic,recover_generation:$recover_generation}'
+  '{harness:$harness,molt_version:$molt_version,contract:$contract,read_snapshot:$read_snapshot,read_content:$read_content,commit_snapshot:$commit_snapshot,commit_generation:$commit_generation,commit_event:$commit_event,stale_exit:$stale_exit,stale_diagnostic:$stale_diagnostic,stale_edit_content:$stale_edit_content,recover_edit_content:$recover_edit_content,recover_generation:$recover_generation}'

@@ -2,15 +2,13 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from test_kernel_transactions import _binary, _server
-from test_project_cli import _setup
+from test_project_cli import _setup, _trace_records, _trace_wrapper
 from test_version_cli import _cli
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,9 +28,8 @@ def test_synthetic_harness_conformance(tmp_path: Path, harness: str, command: st
     project["files"] = ["harness-state.json"]
     config.write_text(json.dumps(project))
 
-    wrapper = tmp_path / "molt-wrapper"
-    wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m molt "$@"\n')
-    wrapper.chmod(0o700)
+    trace = tmp_path / "trace.jsonl"
+    wrapper = _trace_wrapper(tmp_path)
 
     extension = "sh" if harness == "bash" else "mjs"
     script = ROOT / "examples" / f"harness-conformance.{extension}"
@@ -43,7 +40,11 @@ def test_synthetic_harness_conformance(tmp_path: Path, harness: str, command: st
             capture_output=True,
             text=True,
             timeout=30,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            env={
+                **os.environ,
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "MOLT_TRACE_FILE": str(trace),
+            },
         )
         assert result.returncode == 0, result.stderr
         record = json.loads(result.stdout)
@@ -56,6 +57,28 @@ def test_synthetic_harness_conformance(tmp_path: Path, harness: str, command: st
         assert record["commit_event"]
         assert record["stale_exit"] == 3
         assert "stale generation" in record["stale_diagnostic"]
-        assert record["recover_generation"] >= 2
+        assert record["stale_edit_content"] == "unsaved harness state\n"
+        assert record["recover_edit_content"] == "unsaved harness state\n"
+        assert record["recover_generation"] == 2
+        # Exactly the initial save and the version branch committed; the stale
+        # save and the no-pending recovery did not add a transaction.
+        assert len(_cli(workspace, "history")) == 2
+        session = json.loads((workspace / "project-session.json").read_text())
+        broker = json.loads((workspace / "broker.json").read_text())
+        assert "pending" not in session
+        assert "pending" not in broker
         audit = _cli(workspace, "audit", record["commit_event"])
         assert audit["evidence"]["reason"]["text"] == "synthetic harness state"
+
+    records = _trace_records(trace)
+    saves = [item for item in records if item["argv"][:1] == ["project"] and "save" in item["argv"]]
+    assert len(saves) == 2
+    assert "generation.commit" in saves[0]["calls"]
+    assert "generation.commit" not in saves[1]["calls"]
+    branch = [item for item in records if item["argv"][:1] == ["version"] and "branch" in item["argv"]]
+    assert len(branch) == 1
+    assert "generation.commit" in branch[0]["calls"]
+    recover = [item for item in records if item["argv"][:1] == ["project"] and "recover" in item["argv"]]
+    assert len(recover) == 1
+    assert "generation.commit" not in recover[0]["calls"]
+    assert len([item for item in records if "generation.commit" in item["calls"]]) == 2
