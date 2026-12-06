@@ -52,7 +52,7 @@ Run the required suite from the repo root:
 ```sh
 MOLT_KERNEL_BIN=target/debug/molt-kernel PYTHONDONTWRITEBYTECODE=1 \
   uv run --offline --no-sync --python 3.12.13 python -m pytest -q \
-  adapters/codex/tests/test_l1.py adapters/codex/tests/test_l2.py -p no:cacheprovider
+  adapters/codex/tests/test_codex_l1.py adapters/codex/tests/test_codex_l2.py -p no:cacheprovider
 ```
 
 Implementation test run: 7 L1 groups, 20 required L2 cases and one catalog
