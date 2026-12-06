@@ -12,13 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from adapters.conformance import claim
-from adapters.conformance.model import load_catalog
 from adapters.codex import orchestrator, record
 from adapters.codex.errors import AdapterError
 from adapters.codex.molt_cli import MoltCLI, classify_failure
-from adapters.opencode.tests.kernel_env import REPO, Workspace
 from adapters.codex.transport import StubCodexTransport
+from adapters.conformance import claim
+from adapters.conformance.model import load_catalog
+from adapters.opencode.tests.kernel_env import REPO, Workspace
 
 pytestmark = pytest.mark.integration
 

@@ -16,8 +16,8 @@ from adapters.conformance.model import (
 from adapters.conformance.projection import assert_no_forbidden, project
 
 from .errors import AdapterError
-
-from .identity import ID_KEYS as _ID_KEYS, validate as validate_identity
+from .identity import ID_KEYS as _ID_KEYS
+from .identity import validate as validate_identity
 
 _SECTIONS = ("input", "dispatch", "result", "commit", "evidence")
 _REQUIRED = {*_ID_KEYS, *_SECTIONS, "record_version", "adapter_revision"}

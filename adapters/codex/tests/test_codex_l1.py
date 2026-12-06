@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from adapters.codex import orchestrator, record
+from adapters.codex.errors import AdapterError
+from adapters.codex.transport import ProbeNoModel, StubCodexTransport
 from adapters.conformance import claim
 from adapters.conformance.model import (
     CatalogError,
@@ -19,9 +22,6 @@ from adapters.conformance.model import (
     validate_catalog,
     validate_identity_domains,
 )
-from adapters.codex import orchestrator, record
-from adapters.codex.errors import AdapterError
-from adapters.codex.transport import ProbeNoModel, StubCodexTransport
 
 _SEED = b"synthetic seed\n"
 _DIGESTS = {"seed.txt": hashlib.sha256(_SEED).hexdigest()}

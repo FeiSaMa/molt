@@ -1,6 +1,11 @@
 """Validate the Codex identity boundary using the shared contract."""
 
-from adapters.conformance.model import IdentityError, IdentityRecord, IdentityRef, validate_identity_domains
+from adapters.conformance.model import (
+    IdentityError,
+    IdentityRecord,
+    IdentityRef,
+    validate_identity_domains,
+)
 
 ID_KEYS = (
     "adapter_record_id", "caller_correlation_ref", "molt_state_id", "molt_snapshot_id",
