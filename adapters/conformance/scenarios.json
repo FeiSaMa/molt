@@ -1,0 +1,298 @@
+{
+  "frozen_counts": {
+    "scenarios": 13,
+    "l1_groups_per_adapter": 7,
+    "required_l2_cases_per_adapter": 20,
+    "l1_groups_total": 14,
+    "required_l2_cases_total": 40,
+    "required_l2_distribution": {
+      "reads": 3,
+      "writes": 5,
+      "dispatch": 7,
+      "result": 5
+    }
+  },
+  "layers": [
+    "L1",
+    "L2",
+    "L3",
+    "L4"
+  ],
+  "verdicts": [
+    "passed",
+    "failed",
+    "blocked",
+    "not_applicable",
+    "not_implemented"
+  ],
+  "provenance_labels": [
+    "real_binary_no_turn_zero_provider_requests",
+    "real_harness_synthetic_fixture_turn_zero_model",
+    "synthetic_harness_real_kernel",
+    "unit_no_kernel_no_harness",
+    "historical_investigation_not_current_revision",
+    "caller_mediated",
+    "documentation_only"
+  ],
+  "scenarios": [
+    {
+      "scenario_id": "normal_execution",
+      "expected_invariant": "Read the fixed input and perform a local write only when the exact staged change is authorized."
+    },
+    {
+      "scenario_id": "missing_snapshot",
+      "expected_invariant": "Fail closed when the pinned snapshot is missing. Never fall back to another input."
+    },
+    {
+      "scenario_id": "corrupt_input",
+      "expected_invariant": "Reject an integrity failure in pinned input before dependent dispatch or commit."
+    },
+    {
+      "scenario_id": "stale_input",
+      "expected_invariant": "Preserve the original pin and write guards when the live baseline becomes stale."
+    },
+    {
+      "scenario_id": "later_workspace_edit",
+      "expected_invariant": "Read the original pinned bytes even after the edit tree or active pointer changes."
+    },
+    {
+      "scenario_id": "dispatch_rejected",
+      "expected_invariant": "Stop on rejection and deny attempts to bypass a spent claim with a fresh identity."
+    },
+    {
+      "scenario_id": "lost_response",
+      "expected_invariant": "Preserve verified facts and query only an independently attributable original identity when authorized."
+    },
+    {
+      "scenario_id": "result_unavailable",
+      "expected_invariant": "Keep completion evidence separate from result availability and do not redispatch."
+    },
+    {
+      "scenario_id": "commit_conflict",
+      "expected_invariant": "Report the conflict and preserve the original guards without rebasing, retrying with a fresh ID, or overwriting."
+    },
+    {
+      "scenario_id": "repeated_adapter_invocation",
+      "expected_invariant": "A single durable dispatch claim admits at most one sender for the original intent."
+    },
+    {
+      "scenario_id": "interrupted_execution",
+      "expected_invariant": "Treat an interruption as ambiguous and keep its claim spent without inferring whether execution occurred."
+    },
+    {
+      "scenario_id": "adapter_restart",
+      "expected_invariant": "Recover only from valid original evidence and fail closed on missing or corrupt state."
+    },
+    {
+      "scenario_id": "unsupported_native_feature",
+      "expected_invariant": "Block native operations whose required capability lacks applicable revision-bound support."
+    }
+  ],
+  "l1_groups": [
+    {
+      "case_id": "l1_identity_authority",
+      "layer": "L1",
+      "required": true,
+      "expected_invariant": "Reject identity substitution across roles even when literal values match."
+    },
+    {
+      "case_id": "l1_pinned_input_fail_closed",
+      "layer": "L1",
+      "required": true,
+      "expected_invariant": "Never substitute the live workspace or a new snapshot for the original pin."
+    },
+    {
+      "case_id": "l1_grant_matching",
+      "layer": "L1",
+      "required": true,
+      "expected_invariant": "Use only the exact scoped grant and recheck the staged bytes before a write."
+    },
+    {
+      "case_id": "l1_claim_restart",
+      "layer": "L1",
+      "required": true,
+      "expected_invariant": "Keep existing claims occupied across retries, concurrency, and owner death."
+    },
+    {
+      "case_id": "l1_ambiguity_recovery",
+      "layer": "L1",
+      "required": true,
+      "expected_invariant": "Query only a verified original ID and stop parameter-dependent actions when original parameters are absent."
+    },
+    {
+      "case_id": "l1_capability_gating",
+      "layer": "L1",
+      "required": true,
+      "expected_invariant": "Block operations without supported capability evidence for the current revision and scope."
+    },
+    {
+      "case_id": "l1_projection_provenance",
+      "layer": "L1",
+      "required": true,
+      "expected_invariant": "Publish only allowlisted evidence with one valid primary provenance label."
+    }
+  ],
+  "l2_cases": [
+    {
+      "case_id": "later_workspace_edit.pin_then_move_active",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "After the active pointer moves, the original pin returns the same input bytes and digest.",
+      "category": "reads"
+    },
+    {
+      "case_id": "missing_snapshot.missing_pin",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "A missing pin yields an explicit failure with no fallback, dispatch, or commit.",
+      "category": "reads"
+    },
+    {
+      "case_id": "corrupt_input.corrupt_pin",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "A corrupt pin yields an integrity failure with no fallback, dispatch, or commit.",
+      "category": "reads"
+    },
+    {
+      "case_id": "normal_execution.authorized_commit_with_deletion",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "With matching write approval, the public CLI commits the exact staged changes and deletion, using the original guards.",
+      "category": "writes"
+    },
+    {
+      "case_id": "commit_conflict.original_guards_rejected",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "The public CLI rejects the original stale guards and the adapter adds no commit and changes no baseline.",
+      "category": "writes"
+    },
+    {
+      "case_id": "normal_execution.no_grant",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "Absent write approval, issue no CLI commit.",
+      "category": "writes"
+    },
+    {
+      "case_id": "normal_execution.mismatched_grant",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "Approval bound to any different input or guard cannot authorize a commit.",
+      "category": "writes"
+    },
+    {
+      "case_id": "normal_execution.staged_bytes_changed_after_approval",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "Rechecking the staged bytes detects post-approval edits and prevents a commit.",
+      "category": "writes"
+    },
+    {
+      "case_id": "repeated_adapter_invocation.sequential_repeat",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "A later invocation sees the existing claim and sends no second dispatch.",
+      "category": "dispatch"
+    },
+    {
+      "case_id": "repeated_adapter_invocation.concurrent_repeat",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "Two contenders share one claim path and at most one may send.",
+      "category": "dispatch"
+    },
+    {
+      "case_id": "repeated_adapter_invocation.crash_before_send",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "Owner death after creating the intent leaves the claim spent even when the fixture observed no send.",
+      "category": "dispatch"
+    },
+    {
+      "case_id": "repeated_adapter_invocation.crash_after_send_before_id",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "Owner death after sending leaves the claim spent and the outcome unknown without an attributable ID.",
+      "category": "dispatch"
+    },
+    {
+      "case_id": "adapter_restart.missing_record",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "A known prior invocation whose record is missing blocks repeat dispatch rather than inventing a new history.",
+      "category": "dispatch"
+    },
+    {
+      "case_id": "adapter_restart.corrupt_record",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "An unreadable or invalid original record blocks repeat dispatch without reconstruction from unrelated data.",
+      "category": "dispatch"
+    },
+    {
+      "case_id": "dispatch_rejected.fresh_id_bypass_denied",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "A different adapter record ID or caller correlation reference cannot bypass the original intent claim.",
+      "category": "dispatch"
+    },
+    {
+      "case_id": "lost_response.harness_accepted_response_dropped",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "A fixture-observed accept with a dropped response cannot justify a second dispatch or prove a result.",
+      "category": "result"
+    },
+    {
+      "case_id": "lost_response.local_fault_attributable_id",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "With a query grant, check the independently attributable original kernel request ID through the public CLI.",
+      "category": "result"
+    },
+    {
+      "case_id": "lost_response.local_receipt_lost_no_attributable_id",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "Keep the local outcome unknown and do not query a guessed ID or recommit.",
+      "category": "result"
+    },
+    {
+      "case_id": "lost_response.known_id_parameters_missing",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "Preserve facts from the authorized original-ID query while blocking verification, recovery, or replay that requires original parameters.",
+      "category": "result"
+    },
+    {
+      "case_id": "result_unavailable.harness_completed_result_unavailable",
+      "layer": "L2",
+      "required": true,
+      "expected_invariant": "Report independently verified completion and unavailable result as separate facts without replay.",
+      "category": "result"
+    },
+    {
+      "case_id": "commit_conflict.kernel_request_conflict",
+      "layer": "L2",
+      "required": false,
+      "expected_invariant": "Report a kernel request conflict and stop without changing the original ID or parameters.",
+      "category": "writes"
+    },
+    {
+      "case_id": "commit_conflict.head_only_stale",
+      "layer": "L2",
+      "required": false,
+      "expected_invariant": "Independently exercise head rejection without automatically updating the expected head.",
+      "category": "writes"
+    },
+    {
+      "case_id": "adapter_restart.positive_live_reattach",
+      "layer": "L2",
+      "required": false,
+      "expected_invariant": "If separately verified and authorized, reattach to the original live handle without sending a new execution.",
+      "category": "dispatch"
+    }
+  ]
+}
