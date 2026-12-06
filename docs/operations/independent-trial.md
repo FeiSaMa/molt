@@ -49,13 +49,14 @@
 
 ### 源码归档（单 tar）交付与校验
 
-试用材料只交付一个 tar，不在归档内放第二份校验文件或已解包副本。以下命令在仓库根执行，`REV` 为已验收的干净提交，`ARTDIR` 为仓库外绝对目录：
+试用材料只交付一个 tar，不在归档内放第二份校验文件或已解包副本。以下命令是制作者/Verify 的归档生成与再生核验，需在仓库根执行，`REV` 为已验收的干净提交，`ARTDIR` 为仓库外绝对目录。接收者不需要 checkout，也不要运行本块，直接按[快速开始的 archive 接收者块](project-quickstart.md#from-a-source-archive--从源码归档)完成校验、解包、构建、Bash 与 Node。
 
 ```bash
 set -euo pipefail
 REV=$(git rev-parse --verify HEAD)
+TAG=$(git rev-parse --short=7 "$REV")
 ARTDIR=/absolute/repo-external/artifact-dir
-ARTNAME="molt-harness-submit-recovery-$REV.tar"
+ARTNAME="molt-harness-submit-recovery-$TAG.tar"
 mkdir -m 700 -p "$ARTDIR"
 git archive --format=tar --prefix=molt/ -o "$ARTDIR/$ARTNAME" "$REV"
 ( cd "$ARTDIR" && sha256sum -- "$ARTNAME" > SHA256SUMS )
@@ -63,12 +64,9 @@ git archive --format=tar --prefix=molt/ -o "$ARTDIR/$ARTNAME" "$REV"
 test "$(git get-tar-commit-id < "$ARTDIR/$ARTNAME")" = "$REV"
 test "$(git archive --format=tar --prefix=molt/ "$REV" | sha256sum | cut -d' ' -f1)" \
   = "$(cut -d' ' -f1 "$ARTDIR/SHA256SUMS")"
-work=$(mktemp -d)
-tar -C "$work" -xf "$ARTDIR/$ARTNAME"
-cd "$work/molt"
 ```
 
-`SHA256SUMS` 只有一行，文件名为 tar 的 basename；`sha256sum --strict -c` 从 `ARTDIR` 内运行。解包后的源码在仓库 checkout 之外构建和运行；不要复用原 checkout 的虚拟环境、kernel 或工作区。先运行源码示例，再按[快速开始](project-quickstart.md#run-the-reader-end-to-end-on-synthetic-files--用合成文件完整跑通读者)为 Node reader 单独启动并保持一个 live kernel；示例结束时停掉的 kernel 不能用于 reader 步骤。期望读到旧读者 `full` 与 `Write a full report`，新读者 `short` 与 `Write a summary`，审计理由为 `Use the full report format`。
+`SHA256SUMS` 只有一行，文件名为 tar 的 basename；`sha256sum --strict -c` 从 `ARTDIR` 内运行。接收者按快速开始的接收者块在仓库 checkout 之外解包、构建和运行；不要复用原 checkout 的虚拟环境、kernel 或工作区。Bash 示例结束后，再按[快速开始](project-quickstart.md#run-the-reader-end-to-end-on-synthetic-files--用合成文件完整跑通读者)为 Node reader 单独启动并保持一个 live kernel；示例结束时停掉的 kernel 不能用于 reader 步骤。期望读到旧读者 `full` 与 `Write a full report`，新读者 `short` 与 `Write a summary`，审计理由为 `Use the full report format`。
 
 `demo` 是快速开始脚本打印的示例目录路径。将它设为实际输出路径后，可逐项核对快照、文件内容和理由：
 
@@ -82,6 +80,17 @@ jq -r '.evidence.reason.text' "$demo/audit-b.json"
 使用包含本变更并已通过验收的原生候选包时，示例位于 `/usr/share/molt/examples/`。
 已发布的 v1.2.0rc10 原生包不含示例。解包后的 bundle 使用相对路径
 `share/molt/examples/project-workspace.sh`。恢复演练只在可丢弃的隔离副本中进行。
+
+## 当前候选（ef730ab，2026-12-05）
+
+- 源提交：`ef730abdff5ec005801f0098f2375fecef7efd94`（PR #81 squash merge；tree `a44275410c33821f2867b6aaf06d81dba1cf69b7`；PR CI run `47518165272`、main run `47518683351` 均 6/6 green）。
+- 制品：`molt-harness-submit-recovery-ef730ab.tar`，3,491,840 bytes，296 个成员（顶层 `molt/`），无 execution-todo 条目；SHA-256 `0498311437199e88f3a70ed0ecad19ee3737bec7223f1c9a245dc97f11903e48`。
+- 校验：按上文「源码归档（单 tar）交付与校验」执行 `sha256sum --strict -c SHA256SUMS`、`git get-tar-commit-id` 与重生成 archive 摘要比对，结果一致；只有 tar 的接收者按[快速开始的 archive 段](project-quickstart.md#from-a-source-archive--从源码归档)新增的单一接收者块完成校验、解包、构建与 Bash 示例，再用同页 Node 块继续，不依赖 checkout、制作者块或本机证据目录。
+- 勘误：首次按 `ef730ab` 的公开 quickstart 操作时，archive 段止于解包，没有构建与示例调用命令，首次记录为 `needs_maintainer_intervention: yes`。勘误即公开 quickstart 的 archive 段，不是私有证据目录：该段现收敛为一个接收者块，按「校验 → 解包 → 构建 → Bash → Node 交接」串起公开路径，并保留独立的制作者/Verify `git archive` 再生块。
+- 复跑结果：勘误后的 tar + 公开 archive 段已完成包外功能复跑（Bash demo exit 0，Node reader exit 0，`needs_maintainer_intervention: no`）。**维护者以接收者视角，仅用 tar + 公开接收者块在全新空缓存环境完成 A2（正向 exit 0；篡改 tar / 错误 SHA256SUMS 均 exit 1 且未解包）；状态 `ready_for_independent_trial`。这不等于独立参与者试用，参与者反馈尚未取得；M3 未 DONE。**
+- 期望值：旧读者读到 `full` / `Write a full report`，回退后新读者读到 `short` / `Write a summary`，审计理由为 `Use the full report format`；快照 a `7acd2631…cc4b7c`、b `1bb2aaed…7acfa3`；Node reader 的 `saved.json.snapshot == reader.json.snapshot`，`settings.json` 为 `{"mode":"short"}`、`prompt.txt` 为 `Write a summary`，read-tree 增量 1。
+- 已知限制：首次公开路径曾缺构建命令，已由上述勘误补齐；空 uv / cargo 缓存首次构建需联网下载受管 Python 3.12.13（32.6 MiB）与锁定 crates；kernel 使用 Unix socket，`TMPDIR` 需短绝对路径；两次构建的 kernel SHA-256 前缀不同（`768df58e…` 与 `58d0ef35…`），差异来自构建路径写入 debug / BuildID，核对的行为项一致。
+- 反馈模板：本文件下方的元数据、验收步骤与结论字段保持空白；参与者尚未到位，本轮不填写任何试用结论。
 
 ## 无辅助完成记录
 

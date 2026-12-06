@@ -133,16 +133,32 @@ uses a Unix socket.
 
 For an independent trial, deliver exactly one tar built from an authorized clean
 commit (`REV`). Keep the archive directory and checksum file outside the
-repository checkout; the tar itself is the only delivered artifact.
+repository checkout; the tar itself is the only delivered artifact. The archive
+section below is the public erratum (ERRATUM) for the trial materials, not a
+private evidence directory. The recipient block below is pinned to the published
+`ef730ab` candidate; a different candidate needs its own `REV`, SHA-256, file
+name and member count.
 
 独立试用只交付一个由已验收干净提交（`REV`）构建的 tar。归档目录和校验文件放在
-仓库 checkout 之外；tar 本身是唯一交付制品。
+仓库 checkout 之外；tar 本身是唯一交付制品。下文 archive 段即试用材料的公开勘误
+（ERRATUM），不是私有证据目录。下方接收者块绑定已发布的 `ef730ab` 候选；换候选时
+须同时更新 `REV`、SHA-256、文件名与成员数。
+
+#### Producer or verifier: create and verify the archive / 制作者或 Verify：生成并核验归档
+
+Requires a clean source checkout. Recipients do not run this block and do not
+need a checkout. The producer or verifier regenerates the archive digest to
+confirm the delivered tar matches `REV`.
+
+需要干净的源码 checkout。接收者不要运行本块，也不需要 checkout。制作者或 Verify
+重新生成归档摘要，确认交付的 tar 与 `REV` 一致。
 
 ```bash
 set -euo pipefail
 REV=$(git rev-parse --verify HEAD)
+TAG=$(git rev-parse --short=7 "$REV")
 ARTDIR=/absolute/repo-external/artifact-dir
-ARTNAME="molt-harness-submit-recovery-$REV.tar"
+ARTNAME="molt-harness-submit-recovery-$TAG.tar"
 mkdir -m 700 -p "$ARTDIR"
 git archive --format=tar --prefix=molt/ -o "$ARTDIR/$ARTNAME" "$REV"
 ( cd "$ARTDIR" && sha256sum -- "$ARTNAME" > SHA256SUMS )
@@ -150,31 +166,141 @@ git archive --format=tar --prefix=molt/ -o "$ARTDIR/$ARTNAME" "$REV"
 test "$(git get-tar-commit-id < "$ARTDIR/$ARTNAME")" = "$REV"
 test "$(git archive --format=tar --prefix=molt/ "$REV" | sha256sum | cut -d' ' -f1)" \
   = "$(cut -d' ' -f1 "$ARTDIR/SHA256SUMS")"
-work=$(mktemp -d)
-tar -C "$work" -xf "$ARTDIR/$ARTNAME"
-cd "$work/molt"
 ```
 
 `SHA256SUMS` contains exactly one basename entry, and `sha256sum --strict -c`
 runs from `ARTDIR`. `git get-tar-commit-id` must print `REV`; the archive digest
 must equal a freshly regenerated `git archive --format=tar --prefix=molt/
-"$REV"` digest. Build and run from the extracted `molt/` directory, not from a
-repository checkout. The source demo stops its kernel on exit, so start a
-separate live kernel for the Node reader block and keep it running until that
-reader finishes.
+"$REV"` digest. These checks are for the producer or verifier; the recipient
+uses the published SHA-256 and the no-checkout block below.
 
 `SHA256SUMS` 只有一行 basename 条目，`sha256sum --strict -c` 在 `ARTDIR` 内运行。
 `git get-tar-commit-id` 必须输出 `REV`；tar 摘要必须等于重新生成的
-`git archive --format=tar --prefix=molt/ "$REV"` 摘要。构建和运行都在解包后的
-`molt/` 目录进行，不复用原 checkout。源码示例退出时会停止 kernel；Node reader
-步骤须单独启动并保持一个 live kernel，直到读完。
+`git archive --format=tar --prefix=molt/ "$REV"` 摘要。这些检查属于制作者或
+Verify；接收者使用公开 SHA-256 与下方不需要 checkout 的接收者块。
 
-The source demo expects the old reader to see `full` and `Write a full report`,
-the new reader to see `short` and `Write a summary`, and the audit result to
-carry `Use the full report format`.
+#### Recipient: verify, extract, build, and run / 接收者：校验、解包、构建并运行
 
-源码示例期望旧读者读到 `full` 与 `Write a full report`，新读者读到 `short` 与
-`Write a summary`，审计结果包含 `Use the full report format`。
+Run this in a clean Bash on an independent, non-privileged Linux x86_64
+environment, from the directory that contains only the delivered tar and
+`SHA256SUMS`. Do not run the producer block and do not use a source checkout.
+Keep both files unchanged while the block runs. Prerequisites: Git (only to read
+the tar's embedded commit ID), GNU tar and coreutils (`sha256sum`), awk, uv and
+Python 3.12.13, Rust/Cargo (if `cargo` comes from a rustup shim, the block
+installs the repository's `stable` toolchain into the isolated `RUSTUP_HOME`),
+`jq` and diffutils (`diff`) for the Bash demo, and Node.js for the reader block.
+The kernel build also needs a C toolchain: `gcc` or `cc` and `binutils`, or the
+distribution's `build-essential` package. On a machine with empty uv and Cargo
+caches, the first build fetches the managed Python and locked crates from
+approved public sources and needs network access; the demo itself needs no
+account or provider.
+
+在独立、无凭据、非特权的 Linux x86_64 环境中，用干净 Bash 在只含已交付 tar 与
+`SHA256SUMS` 的目录执行本块。不要运行制作者块，也不要使用源码 checkout；本块运行
+期间两个文件保持只读稳定。前置条件：Git（仅用于读取 tar 内嵌提交 ID）、GNU tar 与
+coreutils（`sha256sum`）、awk、uv 与 Python 3.12.13、Rust/Cargo（若 `cargo` 来自
+rustup shim，本块会在隔离的 `RUSTUP_HOME` 中安装仓库要求的 `stable` 工具链）、
+Bash 示例所需的 `jq` 与 diffutils（`diff`），以及 Node reader 所需的 Node.js。
+kernel 构建还需要 C 工具链：`gcc` 或 `cc` 与 `binutils`，或发行版提供的
+`build-essential` 包。在 uv 与 Cargo 缓存为空的机器上，首次构建会从批准的公开源下载
+受管 Python 与锁定 crates，需要网络；示例本身不需要账号或 provider。
+
+```bash
+set -euo pipefail
+umask 077
+unset TAR_OPTIONS
+unset molt_demo_cli molt_demo_kernel molt_demo_reader
+[[ $(id -u) != 0 ]] || { printf '%s\n' 'Run as a non-root user.' >&2; exit 1; }
+export PYTHONDONTWRITEBYTECODE=1
+
+rev=ef730abdff5ec005801f0098f2375fecef7efd94
+sha=0498311437199e88f3a70ed0ecad19ee3737bec7223f1c9a245dc97f11903e48
+name=molt-harness-submit-recovery-ef730ab.tar
+artifact_dir=$(pwd -P)
+archive="$artifact_dir/$name"
+
+[[ -f "$archive" && ! -L "$archive" && -f SHA256SUMS && ! -L SHA256SUMS ]]
+cmp -s SHA256SUMS <(printf '%s  %s\n' "$sha" "$name")
+sha256sum --strict -c SHA256SUMS
+actual_rev=$(git get-tar-commit-id < "$archive")
+[[ "$actual_rev" == "$rev" ]]
+
+LC_ALL=C tar --quoting-style=escape -tf "$archive" | LC_ALL=C awk '
+  $0 == "molt/" { root++ }
+  $0 !~ /^molt\// || /\\/ || /\/\// || /(^|\/)\.\.?($|\/)/ { bad=1 }
+  /(^|\/)execution-todo\.md($|\/)/ { todo++ }
+  seen[$0]++ { bad=1 }
+  END { if (NR != 296 || root != 1 || todo || bad) exit 1 }
+'
+LC_ALL=C tar --quoting-style=escape -tvf "$archive" | LC_ALL=C awk '
+  substr($0,1,1) !~ /^[-d]$/ { bad=1 }
+  END { if (NR != 296 || bad) exit 1 }
+'
+
+# No extraction or build until every archive check above has passed.
+work=$(mktemp -d /tmp/molt-trial.XXXXXX)
+mkdir -m 700 -- "$work/extract" "$work/build" "$work/home" "$work/tmp"
+build="$work/build"
+export HOME="$work/home" TMPDIR="$work/tmp"
+export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
+export XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state"
+export XDG_RUNTIME_DIR="$HOME/runtime"
+export UV_PROJECT_ENVIRONMENT="$build/venv" UV_CACHE_DIR="$build/uv-cache"
+export UV_PYTHON_INSTALL_DIR="$build/python" CARGO_HOME="$build/cargo"
+export RUSTUP_HOME="$build/rustup" CARGO_TARGET_DIR="$build/target"
+mkdir -m 700 -- "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" \
+  "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
+if command -v rustup >/dev/null 2>&1; then
+  rustup toolchain install stable --profile default
+fi
+tar --no-same-owner --no-same-permissions -C "$work/extract" -xf "$archive"
+cd "$work/extract/molt"
+uv sync --locked --python 3.12.13
+cargo build --locked -p molt-kernel
+bash examples/project-workspace.sh "$UV_PROJECT_ENVIRONMENT/bin/molt" \
+  "$CARGO_TARGET_DIR/debug/molt-kernel"
+
+molt_demo_cli="$UV_PROJECT_ENVIRONMENT/bin/molt"
+molt_demo_kernel="$CARGO_TARGET_DIR/debug/molt-kernel"
+molt_demo_reader="$PWD/examples/project-reader.mjs"
+printf '%s\n' 'Now run the public end-to-end Node reader block below in this same Bash.'
+```
+
+The block stops at the first failed check: it does not extract or build until
+the archive checks pass, and it sets `molt_demo_cli`, `molt_demo_kernel` and
+`molt_demo_reader` only after the Bash demo exits 0. A failure exits the block
+and leaves those three paths unset. It creates fresh `extract`, `build`, `home`
+and `tmp` directories under a new temporary root, with private `HOME`, XDG, uv
+and Cargo/RUSTUP state; it does not reuse a checkout or an old build. The kernel
+uses a Unix socket, so keep `TMPDIR` on a short absolute path (the block sets one
+under `/tmp`).
+
+代码块在第一个失败的校验处停止：归档检查全部通过前不解包、不构建；Bash 示例 exit 0
+后才设置 `molt_demo_cli`、`molt_demo_kernel` 和 `molt_demo_reader`。任一步失败都会
+退出该块并让三个路径保持未赋值。块在新的临时根下创建空的 `extract`、`build`、
+`home`、`tmp`，使用私有 `HOME`、XDG、uv 与 Cargo/RUSTUP 状态，不复用 checkout 或
+旧构建。kernel 使用 Unix socket，请让 `TMPDIR` 保持为较短的绝对路径（块内设在
+`/tmp` 下）。
+
+After the Bash demo exits 0, run the
+[Run the reader end to end on synthetic files](#run-the-reader-end-to-end-on-synthetic-files--用合成文件完整跑通读者)
+block below in the same Bash. It creates a separate workspace and starts its own
+live kernel; do not clone or build again. The Bash demo stops its kernel on
+exit, so the reader block must not reuse that stopped server.
+
+Bash 示例 exit 0 后，在同一个 Bash 中继续运行下文的
+[Run the reader end to end on synthetic files](#run-the-reader-end-to-end-on-synthetic-files--用合成文件完整跑通读者)
+代码块。它会创建另一个工作区并自启 live kernel；不要再次 clone 或构建。Bash 示例
+退出时会停止 kernel，reader 块不能复用那个已停止的服务。
+
+The expected results are: the old reader sees `full` and `Write a full report`;
+after rollback the new reader sees `short` and `Write a summary`; the audit
+result carries `Use the full report format`. The reader's `snapshot` equals the
+saved snapshot, and it calls `read-tree` once.
+
+期望结果：旧读者读到 `full` 与 `Write a full report`；回退后新读者读到 `short` 与
+`Write a summary`；审计结果包含 `Use the full report format`。reader 的 `snapshot`
+等于保存时的快照 ID，且只调用一次 `read-tree`。
 
 ## Connect your own reader / 接入自己的读者
 

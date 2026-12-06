@@ -212,6 +212,8 @@ ADR-0020 规定的是 v3 的**实现分层**：入口、TUI、agent、broker、k
 
 以下仅为执行排序，按既有 Phase/M 的进入条件与任务授权推进；不重命名、不改变完成条件。
 
+2026-12-05 状态更新：工作基线为 `ef730abdff5ec005801f0098f2375fecef7efd94`（PR #81 squash merge）。M2 的 OpenCode v2.4.4 E3 严格隔离复跑记录 session 创建、固定树读取、状态、按服务端 assistant 消息 ID 取回结果与同进程取消为 supported（范围限单个 server 进程）；调查项 #6/#7/#8/#9/#11/#12 为 unverified（409 消息冲突、按原请求 id 只回 user、在途重放 / 断线与输入证明未测）。Codex 0.174.0-alpha.17 的 E2s 严格隔离复跑记录两个独立 thread、同一 turn 状态、按服务端 thread/turn ID 取回、取消与运行中 c1 断开后 c2 resume 续收完成为 supported（范围仅 app-server + 合成 provider）；#7/#8 为 unverified（服务端 id only；重放语义未定）；Codex E3 因 qwen3.5 模板拒绝 Codex 输入布局为 BLOCKED。两端接入级未知结果恢复与 LK（本地 molt 提交故障恢复）均未验证；正式 Adapter 十行矩阵仍未验证（详见 [Harness 实测记录](../operations/harness-adapters.md)）。M3 的 `ef730ab` tar + archive 段勘误已收敛为单一接收者块（校验 → 解包 → 构建 → Bash → Node 交接）；包外功能复跑已完成（Bash/Node exit 0）。**维护者以接收者视角，仅用 tar + 公开接收者块在全新空缓存环境完成 A2（正向 exit 0；篡改 tar / 错误 SHA256SUMS 均 exit 1 且未解包）；状态 `ready_for_independent_trial`。这不等于独立参与者试用，参与者反馈尚未取得；M3 未 DONE。** Phase 1 仍为 DOING；本段只更新执行状态，不改变 Phase 1 完成条件。
+
 1. **Project Governance 收口。** 明确 `mode`、`advise`、`save` 的证据边界及 `off` 的实际约束范围。树元数据与 `trees` 索引已合并，继续保持 best-effort 写入并说明适用边界。
 2. **Tree Lifecycle。** 先定义元数据、索引与导出树的一致性要求及 GC 安全语义，再实现删除。10k 行是树索引上限，64 MiB 是 sidecar 共享容量上限。导出树的保留与回收规则需另行定义。[Tree Lifecycle 提案](../research/tree-lifecycle.md)
 3. **External Harness Conformance。** 验证固定快照读取、提交、冲突处理，以及按原 request ID 查询或恢复未知结果。OpenCode 与 Codex 分别实测后，再抽象共用接口。
