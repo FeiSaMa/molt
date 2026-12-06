@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,47 @@ from test_project_cli import _setup, _trace_records, _trace_wrapper
 from test_version_cli import _cli
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.integration
+def test_adapter_v0_offline() -> None:
+    kernel = os.environ.get("MOLT_KERNEL_BIN")
+    assert kernel, "set MOLT_KERNEL_BIN to a fault-injection build of molt-kernel"
+    assert (ROOT / kernel).is_file(), f"MOLT_KERNEL_BIN does not exist: {kernel}"
+
+    suites = {
+        "adapters/opencode/tests/test_l1.py": 7,
+        "adapters/opencode/tests/test_l2.py": 21,
+        "adapters/codex/tests/test_codex_l1.py": 7,
+        "adapters/codex/tests/test_codex_l2.py": 21,
+        "adapters/conformance/tests": None,
+    }
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    collected = 0
+    for path, expected in suites.items():
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", path, "-p", "no:cacheprovider"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        summary = result.stdout.strip().splitlines()[-1]
+        count = re.search(r"\b(\d+) tests? collected\b", summary)
+        assert count, result.stdout
+        assert not re.search(r"\b[1-9]\d* skipped\b", summary), result.stdout
+        if expected is not None:
+            assert int(count[1]) == expected, f"{path}: expected {expected}\n{result.stdout}"
+        collected += int(count[1])
+
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", *suites, "-p", "no:cacheprovider"],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    summary = result.stdout.strip().splitlines()[-1]
+    passed = re.search(r"\b(\d+) passed\b", summary)
+    skipped = re.search(r"\b(\d+) skipped\b", summary)
+    assert skipped is None or int(skipped[1]) == 0, result.stdout
+    assert passed and int(passed[1]) >= collected >= 56, result.stdout
 
 
 @pytest.mark.integration

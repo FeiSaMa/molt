@@ -172,9 +172,20 @@ capabilities can still be used in their verified scopes.
 
 ## CI entry contract
 
-The existing `tests/test_harness_conformance.py` is the CI entry for required
-adapter conformance. Use that entry when the drivers and suites are added.
+The existing `tests/test_harness_conformance.py::test_adapter_v0_offline` is
+the CI entry for required adapter conformance, including the shared contract
+suite. It requires `MOLT_KERNEL_BIN` pointing to a fault-injection kernel build.
 Required L1/L2 coverage must run offline with `PYTHONDONTWRITEBYTECODE=1` and
-zero skips. L3 is separately opt-in, and L4 remains blocked. No CI workflow
-edit is needed. This batch adds only the shared foundation tests, which can be
-run using the command in the [adapter README](../../adapters/README.md).
+zero skips. L3 is separately opt-in, and L4 remains blocked. Run the entry
+using the command in the [adapter README](../../adapters/README.md).
+
+## Implementation status
+
+| Level | OpenCode v0 | Codex v0 |
+| --- | --- | --- |
+| L1 | 7/7 groups | 7/7 groups |
+| L2 | 20/20 cases | 20/20 cases |
+| L3 | 0/3 (opt-in, blocked) | 0/3 (opt-in, blocked) |
+| L4 | blocked | blocked |
+
+`molt_execution_id` never appears in adapter v0 records.

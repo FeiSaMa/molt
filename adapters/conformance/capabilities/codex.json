@@ -1,5 +1,14 @@
 {
   "note": "These are the ten adapter semantic capabilities. This is not the 12-item native lifecycle matrix.",
+  "adapter_evidence": {
+    "adapter_revision": "v0",
+    "l1_groups": 7,
+    "l2_cases": 20,
+    "l3": "blocked_opt_in",
+    "model_calls": 0,
+    "activation": false,
+    "evidence": "docs/operations/harness-adapters.md"
+  },
   "capabilities": [
     {
       "capability_id": "C1",

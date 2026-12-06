@@ -17,6 +17,22 @@ The project configuration uses `workspace`, `edits`, `exports`, and `files`. The
 
 The lifecycle reads the CLI version, begins an edit, saves the fixed synthetic state, reads the pinned tree, begins another edit, replaces the edit file with distinct unsaved bytes, advances generation through `molt version branch`, confirms the expected stale-generation save error, asserts that the stale save kept the unsaved bytes, then runs `project recover` and asserts the unsaved bytes are still present. The version branch command deliberately makes the second project edit stale. A save that is stale or a recovery with no pending broker intent must not dispatch another commit.
 
+## Adapter v0 offline entry
+
+The [adapter v0 contract](adapter-v0-contract.md) is the sole authority for
+adapter semantics. The separate offline entry
+`tests/test_harness_conformance.py::test_adapter_v0_offline` runs the required
+L1/L2 suites in `adapters/opencode/tests` and `adapters/codex/tests` plus the
+shared contract suite in `adapters/conformance/tests`. It requires
+`MOLT_KERNEL_BIN` pointing to a fault-injection build of `molt-kernel` and zero
+skips. It uses synthetic harnesses and the real kernel, with no harness
+binaries, network, or model calls. The Bash/Node synthetic kit remains available
+with its own lifecycle and record format.
+
+Adapter recovery requires an attributable original request ID from public CLI
+evidence. Without that ID the result remains `commit_unknown`. A `not_found`
+status is not permission to replay.
+
 ## Record schema
 
 | Field | Meaning |
@@ -37,7 +53,7 @@ Records contain synthetic identifiers and fixed test content. They omit timestam
 
 ## Unknown commit results
 
-This run does not inject a disconnect or other unknown commit result. The existing `tests/test_project_cli.py::test_project_recovers_lost_reply_with_release_kernel` and `tests/test_project_cli.py::test_project_recovers_exact_request_and_retains_later_edits` cover the CLI/broker recovery path using the original request ID. A real harness must retain and query or recover with the same request ID. It must not blindly retry with a new ID.
+This run does not inject a disconnect or other unknown commit result. The existing `tests/test_project_cli.py::test_project_recovers_lost_reply_with_release_kernel` and `tests/test_project_cli.py::test_project_recovers_exact_request_and_retains_later_edits` cover the CLI/broker recovery path using the original request ID. A real harness may query or recover only with an attributable original request ID from public CLI evidence. Without that ID the result remains `commit_unknown`. A `not_found` status does not authorize replay, and blindly retrying with a new ID is forbidden.
 
 ## Reuse by an external Harness
 
