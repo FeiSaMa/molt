@@ -160,11 +160,22 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
     if os.path.lexists(record_path):
         record.load(record_path)
         raise AdapterError("dispatch_unknown", "original attempt already recorded")
+    # Bind the caller's claim to its record so an absent original is distinct
+    # from a contender trying another record path. The pin claim stays shared.
+    record_intent = {"attempt": digest, "record_path": str(record_path.resolve())}
     try:
         claim.acquire(pin_claim, owner_token, intent)
         if claim_path != pin_claim:
-            claim.acquire(claim_path, owner_token, intent)
+            claim.acquire(claim_path, owner_token, record_intent)
     except claim.ClaimHeld:
+        if claim_path != pin_claim:
+            try:
+                original = claim.load(claim_path)
+            except (OSError, ClaimError):
+                pass
+            else:
+                if original["intent_digest"] == claim.intent_digest(record_intent):
+                    record.load(record_path)
         raise AdapterError("dispatch_unknown", "claim held") from None
     except ClaimError:
         raise AdapterError("dispatch_unknown", "claim unavailable") from None
@@ -190,6 +201,8 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
     except OSError:
         raise AdapterError("record_invalid", "cannot reserve record path") from None
     record.write(record_path, data)
+    if os.environ.get("MOLT_ADAPTER_CRASH_BEFORE_SEND") == "1":
+        os._exit(9)  # Synthetic fault injection after durable intent publication.
     dispatch, result = data["dispatch"], data["result"]
     try:
         with tempfile.TemporaryDirectory(prefix="fixture-home-", dir=claim_path.parent) as home:
@@ -315,8 +328,10 @@ def _check_grant(proposal, grant):
     return stage
 
 
-def commit(cli, proposal, grant) -> dict:
+def commit(cli, proposal, grant, *, allow_replay: bool = False) -> dict:
     """Submit one approved write, preserving original guards and verifying the receipt."""
+    if allow_replay is not False:
+        raise AdapterError("commit_not_authorized", "local replay is unavailable in adapter v0")
     stage = _check_grant(proposal, grant)
     try:
         with tempfile.TemporaryDirectory(prefix=".opencode-write-", dir=stage.parent) as directory:
@@ -408,14 +423,21 @@ def query_local_write(cli, *, state_id, original_id: IdentityRef, grant) -> dict
     supplies no authority to verify staged bytes, recover, or replay.
     """
     if (not isinstance(original_id, IdentityRef) or original_id.field != "molt_kernel_request_id"
-            or not _opaque(original_id.value) or not _opaque(state_id) or not isinstance(grant, dict)
+            or not _opaque(original_id.value)):
+        raise AdapterError("commit_not_authorized", "query grant does not cover the original local write")
+    return query_only(cli, original_id.value, state_id=state_id, grant=grant)
+
+
+def query_only(cli, request_id: str, *, state_id: str, grant: dict) -> dict:
+    """Query a caller-attributed ID with a matching grant, without write authority."""
+    if (not _opaque(request_id) or not _opaque(state_id) or not isinstance(grant, dict)
             or grant.get("kind") != "query" or not _opaque(grant.get("authorization_ref"))
-            or grant.get("molt_kernel_request_id") != original_id.value or grant.get("state_id") != state_id):
+            or grant.get("molt_kernel_request_id") != request_id or grant.get("state_id") != state_id):
         raise AdapterError("commit_not_authorized", "query grant does not cover the original local write")
     if cli.status().get("state_id") != state_id:
         raise AdapterError("commit_not_authorized", "workspace state identity changed")
-    status = cli.request_status(original_id.value).get("status")
-    return {"molt_kernel_request_id": original_id.value,
+    status = cli.request_status(request_id).get("status")
+    return {"molt_kernel_request_id": request_id,
             "request_status": status if status in ("committed", "not_found") else "unknown",
             "scope": "query_only"}
 

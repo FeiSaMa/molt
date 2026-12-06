@@ -29,8 +29,59 @@ Identity issuers and lookup authority are defined in the [identity table](adapte
 OpenCode's `harness_request_id` is null because an original request identity has
 not been verified. Session and item IDs are separate handles.
 
-L1 covers seven groups with fakes and a local subprocess fixture. L2 real-kernel
-coverage is pending batch 2b. L4 is blocked. Native capability claims are
-unverified, including actual input consumption, original-ID query, idempotent
-replay, confirmation of non-dispatch, effective cancellation, and live
-reattachment. External business results and exactly-once effects are unverified.
+## Conformance coverage
+
+L1 covers seven groups with fakes and a local subprocess fixture. L2 exercises
+20 required cases through the public `molt version` CLI against a real kernel
+with synthetic workspace data and a local stub transport. L3 no-turn and
+fixture-turn verification and L4 remain blocked. Native OpenCode input
+consumption, original-ID query, idempotent replay, confirmation of non-dispatch,
+effective cancellation, and live reattachment remain unverified. External
+business results and exactly-once effects are unverified.
+
+Run the L2 cases and catalog manifest check from the repository root:
+
+```sh
+CARGO_NET_OFFLINE=true cargo build -p molt-kernel --features fault-injection
+MOLT_KERNEL_BIN=target/debug/molt-kernel PYTHONDONTWRITEBYTECODE=1 \
+  uv run --offline --no-sync --python 3.12.13 python -m pytest -q \
+  adapters/opencode/tests/test_l2.py -p no:cacheprovider
+```
+
+Reads:
+
+- `later_workspace_edit.pin_then_move_active`
+- `missing_snapshot.missing_pin`
+- `corrupt_input.corrupt_pin`
+
+Writes:
+
+- `normal_execution.authorized_commit_with_deletion`
+- `commit_conflict.original_guards_rejected`
+- `normal_execution.no_grant`
+- `normal_execution.mismatched_grant`
+- `normal_execution.staged_bytes_changed_after_approval`
+
+Dispatch:
+
+- `repeated_adapter_invocation.sequential_repeat`
+- `repeated_adapter_invocation.concurrent_repeat`
+- `repeated_adapter_invocation.crash_before_send`
+- `repeated_adapter_invocation.crash_after_send_before_id`
+- `adapter_restart.missing_record`
+- `adapter_restart.corrupt_record`
+- `dispatch_rejected.fresh_id_bypass_denied`
+
+Results:
+
+- `lost_response.harness_accepted_response_dropped`
+- `lost_response.local_fault_attributable_id`
+- `lost_response.local_receipt_lost_no_attributable_id`
+- `lost_response.known_id_parameters_missing`
+- `result_unavailable.harness_completed_result_unavailable`
+
+An independently attributed local request ID can be checked through the
+adapter's Python `query_only` API with a matching query grant. The grant only
+permits status lookup. Adapter v0 refuses replay. The test-only
+`MOLT_ADAPTER_CRASH_BEFORE_SEND=1` environment variable exits the adapter after
+it durably records dispatch intent and before any transport invocation.

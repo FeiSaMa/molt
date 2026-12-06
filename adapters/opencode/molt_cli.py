@@ -10,10 +10,33 @@ from pathlib import Path
 
 from .errors import AdapterError
 
+_FAILURE_CODES = {2: "input_unavailable", 3: "commit_conflict", 4: "commit_unknown"}
+_FAILURE_DETAILS = {
+    "input_unavailable": "molt CLI validation failed",
+    "commit_conflict": "molt CLI reported a conflict",
+    "commit_unknown": "molt CLI requires recovery",
+    "molt_cli_error": "molt CLI failed",
+}
+_REQUEST_ID = r"([A-Za-z0-9._:-]{1,128})"
+_NEEDS_RECOVERY = re.compile(rf"error: request {_REQUEST_ID} needs recovery\n?")
+_PENDING_REQUEST = re.compile(
+    rf"error: pending request {_REQUEST_ID}; query request-status or run recover\n?"
+)
+
+
+def classify_failure(rc: int, stderr: str) -> tuple[str, str | None]:
+    """Classify CLI failure and parse a reported ID without assigning ownership."""
+    code = _FAILURE_CODES.get(rc, "molt_cli_error")
+    if rc == 4:
+        reported = _NEEDS_RECOVERY.fullmatch(stderr) or _PENDING_REQUEST.fullmatch(stderr)
+        if reported:
+            return code, reported[1]
+    return code, None
+
 
 class MoltCLI:
-    def __init__(self, executable: str, workspace: Path, timeout: float = 30):
-        self.executable = executable
+    def __init__(self, executable: str | Path, workspace: Path, timeout: float = 30):
+        self.executable = os.fspath(executable)
         self.workspace = Path(workspace).resolve()
         self.timeout = timeout
 
@@ -29,24 +52,16 @@ class MoltCLI:
         except (OSError, subprocess.TimeoutExpired):
             raise AdapterError("molt_cli_error", "molt CLI invocation failed") from None
         if result.returncode not in expect:
-            code, detail = {
-                2: ("input_unavailable", "molt CLI validation failed"),
-                3: ("commit_conflict", "molt CLI reported a conflict"),
-                4: ("commit_unknown", "molt CLI requires recovery"),
-            }.get(result.returncode, ("molt_cli_error", "molt CLI failed"))
+            code, reported_id = classify_failure(result.returncode, result.stderr)
             facts = {"returncode": result.returncode}
-            # Only this exact diagnostic attributes the ID to the current write.
-            # An unrelated pending request diagnostic never supplies attribution.
-            needs_recovery = re.fullmatch(
-                r"error: request ([A-Za-z0-9._:-]{1,128}) needs recovery\n?", result.stderr,
-            )
-            if code == "commit_unknown" and argv[3:4] == ["commit-files"] and needs_recovery:
-                facts["molt_kernel_request_id"] = needs_recovery[1]
+            # A pending request from an earlier write does not belong to this call.
+            if reported_id and argv[3:4] == ["commit-files"] and _NEEDS_RECOVERY.fullmatch(result.stderr):
+                facts["molt_kernel_request_id"] = reported_id
             if code == "commit_conflict":
                 for stale in ("stale generation", "stale branch head"):
                     if result.stderr.strip() == f"error: {stale}":
                         facts["diagnostic"] = stale
-            raise AdapterError(code, detail, facts)
+            raise AdapterError(code, _FAILURE_DETAILS[code], facts)
         return result
 
     def version_profile(self) -> dict:
@@ -84,7 +99,9 @@ class MoltCLI:
         return self._json("export", "--into", str(Path(into).absolute()), "--", snapshot)
 
     def commit_files(self, root: Path, manifest: Path, branch: str,
-                     expect_generation: int, expect_head: str) -> dict:
+                     expect_generation: int, expect_head: str, *, allow_replay: bool = False) -> dict:
+        if allow_replay is not False:
+            raise AdapterError("commit_not_authorized", "local replay is unavailable in adapter v0")
         if (type(expect_generation) is not int or expect_generation < 1
                 or not isinstance(expect_head, str) or not expect_head or expect_head.startswith("-")
                 or not isinstance(branch, str) or not branch or branch.startswith("-")):
