@@ -217,3 +217,130 @@ See the related contracts for [Version CLI and isolated OpenCode setup](version-
 - caller-mediated commit：授权调用方（非模型）把已校验对象写入活动 edit 的 `trial-result.json`，`project preview` 显示 `add`，`project save --reason 'OpenCode synthetic trial' --reason-source 'harness-conformance'` 成功；generation 由 1 增至 2，snapshot `dbd0b4a21c5aeef916f4262e0fa2d4e892f23afadbfd5278dd2a8fa18760db18`，event `sha256:68841eab2ea0a75be2adb70dc18cf7576054015bfa27ead3ed8ad3ca4942739d`；原 request ID `synthetic-versions-744d01fc-5a4e-4436-81a1-219b4b33f199` 的 `request-status` 为 committed，`audit` 理由匹配。新固定树的 `trial-result.json` 与模型最终文本逐字节一致，旧 A 树不变。此前一次 caller-side 路径纠错产生 `changed:false` 且没有 `generation.commit`，随后才是唯一一次预期提交。
 - 限定：这是一次 local-CLI/caller-mediated 模型读取与调用方提交，不是 OpenCode native submit/recovery，也不是 `execution_input_attestation`；本节的十行能力矩阵保持「未验证」。未使用 Codex、外部账号、付费 provider、业务写入或 CI，未重试 OpenCode。
 - 证据：`~/.local/state/molt/work/2026-12-05-harness-submit-recovery/d5/`（0700）及 `raw/`；原始 NDJSON/stderr、bwrap argv、路由/设备、快照、save/status/audit 与 teardown 记录均为私有 0600 文件。
+
+## 2026-12-05/06 post-#81：M3 勘误与 M2 原生生命周期严格隔离复跑
+
+本节记录 PR #81 合并后的 M3/M2 证据。**原始严格观察为 2026-12-05；provider-down 与独立 Verify 复跑于 2026-12-06 执行。** 版本、接口字段与输出均为对应运行当日观测（volatile）；下面两张是调查矩阵，不是正式 Adapter 能力矩阵。调查矩阵的 `supported` / `unsupported` 只覆盖所列证据类别与运行范围，不把任何正式能力行升级为「支持」。本节以严格隔离复跑 `e3-strict/SUMMARY.md`（SHA-256 `df8a55c2…416b60`）为主证据；`e3-rerun/`、`e3-opencode/`、`e3-codex/` 降为诊断观察，只用于定位历史观察与上一轮 E3 BLOCKED 引用，不再作为 `supported` 的主证据。
+
+### 基线与证据类别
+
+- 基线：`origin/main` = `ef730abdff5ec005801f0098f2375fecef7efd94`（PR #81 squash merge；tree `a44275410c33821f2867b6aaf06d81dba1cf69b7`；PR CI run `47518165272`、main run `47518683351`，6/6 green，均由任务基线提供）。运行证据在本机 HEAD `f211a7147ff17a0babc30d847ad3f48de541dd46` 上取得；本地核对该 HEAD 与 `ef730ab` 的 tree 相同（`git rev-parse HEAD^{tree} origin/main^{tree}` 均为 `a4427541…`）。
+- 无模型基线（E1/E2）：kernel 构建 exit 0；严格 harness `7 passed / 0 skipped`；相关套件 `31 passed`；未调用模型（`no-model/SUMMARY.md` §1–§2）。
+- 证据根：`~/.local/state/molt/work/2026-12-05-phase1-post81/`。下文 `e3-strict/`、`e3-rerun/`、`e3-opencode/`、`e3-codex/`、`no-model/`、`m3/`、`m3-erratum/` 均相对于该目录。主证据为 `e3-strict/SUMMARY.md`；`e3-rerun/` 之前是主证据、现降为诊断观察；`e3-opencode/`、`e3-codex/` 仅作诊断观察。
+- 执行端与运行制品：
+  - OpenCode `v2.4.4`，`/usr/bin/opencode`，sha256 `1224552c2037c231e7a1647b6b08e6ac9060178e0ee4e2446c3c13116b581058`（`e3-strict/raw/host-selfcheck-*.json`、`e3-strict/out/*/run.json`）。
+  - Codex `codex-cli 0.174.0-alpha.17`（alpha 预发布），`/usr/local/bin/codex` → `/usr/lib/chatgpt/resources/codex`，sha256 `e18b4d036fcb5e49b978d31846234eb4090ebc71dfb22db6b4bfe914a23af670`（`e3-strict/raw/host-selfcheck-*.json`、`e3-strict/out/*/run.json`）。
+  - `llama-server` 为 `/usr/lib/llama.cpp-vulkan/llama-server`，sha256 `3d86ec8664937c55c48007e47acc48b6deb6ee5654eb3029215f193aee330df5`；模型 `qwen3.5-9B-Q4_K_M.gguf`，sha256 `02d45dc1cf451ba2475ac33b301c2dd8f985abe4c182ce04a1f2f5bf0260278d`（`e3-strict/raw/host-selfcheck-*.json`、`e3-strict/out/*/run.json`）。
+- 证据类别（严格区分）：
+  - **OpenCode E3**：真实本地模型 + OpenCode v2.4.4 原生 HTTP API；严格隔离配置见下（`e3-strict/SUMMARY.md` §1、§2.1）。
+  - **Codex E2s**：真实 Codex 二进制 + 最小合成 Responses provider（Python stdlib，非模型；provider 的 `/project` 为空 tmpfs），只证明 Codex 协议与生命周期（`e3-strict/SUMMARY.md` §1、§2.2）。
+  - **Codex E3 BLOCKED**：沿用上一轮证据（需复核）：llama.cpp `/v1/responses` 非流式与流式均 HTTP 200，但 `qwen3.5-9B-Q4_K_M.gguf` 的 chat 模板抛 `Jinja Exception: System message must be at the beginning`（HTTP 500），Codex 重试 5 次后 `turn.status=failed`；未取得模型消费证据（`e3-strict/SUMMARY.md` §4 引用 `e3-codex/run-e3-model/02-llama.log`）。
+
+### 严格隔离控制（e3-strict）
+
+- 外层 bwrap + 内嵌 `unshare -Urn`；outer/provider/harness 的 mount namespace 与 pid namespace 三三互异；三者共享同一 netns，且该 netns 与宿主不同。
+- `/private`、`/scratch` 在所有角色均为 tmpfs；provider 的 `/project` 是空 tmpfs，`/proc/1/root/project` 也为空。
+- harness 的 `/project` 为只读：可读 seed（sha256 与宿主合成 A 一致），写探针失败。
+- 所有角色的 `/out` 均不存在；证据只由宿主侧 projector 在投影后写入，沙箱不绑定 `/out`。
+- 整个试验树在 `memory.swap.max=0` 的 scope 内；core limit 0；清理后无试验进程残留，四个试验端口均 free。
+- 证据：`out/audit.json`（`outer_provider_harness_mount_ns_distinct`、`outer_provider_harness_pid_ns_distinct`、`one_netns_for_sandbox`、`netns_differs_host`、`provider_project_empty`、`harness_project_ro`、`harness_seed_readable_sha_matches_host`、`out_absent_everywhere`、`swap_max_zero_for_tree`、`core_limit_zero`）、`out/*/selfcheck-*.json`、`out/cleanup.json`。
+
+**provider-down 明确失败**：provider 不启动时，OpenCode 出现 `connection_error` / `provider.transport`（330ms，5 次 retry，30s 时 session 仍 running，`terminal_failure=false`）；Codex 出现 `error_notification` / `responseStreamDisconnected`（3059ms，3s 后 turn 仍 inProgress，`terminal_failure=false`）。两端均无其他 provider 连接、无成功终态、无回落；listeners 仅 harness，provider 端口无监听；清理后全 free。**这是连接层明确失败，不是会话 / turn 终止性失败。** 证据：`e3-strict/out/provider-down-audit.json`、`e3-strict/out/opencode/provider-down-explicit.json`、`e3-strict/out/codex/provider-down-explicit.json`。独立 Verify v5 已在新 trial root / 挂载域复跑 10 行与 provider-down，均通过；证据根 `~/.local/state/molt/work/2026-12-05-phase1-post81/verify-m2/`。
+
+### OpenCode 原生生命周期调查（12 项，E3）
+
+状态只取 `supported` / `unsupported` / `unverified` / `not_applicable` 之一；`supported` 均写明范围。证据指向 `e3-strict/SUMMARY.md` §2.1 与 `out/opencode/` 的逐行投影。
+
+| # | 调查项 | 状态 | 范围与证据 |
+| --- | --- | --- | --- |
+| 1 | 创建 session / 身份 | supported | E3：显式 `ses_...` 创建；服务端返回 id 与新连接 `GET /api/session/{id}` 重读一致（各 20 字符）。session 对象不是执行请求 D。范围限该 server 进程与本轮版本。§2.1；`out/opencode/OC-1.json`。 |
+| 2 | 派发 / 固定树读取 | supported | E3：prompt 不含 seed（只存 sha256/长度）；`read` 工具 `path=/project/seed.txt`、`status=completed`、工具输出含 seed；最终文本含 seed（sha256 `a5c7d56f…`，50 字节）；合成固定树 ≠ molt Snapshot，也不是 attestation。范围限本轮合成输入。§2.1；`out/opencode/OC-2.json`。 |
+| 3 | 状态 | supported | E3：同一 session/assistant；started=1 / succeeded=1 / failed=0；运行中 `/api/session/active` 与终态可关联；事件顺序 started→succeeded。范围限该 server 进程。§2.1；`out/opencode/OC-3.json`。 |
+| 4 | 结果取回 | supported | E3：按服务端 assistant id 取回；两次新连接 body sha 相同；按原请求 id 只取回 user，不提及 assistant。范围限该 server 进程。§2.1；`out/opencode/OC-4.json`。 |
+| 5 | 原生提交 | not_applicable | E3 的 reader agent 为 `shell=deny`、`edit=deny`（§2.1），本轮没有原生 molt commit；提交由 caller / Adapter 经 molt 公开 CLI 完成，属 E4（本轮未测）。 |
+| 6 | 提交冲突 | unverified | strict 本轮未复测；历史诊断观察仅有 409 message conflict，不是 molt commit / stale 冲突。`e3-rerun/SUMMARY.md` §3.5（诊断）。 |
+| 7 | 按原请求查询 | unverified | 按原请求 id 只回 user、不取回结果；只有服务端 assistant id 能取回。§2.1、§4；`out/opencode/OC-4.json`。 |
+| 8 | 同请求幂等重放 | unverified | 未测在途 / 丢回执；仅完成后消息层观察保留为 `e3-rerun` 诊断（原 durable user item、消息集合与推理计数不变、no-op execution 事件对），不代表恢复。§4；`e3-rerun/SUMMARY.md` §3.4（诊断）。 |
+| 9 | 确认未发出 | unverified | 本轮未测；无原生「未发出」权威事实。 |
+| 10 | 取消 | supported | E3：中断前已运行且出现 firstToken；HTTP 200、interrupted=true、同 session `session.execution.interrupted`；终态 assistant `error.type=aborted` / `finish=error`；按 assistant id 重读成功；终态后 2s 事件计数不变；“完成先到”对照仍 completed，interrupt 返回 false。不以 ACK 代替有效终态。范围限该 server 进程。§2.1；`out/opencode/OC-10.json`。 |
+| 11 | 输入身份证明 | unverified | read 工具事件、工具输出含 seed、最终文本含 seed 均为端侧记录，不是 `execution_input_attestation`。§2.1、§4；`out/opencode/OC-2.json`（旁证）。 |
+| 12 | 断线恢复 | unverified | 未测在途断线；完成后新连接重读不算恢复。§4；`out/opencode/OC-4.json`（仅完成后重读）。 |
+
+### Codex 原生生命周期调查（12 项，E2s）
+
+Codex E3 未达成，故本表除特别注明外均为 E2s（真实二进制 + 合成 provider，非模型消费）。证据指向 `e3-strict/SUMMARY.md` §2.2 与 `out/codex/` 的逐行投影；E3 BLOCKED 为上一轮引用，需复核。
+
+| # | 调查项 | 状态 | 范围与证据 |
+| --- | --- | --- | --- |
+| 1 | 创建 thread | supported | E2s：同一 app-server 两次 `thread/start` 得到两个独立 thread id；`thread/read` 重读各自一致；初始 turns=0；无跨 thread 混线。范围仅 app-server + 合成 provider（非模型）。§2.2；`out/codex/CX-1.json`。 |
+| 2 | 派发 / 固定树读取 | unverified | E3 BLOCKED，未取得模型消费；本轮未用真实模型跑 Codex E3。§4。 |
+| 3 | 状态 | supported | E2s：同一 turn id；`turn/start` 返回 inProgress，运行中 `thread/read`=inProgress，终态 read=completed；未使用旧 E3 failed 记录。范围仅 app-server + 合成 provider。§2.2；`out/codex/CX-3.json`。 |
+| 4 | 结果取回 | supported | E2s：按服务端 thread ID 由 `thread/read` 与 `thread/turns/list` 拉取历史，再用返回的 turn ID 定位目标 turn；items `[userMessage, agentMessage]`；读取前后 turn 数不变（无新 turn）。范围仅 app-server + 合成 provider。§2.2；`out/codex/CX-4.json`。 |
+| 5 | 原生提交 | not_applicable | 无原生 molt commit；文件写入或 Git 操作不等于 molt 提交，E2s 没有提交路径。 |
+| 6 | 提交冲突 | unverified | 未产生 molt 提交，未触发冲突路径。 |
+| 7 | 按原请求查询 | unverified | 仅服务端 thread/turn id 可检索；未用调用方原请求 id 取得结果；`exec resume` 追加新 turn，不是原请求查询。§2.2、§4；`out/codex/CX-4.json`。 |
+| 8 | 同请求幂等重放 | unverified | 三组观察保留为 `e3-rerun` 诊断（无键空闲→新 turn；同键活动→同 turn id 但追加 user item；同键空闲→新 turn + 新 user item）；strict 未复测，重放语义未定，Adapter 不得依赖重放。§4；`e3-rerun/SUMMARY.md` §4.1–§4.3（诊断）。 |
+| 9 | 确认未发出 | unverified | 本轮未测。 |
+| 10 | 取消 | supported | E2s：已收到 `turn/started` 后中断；有效终态 `interrupted`；受理与终态分开；完成先到对照 interrupt 返回 `-32600` 且仍 completed；中断 turn 数 1→2，只多目标 turn，无额外 turn。范围仅 app-server + 合成 provider。§2.2；`out/codex/CX-10.json`。 |
+| 11 | 输入身份证明 | unverified | 未测；合成 provider 输出不是模型消费证据。§4。 |
+| 12 | 断线恢复 | supported | E2s：c1 慢 turn 中断开（hard close）；c2 `initialize` + `thread/resume` 时同一 turn 仍 inProgress；完成通知在 c2 到达；turn 数 4→4，无新 turn；不宣称跨 server、重放或按原请求 D 恢复。范围仅 app-server + 合成 provider。§2.2；`out/codex/CX-12.json`。 |
+
+`CX-12` 的 resume 回放不当作实时事件；判据是 resume 时同一 turn 仍 inProgress 且完成通知随后在 c2 到达。`CX-10` 的完成先到对照使用另一个 fast turn，interrupt 被拒后仍 completed。
+
+### 12 项到规范矩阵与 Phase 1 的映射
+
+**这是计划/缺口映射，不是通过记录。** 两端的正式十行矩阵仍未验证；Phase 1 的 P读 / P提 / P错 / P未 仍未通过。C1–C10 指规范十行：C1 固定读、C2 指针移动仍读、C3 缺损拒绝、C4 输入证明、C5 本地提交、C6 冲突、C7 原请求查询、C8 幂等重放、C9 确认未发、C10 取消。A3–A5 见 [adapter contract](../research/adapter-contract.md)：A3 原请求身份与查询、A4 冲突、A5 能力边界。
+
+| # | 12 项 | 规范十行 C | A3–A5 | Phase 1 | 两端 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 创建 session / thread | — | A3 身份（辅） | — | 两端 id 都是执行端身份，不替代原 request ID。 |
+| 2 | 派发 / 固定读 | C1–C3 | A5 输入边界 | P读 / P错（仅固定读部分；缺损拒绝未测） | OpenCode 有 E3 合成树模型读取；Codex E3 BLOCKED，只有 E2 沙箱读。 |
+| 3 | 状态 | C7（辅） | A3 | P未（辅） | OpenCode 有 assistant 时间 / active；Codex 有 turn.status / read / list。 |
+| 4 | 结果取回（服务端 id） | C7（辅） | A3 | P未（辅） | OpenCode 按 assistant id；Codex 按 thread ID 拉历史，再用返回的 turn ID 定位。 |
+| 5 | 原生提交 | C5 | A3 本地身份 | P提（未测） | 两端都无原生 molt commit。 |
+| 6 | 提交冲突 | C6 | A3 / A4 | P错（未测） | 两端均未产生 molt 提交。 |
+| 7 | 按原请求查询 | C7 | A3 / A5 | P未（unverified） | OpenCode 调用方 id 仅回 user item；Codex 未用原请求 id。 |
+| 8 | 幂等重放 | C8 | A3–A5 | P未（unverified） | OpenCode 仅完成后重发；Codex 重放语义未定。 |
+| 9 | 确认未发 | C9 | A3 / A5 | P未（unverified） | 两端本轮未测。 |
+| 10 | 取消 | C10 | A5 | 额外能力（supported 仅限已列范围） | OpenCode interrupt + 事件 / 终态；Codex turn/interrupt + interrupted。 |
+| 11 | 输入证明 | C4 | A5 | P读附加（unverified） | 两端均无 `execution_input_attestation`。 |
+| 12 | 断线恢复 | C7 / C8 | A3 / A5 | P未（OpenCode unverified；Codex 仅运行中重连支持） | OpenCode 仅完成后重读；Codex 运行中重连支持，不宣称重放。 |
+
+两端 a/b/c 接入级未知结果与 LK 均未验证；不得把本表当作通过记录。
+
+### 接入级未知结果缺口
+
+两端的原生观察都没有覆盖接入级未知结果恢复：a) 仅查询、b) 仅获准恢复、c) 无路径即停，三种处置均未验证；同一接入的 LK（本地 molt 提交故障恢复）也未验证。`request-status` 可能推进 kernel 恢复，但那是 kernel 侧恢复，不是 Harness 恢复。不得把上述原生观察当作接入级未知结果恢复已通过的证据。
+
+### 实施决策
+
+| 缺口 | 主处置 | 理由 | 未来验证 |
+| --- | --- | --- | --- |
+| OpenCode 查询 / 重放 | 本轮不实现 Adapter | 按原请求查询 unverified（仅服务端 assistant id 可取回结果）；strict 未复测重放，仅保留 `e3-rerun` 诊断的完成后重发观察；取消有 supported 观察，但没有 Adapter 修订与消费者。 | 绑定具体 Adapter 修订后做 conformance；不新增通用抽象。 |
+| OpenCode att / 未发出 / 跨进程 | 保留 unverified | read 事件与 seed 命中不是 attestation；strict 仍只覆盖单个 server 进程，完成后重读不当作恢复。 | 不升级正式矩阵；跨进程 / 重启与在途断线语义另立实验。 |
+| Codex 重放语义 | 保留 unverified；Adapter 不得依赖重放 | strict §4 将 #8 保持 unverified；三组观察保留为 `e3-rerun` 诊断（无键空闲→新 turn；同键活动→同 turn id 但追加 user item；同键空闲→新 turn + 新 user item），不足以定义调用方重放语义。 | 在获准且已验证的查询/恢复路径之前保持 `unknown` 并停止后续派发；取消须单独授权并确认原目标终态。不得把 turn id 查询或 interrupt 当作默认未知结果处理路径。 |
+| Codex 无原生提交 | Adapter / caller 经 molt 公开 CLI 提交 | Codex 没有原生 molt commit 语义。 | 在 E4 验证 caller-mediated commit 与恢复。 |
+| Codex E3 模型消费 | 保留 unverified / BLOCKED | provider / 模型模板不接受 Codex 的输入布局；E3 BLOCKED 沿用上一轮证据，需复核。 | 若后续需要，做 provider 侧模板兼容或换模型，另立实验。 |
+| 接入级未知结果恢复 | 保留 unverified | 两端 a/b/c 与 LK 均未验证；原生观察不能替代接入级证据。 | E4 专项实验。 |
+| 正式 Adapter 十行矩阵 | 保持不变（仍为未验证） | 本轮只做调查矩阵，不构成 Adapter 修订。 | 需 Adapter 修订与对应 conformance 证据才升级。 |
+| kernel / schema / protocol | 不变 | 以上证据不支持任何契约或存储变更。 | 不提议变更。 |
+
+### M3 独立试用候选状态（ef730ab）
+
+- 制品：`molt-harness-submit-recovery-ef730ab.tar`，SHA-256 `0498311437199e88f3a70ed0ecad19ee3737bec7223f1c9a245dc97f11903e48`，3,491,840 bytes，296 个成员（顶层 `molt/`），无 execution-todo 条目；`git get-tar-commit-id` 为 `ef730abdff5ec005801f0098f2375fecef7efd94`。
+- 首次按公开材料（`docs/operations/project-quickstart.md` archive 段 + quickstart）执行：卡在解包后。archive 段不含 `uv sync` / `cargo build` / demo 调用命令；唯一构建命令在 “From source” 段但以 `git clone` 开头；Node 段依赖上方 demo 块导出的变量。首次记录为 `needs_maintainer_intervention: yes`（本机首次路径记录）。
+- 勘误：在公开 quickstart 的 archive 段收敛为一个接收者块，按「校验 → 解包 → 构建 → Bash → Node 交接」串起公开路径；前置条件、空缓存联网、短 `TMPDIR` 与「接收者仅持 tar」校验均在该块内，并保留独立的制作者/Verify `git archive` 再生块。**勘误即 `docs/operations/project-quickstart.md` 的 archive 段（公开文档），不是私有证据目录。**
+- 包外功能复跑：只用 tar + 公开 archive 段，在全新私有 `HOME` / `XDG` / uv / Cargo 缓存中执行；Bash demo exit 0，Node reader exit 0；`needs_maintainer_intervention: no`。
+- 维护者接收者视角复跑：只用 tar + `SHA256SUMS` + 公开接收者块，在全新无凭据、空缓存环境中执行；Bash demo exit 0，Node reader exit 0。该结果作为诊断证据保留，不等同于独立参与者试用。
+- M3：**维护者以接收者视角，仅用 tar + 公开接收者块在全新空缓存环境完成 A2（正向 exit 0；篡改 tar / 错误 SHA256SUMS 均 exit 1 且未解包）；状态 `ready_for_independent_trial`。这不等于独立参与者试用，参与者反馈尚未取得；M3 未 DONE。**
+- 参与者反馈：尚未取得；本轮不标 M3 DONE，也不代填 `docs/operations/independent-trial.md` 的结论。
+
+### 限制与 volatile
+
+- 版本号、接口字段、事件名与输出结构以对应运行日期为准，跨版本可能变化；引用时按 volatile 处理。
+- E2s 只证明 Codex 的协议与生命周期，不证明模型消费；E3 BLOCKED 也不证明 Codex 不能消费任何模型。
+- OpenCode 的 `supported` 结论（session 创建、固定树读取、状态、按服务端 assistant id 取回、取消）限单个 server 进程；按原请求查询、重放、断线恢复为 unverified，不得外推到跨进程、跨机器或 server 重启。
+- **harness 出站限制的边界**：harness 未做逐端口 syscall 白名单；其出站仅被限制在“只有 lo、没有默认路由、只有本试验两个 listener”的独立 netns 内。provider 的主动 `connect` 已由 seccomp 拒绝（EPERM，探针 errno=1）；若验收要求 harness 也具备逐端口 syscall 白名单，该项仍未证实，应视为限制而不是已证明能力。`e3-strict/SUMMARY.md` §4。
+- **独立失败投影哨兵**：合成子进程 exit 42 与 SIGTERM signal 15 均被保留；哨兵原文在证据树 0 命中，`raw_persisted=false`，非 UTF-8 输入不崩溃。该负对照经独立 M2 复跑实际使用的 `verify-m2/raw/scripts/host_launch.py` projector/failure_projection 路径（:193/:398）执行；exit 42、signal 15、`sentinel_hits=0`、`scan_exit_code=1`、`scan_error=false`、`raw_persisted=false`。证据：`verify-m2/out/projection-sentinel/audit.json`、`verify-m2/out/projection-sentinel/02-search.log`。
+- `e3-strict` 是字段投影：不保留原始请求 / 响应 body 与模型输出文本；逐字节比较只对投影内记录的 sha256 成立。`e3-rerun` 仅作诊断参照，不作为 `supported` 主证据。
+- 本节不修改历史 D5 记录，也不改变正式 Adapter 十行矩阵或 Phase 1 完成条件；未提议 kernel / schema / protocol 变更。
