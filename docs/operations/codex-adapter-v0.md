@@ -90,8 +90,11 @@ molt CLI under caller authorization. L4 remains blocked.
 
 ## Opt-in Codex L3
 
-The [native probe](../../adapters/README.md#opt-in-native-l3-probes), separate from
-`probe-no-model`, uses `codex app-server` over WebSocket JSON-RPC. The run
-recorded fixture denial, fixture result, caller commit and stale conflict.
-Mandatory L3 remains blocked on complete descendant provider coverage. This
-run does not establish native input consumption, live recovery, or Codex E3.
+PR #83 merged at `9f1971200f79b9a2f42425ec335674deb600eba1`. The
+[native Codex L3 report](harness-adapters.md#2026-12-07-native-l3-probes)
+covers a separate `codex app-server` WebSocket JSON-RPC probe, not
+`probe-no-model`. The run recorded a fixture denial, fixture result, caller
+commit and stale conflict. Its overall verdict is BLOCKED (exit 3): there is no
+syscall-level descendant observer (`descendant_observer_unavailable`). Endpoint
+counts are diagnostics only. B7 is not accepted; independent Verify is pending.
+This run does not establish native input consumption, live recovery, or Codex E3.

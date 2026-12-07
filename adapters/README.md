@@ -28,6 +28,11 @@ MOLT_KERNEL_BIN=target/debug/molt-kernel PYTHONDONTWRITEBYTECODE=1 uv run --offl
 
 ## Opt-in native L3 probes
 
+PR #83 merged at `9f1971200f79b9a2f42425ec335674deb600eba1`. On the
+recorded L3 candidate, OpenCode and Codex each returned **BLOCKED (exit 3)**.
+B7 is not accepted; independent Verify is pending. See the
+[per-harness case results](../docs/operations/harness-adapters.md#2026-12-07-native-l3-probes).
+
 Run from the source checkout with a prepared Python environment, the public
 Molt CLI, and a fault-injection kernel build. Use a **new**, repo-external
 bundle path for each invocation. The flag grants writes only to a temporary
@@ -51,8 +56,10 @@ exit code and is expected in case `07`.
 
 These probes use a loopback-only network namespace and distinct role mount/PID
 namespaces. There is **no syscall-level port whitelist**. A fixture turn is
-not model consumption. The descendant observer is not available, so endpoint
-counters are diagnostic only. OpenCode `--mode local-model` is a separate,
-currently blocked scope; it requires `MOLT_OPENCODE_LOCAL_MODEL=1`, `--llama-bin`,
-and `--model` in addition to the regular probe gate. Codex E3 is not covered.
-See the [native L3 evidence and limitations](../docs/operations/harness-adapters.md#2026-12-07-native-l3-probes).
+not model consumption. There is no syscall-level descendant observer
+(`descendant_observer_unavailable`), so endpoint counts are diagnostics only
+and cannot establish zero provider traffic. The separate OpenCode
+`--mode local-model` supplement is BLOCKED: its transport is not implemented
+and no inference was attempted. The invocation requires
+`MOLT_OPENCODE_LOCAL_MODEL=1`, `--llama-bin`, and `--model` in addition to the
+regular probe gate. Codex E3 is not covered.

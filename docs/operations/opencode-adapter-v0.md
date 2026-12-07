@@ -45,10 +45,15 @@ not been verified. Session and item IDs are separate handles.
 
 L1 covers seven groups with fakes and a local subprocess fixture. L2 exercises
 20 required cases through the public `molt version` CLI against a real kernel
-with synthetic workspace data and a local stub transport. The separate
-[native L3 probe](../../adapters/README.md#opt-in-native-l3-probes) recorded fixture
-denial, fixture result, caller commit and stale conflict. Mandatory L3 is
-blocked on descendant provider coverage, and L4 remains blocked. Native OpenCode input
+with synthetic workspace data and a local stub transport. PR #83 merged at
+`9f1971200f79b9a2f42425ec335674deb600eba1`. The separate
+[native OpenCode L3 report](harness-adapters.md#2026-12-07-native-l3-probes)
+records a fixture denial, fixture result, caller commit and stale conflict.
+Its overall verdict is BLOCKED (exit 3): there is no syscall-level descendant
+observer (`descendant_observer_unavailable`). Endpoint counts are diagnostics
+only. B7 is not accepted; independent Verify is pending. The local-model
+supplement is BLOCKED: its transport is not implemented and no inference was
+attempted. L4 remains blocked. Native OpenCode input
 consumption, original-ID query, idempotent replay, confirmation of non-dispatch,
 effective cancellation, and live reattachment remain unverified. External
 business results and exactly-once effects are unverified.

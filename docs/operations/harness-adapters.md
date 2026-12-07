@@ -357,16 +357,16 @@ Codex E3 未达成，故本表除特别注明外均为 E2s（真实二进制 + �
 
 ## 2026-12-07 native L3 probes
 
-以下是本地候选 `676c033` 的探针观测，独立 Verify 待做，不修改上面的 D5 / post-#81 历史。
+PR #83 已合并至 `main`（squash commit `9f1971200f79b9a2f42425ec335674deb600eba1`），其源码树与原探针基线 `d10a523` 相同。以下是本地候选 `676c033` 的原始探针观测；rebase 后未复跑，不修改上面的 D5 / post-#81 历史。
 版本：OpenCode `v2.4.4`，Codex `0.174.0-alpha.17`。启动命令及实际镜像哈希在各证据包。
 
 | Harness | Probe verdict / exit | Case verdicts | Local model |
 | --- | --- | --- | --- |
-| OpenCode | BLOCKED / `3` | PASS `01`, `02`, `06`, `07`, `PROCESS-SUBSTITUTION`, `MISSING-BINARY`, `OBSERVER-MISSING`, `L3-INDEPENDENCE`; BLOCKED `00`, `03`, `04`, `05`, `RECORDER-CALIBRATION` | Supplement BLOCKED; no inference attempted |
+| OpenCode | BLOCKED / `3` | PASS `01`, `02`, `06`, `07`, `PROCESS-SUBSTITUTION`, `MISSING-BINARY`, `OBSERVER-MISSING`, `L3-INDEPENDENCE`; BLOCKED `00`, `03`, `04`, `05`, `RECORDER-CALIBRATION` | Supplement BLOCKED; transport not implemented, no inference attempted |
 | Codex | BLOCKED / `3` | PASS `01`, `02`, `06`, `07`, `PROCESS-SUBSTITUTION`, `MISSING-BINARY`, `OBSERVER-MISSING`, `L3-INDEPENDENCE`; BLOCKED `00`, `03`, `04`, `05`, `RECORDER-CALIBRATION` | E3 remains BLOCKED; not rerun |
 
 - `01` 是真实 harness 处理 fixture 拒绝；`02` 是 fixture 新 challenge 与原生答案、独立重读、持久 record 摘要一致；两者均非模型消费证据。
 - `06` 与 `07` 是 caller-mediated 的本地合成状态写入和真实陈旧冲突；`07` 的 Molt CLI exit `3` 与探针 exit `3` 含义不同。
-- `00` 观测到原生创建/重读；`03`–`05` 有发送/声明的本地记录。因缺少经过校准的后代 socket 观察器，endpoint 计数仅作诊断，不能声称全窗口 zero-provider 或 zero-provider delta。角色使用不同 mount/PID namespace、同一个隔离的回环网络；无系统调用端口白名单。
-- 证据：`~/.local/state/molt/work/2026-12-07-l3/{opencode-l3,codex-l3}/SUMMARY.md`；独立 Verify 待做；B7 不变。使用 [L3 命令](../../adapters/README.md#opt-in-native-l3-probes) 复跑。
-- 本地 `origin/main` 仍为 `9e15ef1`，未见 PR #83 合并。L3、PR 合并、M3 候选就绪、独立参与者反馈及 Phase 1 验收分别记录。M3 历史就绪状态不等于新制品复跑或独立参与者试用；参与者栏仍留空，Phase 1 仍为 DOING。正式 native C1–C10 能力行不升级。
+- `00` 观测到原生创建/重读；`03`–`05` 有发送/声明的本地记录。两端所有 BLOCKED 用例的原因都是 `descendant_observer_unavailable`：无系统调用级后代观察器，endpoint 计数仅作诊断，不能证明全窗口零 provider 流量或零增量。角色使用不同 mount/PID namespace、同一个隔离的回环网络；无系统调用端口白名单。
+- 证据：`~/.local/state/molt/work/2026-12-07-l3/{opencode-l3,codex-l3}/SUMMARY.md`；独立 Verify 待做；B7 尚未验收。复跑入口见 [L3 命令](../../adapters/README.md#opt-in-native-l3-probes)。
+- PR 合并、L3、M3 候选就绪、独立参与者反馈及 Phase 1 验收分别记录。M3 保持 `ready_for_independent_trial`；新制品接收者复跑另行记录，参与者栏仍留空。Phase 1 仍为 DOING，正式 native C1–C10 能力行不升级。
