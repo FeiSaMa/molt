@@ -213,7 +213,21 @@ using the command in the [adapter README](../../adapters/README.md).
 | --- | --- | --- |
 | L1 | 7/7 groups | 7/7 groups |
 | L2 | 20/20 cases | 20/20 cases |
-| L3 | 0/3 (opt-in, blocked) | 0/3 (opt-in, blocked) |
+| L3 | Partial; opt-in probe BLOCKED (exit 3), `descendant_observer_unavailable` | Partial; opt-in probe BLOCKED (exit 3), `descendant_observer_unavailable` |
 | L4 | blocked | blocked |
 
 `molt_execution_id` never appears in adapter v0 records.
+
+PR #83 merged at `9f1971200f79b9a2f42425ec335674deb600eba1`. The
+[native L3 probe report](harness-adapters.md#2026-12-07-native-l3-probes)
+records each harness's case verdicts separately from this contract's capability
+profiles. Both probes lack a syscall-level descendant observer
+(`descendant_observer_unavailable`). Independent Verify reproduced the same
+case verdicts for both harnesses. B7 is not accepted.
+The separate OpenCode local-model supplement is BLOCKED: its transport is not
+implemented and no inference was attempted.
+A fixture answer does not establish model consumption. Caller-mediated commit
+and conflict do not establish native write permission or an external effect.
+The required offline gate and native C1–C10 capability rows are unchanged.
+
+A mandatory zero-provider assertion passes only when the full case window has complete, attributable coverage of harness and descendant provider attempts and ingress across enabled transports, and the attributable ingress count is zero. If completeness, attribution, or observer integrity cannot be established, the assertion is BLOCKED. Endpoint-only counts may be reported as diagnostics and cannot satisfy that assertion.

@@ -87,3 +87,15 @@ Native original-request query, replay, input consumption attestation, effective
 cancellation, cross-server recovery, and real app-server reattachment remain
 unverified. Native molt commit is not applicable; local commits use the public
 molt CLI under caller authorization. L4 remains blocked.
+
+## Opt-in Codex L3
+
+PR #83 merged at `9f1971200f79b9a2f42425ec335674deb600eba1`. The
+[native Codex L3 report](harness-adapters.md#2026-12-07-native-l3-probes)
+covers a separate `codex app-server` WebSocket JSON-RPC probe, not
+`probe-no-model`. The run recorded a fixture denial, fixture result, caller
+commit and stale conflict. Its overall verdict is BLOCKED (exit 3): there is no
+syscall-level descendant observer (`descendant_observer_unavailable`). Endpoint
+counts are diagnostics only. Independent Verify reproduced the case verdicts;
+B7 is not accepted.
+This run does not establish native input consumption, live recovery, or Codex E3.

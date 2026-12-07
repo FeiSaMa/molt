@@ -81,7 +81,28 @@ jq -r '.evidence.reason.text' "$demo/audit-b.json"
 已发布的 v1.2.0rc10 原生包不含示例。解包后的 bundle 使用相对路径
 `share/molt/examples/project-workspace.sh`。恢复演练只在可丢弃的隔离副本中进行。
 
-## 当前候选（9e15ef1，2026-12-06）
+## 当前候选（9f19712，2026-12-07）
+
+- 源提交：合并后的 main `9f1971200f79b9a2f42425ec335674deb600eba1`（tree `a77523afa1a25a3b0f77dd2e16fc7aecd9307c7f`）。
+- 制品：`molt-harness-submit-recovery-9f19712.tar`，3,850,240 bytes，实测 339 个成员（唯一根目录 `molt/`）；SHA-256 `de9c70dc9c24ed25dea45a55ea131a4965441edf0e8464e5b1d693475c07f1b7`。
+- 制作者校验：`sha256sum --strict -c SHA256SUMS`、归档内嵌提交 ID 和重新生成的 `git archive --format=tar --prefix=molt/` 摘要均一致。归档中的 289 个普通文件与该提交的 Git blob 路径及内容 SHA-256 一一对应，差异为 0。归档不含 `execution-todo.md`、`target/` 或本地 `.git`、`.venv`、`__pycache__`。
+- 接收者复跑（实现者，`synthetic`）：非 root，从仅有 tar 与 `SHA256SUMS` 的目录，在全新私有 HOME / XDG / uv / Cargo / RUSTUP / TMPDIR 中，原样运行公开[归档接收者块](project-quickstart.md#from-a-source-archive--从源码归档)与同一 Bash 中的[端到端 Node reader 块](project-quickstart.md#run-the-reader-end-to-end-on-synthetic-files--用合成文件完整跑通读者)。以下为该次实测（秒）：
+
+  | 步骤 | 退出码 | 耗时 |
+  | --- | ---: | ---: |
+  | `uv sync --locked --python 3.12.13` | 0 | 5.976 |
+  | `cargo build --locked -p molt-kernel` | 0 | 12.342 |
+  | Bash demo | 0 | 2.105 |
+  | 接收者块（含上面三项） | 0 | 20.479 |
+  | Node reader 块 | 0 | 1.180 |
+  | 额外执行 `uv lock --check --python 3.12.13` | 0 | 0.100 |
+
+- 读回：旧读者为 `full` / `Write a full report`，回退后新读者为 `short` / `Write a summary`；B 的审计理由为 `Use the full report format`，两个 Bash 固定读取快照都与各自的保存回执相同。Node 的 `reader.json.snapshot` 等于 `saved.json.snapshot`，读回 `{"mode":"short"}` / `Write a summary`，观察到一次 `read-tree` 调用。
+- 负向复跑：tar 翻转一字节、有效格式但错误的 SHA-256、畸形或多行校验和，以及校验和正确但含绝对路径、`..`、重复路径、文件作为父目录、符号链接、歧义名称、缺少根目录或禁止组件的归档，均以 1 退出。每次 `EXIT` 观察到三个交接变量均未设置，且没有调用解包、构建或示例。
+- 材料限制：此 tar 原样保留源提交内的旧手册；接收者应使用上方链接的公开勘误，不使用归档内的旧接收者块。校验和只能证明与收到的摘要一致，来源认证依赖交付渠道。首次构建需要联网下载受管 Python 3.12.13 与锁定依赖；此次使用系统 Cargo/Rust（无 rustup），未复跑 rustup 安装分支。kernel 的 Unix socket 需要较短的 `TMPDIR`。
+- 状态：`ready_for_independent_trial`。本节记录的是实现者复跑，不是独立参与者反馈；试用者元数据和反馈留空，M3 在取得独立反馈前不标 `DONE`。
+
+## 历史候选（9e15ef1，2026-12-06）
 
 - 源提交：`9e15ef1ae36f77621dcea1fbe0c10b48013fa97a`（tree `2dd972281df9ed704964ac67b45d83f9ef5c11da`）。
 - 制品：`molt-harness-submit-recovery-9e15ef1.tar`，3,532,800 bytes，296 个成员（唯一根目录 `molt/`）；SHA-256 `309ab084a2d10863903c368f9d0e8cce338f8b87b211f9b0a835d42e9a71079b`。

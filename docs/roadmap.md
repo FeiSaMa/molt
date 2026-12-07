@@ -2,12 +2,13 @@
 
 2026-11-21（UTC+8），基于本地源码 `9568a60`、工作区文档和 Linux x86_64 rc8 候选包的既有验收记录。开源是可选择的发展方向，公开范围与发行时间由维护者决定。
 
-## 0. 当前状态（2026-12-05）
+## 0. 当前状态（2026-12-07）
 
-- 当前 main 的最新提交以[main 提交历史](https://github.com/FeiSaMa/molt/commits/main)为准，本文不写死提交 SHA，避免随合并过期。#42 的 Project 树元数据与 `trees` 索引已合并（PR #62）；2026-12-05 的 post-#81 工作基线为 `ef730abdff5ec005801f0098f2375fecef7efd94`（PR #81 squash merge，tree `a4427541…`；PR CI run `47518165272` 与 main run `47518683351` 均 6/6 green）。
-- 当前执行阶段为 **Phase 1（Universal Integration）DOING**：Phase 0 门槛已满足，Phase 1 完成条件尚未满足。近期执行顺序以[长期架构](roadmap/long-term-architecture.md)的“当前执行优先级”为准。Project Governance 收口 → Tree Lifecycle（先定 GC 语义）→ External Harness Conformance → Independent Trial（#34）→ Run Contract（M4）。M2 与 M4 的契约入口分别为[M2 Adapter 契约](research/adapter-contract.md)和[M4 Run Contract](research/run-contract.md)。M2：OpenCode v2.4.4 的 E3 严格隔离复跑记录 session 创建、固定树读取、状态、按服务端 assistant 消息 ID 取回结果与同进程取消为 supported（范围限单个 server 进程）；调查项 #6/#7/#8/#9/#11/#12 为 unverified（409 消息冲突、按原请求 id 只回 user、在途重放 / 断线与输入证明未测）。Codex 0.174.0-alpha.17 的 E2s 严格隔离复跑记录两个独立 thread、同一 turn 状态、按服务端 thread/turn ID 取回、取消与运行中 c1 断开后 c2 resume 续收完成为 supported（范围仅 app-server + 合成 provider）；#7/#8 为 unverified（服务端 id only；重放语义未定）；Codex E3 因模型模板拒绝 system 布局为 BLOCKED。两端接入级未知结果恢复与 LK（本地 molt 提交故障恢复）均未验证；正式 Adapter 十行矩阵仍未验证（详见 [Harness 实测记录](operations/harness-adapters.md)）。M3：`ef730ab` 的单 tar 与 archive 段勘误已收敛为单一接收者块（校验 → 解包 → 构建 → Bash → Node 交接）；包外功能复跑已完成（Bash/Node exit 0）。**维护者以接收者视角，仅用 tar + 公开接收者块在全新空缓存环境完成 A2（正向 exit 0；篡改 tar / 错误 SHA256SUMS 均 exit 1 且未解包）；状态 `ready_for_independent_trial`。这不等于独立参与者试用，参与者反馈尚未取得；M3 未 DONE。**上述观察不能把任何能力行升级为「支持」，也不表示 Phase 1 完成。
-- 2026-12-06：`feat/adapter-v0` 分支已实现 OpenCode + Codex Adapter v0，各 7 组 L1 + 20 个 L2 用例（离线、真实 kernel）。Phase 1 仍为 DOING，待合并与独立试用；M3 保持 `ready_for_independent_trial`。
-- 下文 R01–R04 是 2026-11-27 的历史执行记录，绑定旧候选 `3e7d01b` 与 run `45972772110`，不得作为当前 main 的 CI 或验收结论。
+- **Phase 1（Universal Integration）仍为 DOING。** Phase 0 门槛已满足，Phase 1 完成条件尚未满足。执行优先级与完成条件见[长期架构](roadmap/long-term-architecture.md#phase-1--universal-integration)。M2 与 M4 的契约入口分别为 [M2 Adapter 契约](research/adapter-contract.md)和 [M4 Run Contract](research/run-contract.md)。
+- **Adapter v0 已合并。** PR #83 的 squash merge 为 `9f1971200f79b9a2f42425ec335674deb600eba1`，必需 CI 检查 6/6 通过。OpenCode 与 Codex 各有 7 组 L1 与 20 项必需 L2；离线 L2 使用真实 kernel。该 SHA 标识此次合并和 M3 制品基线，不代表永远最新的 main；最新提交见 [main 提交历史](https://github.com/FeiSaMa/molt/commits/main)。
+- **L3 无模型探针：两端均为 BLOCKED（退出码 `3`）。** OpenCode `v2.4.4` 与 Codex `0.174.0-alpha.17` 各自的 PASS 用例为 `01`、`02`、`06`、`07`、`PROCESS-SUBSTITUTION`、`MISSING-BINARY`、`OBSERVER-MISSING`、`L3-INDEPENDENCE`；BLOCKED 用例为 `00`、`03`、`04`、`05`、`RECORDER-CALIBRATION`，原因均为 `descendant_observer_unavailable`。独立 Verify 复现了两端相同的用例结果；**B7 尚未验收**。没有系统调用级后代观察器，endpoint 计数仅作诊断，不能证明零 provider 流量。OpenCode local-model 补充项仍为 BLOCKED：传输未实现，未尝试推理。fixture turn 不代表模型消费，正式 native C1–C10 能力行不升级。详见 [L3 逐端记录](operations/harness-adapters.md#2026-12-07-native-l3-probes)。
+- **M3：`ready_for_independent_trial`，尚未完成。** 合并后基线制品 `molt-harness-submit-recovery-9f19712.tar` 为 3,850,240 bytes，共 339 个成员；289 个普通文件的路径及 SHA-256 与源提交逐一匹配。制品 SHA-256 为 `de9c70dc9c24ed25dea45a55ea131a4965441edf0e8464e5b1d693475c07f1b7`。公开接收者块从相邻 `SHA256SUMS` 读取包名和摘要，不绑定固定源码版本。全新无 checkout、空缓存环境中 Bash 与 Node 均通过；篡改、错误摘要、畸形或多条校验和及不安全成员列表均以 `1` 退出，未解包、构建或运行示例。没有独立参与者或参与者反馈。详见 [M3 当前候选与接收者记录](operations/independent-trial.md)。
+- PR #62 已合并 #42 的 Project 树元数据与 `trees` 索引。此前 post-#81 的试用和 M2 原生生命周期调查见 [Harness 历史记录](operations/harness-adapters.md)；调查不升级正式能力。下文 R01–R04 是绑定旧候选 `3e7d01b` 和 run `45972772110` 的历史执行记录，不代表当前 main 的 CI 或验收结论。
 
 ## 当前候选包边界
 

@@ -33,6 +33,15 @@ Adapter recovery requires an attributable original request ID from public CLI
 evidence. Without that ID the result remains `commit_unknown`. A `not_found`
 status is not permission to replay.
 
+## Opt-in real-harness L3
+
+Use the [separate native probe commands](../../adapters/README.md#opt-in-native-l3-probes)
+for OpenCode and Codex. These runs are not part of the offline entry; their case
+counts and verdicts are not added to L1 or L2. Keep the probe exit code, the
+independent Verify result and milestone status separate. Both harnesses have
+blocked mandatory assertions because endpoint observations cannot establish
+complete descendant coverage.
+
 ## Record schema
 
 | Field | Meaning |
