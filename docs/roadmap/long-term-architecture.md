@@ -110,7 +110,9 @@ ADR-0020 规定的是 v3 的**实现分层**：入口、TUI、agent、broker、k
 
 2026-12-07 状态：PR #83 已合并至 `main`（`9f1971200f79b9a2f42425ec335674deb600eba1`）。OpenCode 与 Codex 的[本地 L3 探针](../operations/harness-adapters.md#2026-12-07-native-l3-probes)
 均记录 fixture turn 与 caller-mediated commit/conflict；两端均为 BLOCKED（exit `3`，`descendant_observer_unavailable`）。Endpoint 计数仅作诊断；独立 Verify 复现两端相同的用例结果，B7 尚未验收，正式 native 能力行不变。OpenCode local-model 补充项仍为 BLOCKED：传输未实现，未尝试推理。
-M3 保持 `ready_for_independent_trial`，已记录[新制品的干净接收者复跑](../operations/independent-trial.md)，尚无独立参与者反馈。Phase 1 仍为 DOING。
+M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收者勘误）；[新制品的干净接收者复跑](../operations/independent-trial.md) 为 **BLOCKED**，尚无独立参与者反馈。Phase 1 仍为 DOING。
+
+2026-12-07 观察器可行性门更新：L3 观察器可行性门停在 OpenCode 多线程启动的 `clone3` 竞态，入口快照无法确定内核有效创建 flags，未建立可证明的后代覆盖，Codex 未启动；L3 仍为 partial/BLOCKED，`L3-ZERO-PROVIDER-R1` 已提出但**未采纳**。M3 制品已刷新为 `ac4eba4`（302/302 blob 匹配、11/11 负向样本拒绝），但其干净空缓存接收者复跑因国际出口不可用而 BLOCKED，`9f19712` 仍是最后完整验证候选，参与者字段留空。Phase 1 仍为 DOING；合并、制品或可行性门都不等于验收。见 [L3 观察器环境要求](../operations/l3-observer-requirements.md) 与 [M3 当前候选](../operations/independent-trial.md)。
 
 ### Phase 2 — Agent Platform
 

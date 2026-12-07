@@ -372,3 +372,23 @@ PR #83 已合并至 `main`（squash commit `9f1971200f79b9a2f42425ec335674deb600
 - `00` 观测到原生创建/重读；`03`–`05` 有发送/声明的本地记录。两端所有 BLOCKED 用例的原因都是 `descendant_observer_unavailable`：无系统调用级后代观察器，endpoint 计数仅作诊断，不能证明全窗口零 provider 流量或零增量。角色使用不同 mount/PID namespace、同一个隔离的回环网络；无系统调用端口白名单。
 - 证据：`~/.local/state/molt/work/2026-12-07-l3/{opencode-l3,codex-l3}/SUMMARY.md`。独立 Verify 在 `3c6b83b` 上复现两端各 8 PASS、5 BLOCKED（退出码 `3`），报告为 `~/.local/state/molt/work/2026-12-07-l3-verify-105321/VERIFY-REPORT.md`；B7 尚未验收。复跑入口见 [L3 命令](../../adapters/README.md#opt-in-native-l3-probes)。
 - PR 合并、L3、M3 候选就绪、独立参与者反馈及 Phase 1 验收分别记录。M3 保持 `ready_for_independent_trial`；新制品接收者复跑见 [M3 当前候选记录](independent-trial.md)，参与者栏仍留空。Phase 1 仍为 DOING，正式 native C1–C10 能力行不升级。
+
+## 2026-12-07 L3 observer feasibility（观察器可行性门）
+
+上节记录的 native L3 探针及其 8 PASS / 5 BLOCKED 逐端结果**保持不变**；本节只追加一个前置可行性门的结果，不重判任何用例。
+
+为尝试解除 `descendant_observer_unavailable`，2026-12-07 做了一次无特权、可丢弃的 L3 观察器可行性门。结论：**停在 OpenCode 多线程启动的 `clone3` 竞态，没有建立可证明的后代覆盖。** 状态如下：
+
+| 槽位 | 结果 | 边界 |
+| --- | --- | --- |
+| D1 / S1 | PASS（仅合成控制） | 受 pin 的 Python 3.12.13 首次缺 `os.pidfd_open`；授权续跑后以 pidfd syscall 完成独立 subreaper 的 kill/reap 回执。只证明合成控制与 fence，不是原生覆盖。 |
+| D2 / S2 | STOP / BLOCKED | OpenCode 第二个原生 `clone3` 在 peer 线程存活时停在入口；入口快照不能确定内核有效 flags，放行可能产生未受 trace 的 birth（TOCTOU）。Codex 未启动。 |
+| D3 / S3 | 未到达 | 无 traced/untraced case-00 配对。 |
+| D4 / S4 | 未到达 | 无 native intake → provider handoff 见证。 |
+| D5 / S5 | BLOCKED | 资格矩阵 0/34 leg；1 次 OpenCode S2 尝试，0 次 Codex/S3/S4，无独立 repeat。 |
+
+- 原生 dial/submission/ingress 计数、escaped-producer 总数均为 `null`（未测），不是 0。
+- 两端历史判定仍为各 **8 PASS / 5 BLOCKED**；`00`、`03`、`04`、`05`、`RECORDER-CALIBRATION` 仍是 BLOCKED，原因是全窗口可归因覆盖未建立，而不是新的原生失败。
+- `L3-ZERO-PROVIDER-R1` 文本已按授权提出，但**未采纳、未应用**；旧断言与历史证据不变。
+- 原始证据：`~/.local/state/molt/work/2026-12-07-phase1-closure/l3-observer-feasibility/`（`README.md`、`raw.sha256`、`raw/`）。观察分类、停止细节、未重判原因及受支持观察器必须提供的能力见 [L3 观察器环境要求](l3-observer-requirements.md)。
+- 本节不升级正式 native C1–C10 能力行，不构成 provider 接受、模型消费/推理、B7 验收或 Phase 1 完成。

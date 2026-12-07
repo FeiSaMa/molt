@@ -63,3 +63,11 @@ and cannot establish zero provider traffic. The separate OpenCode
 and no inference was attempted. The invocation requires
 `MOLT_OPENCODE_LOCAL_MODEL=1`, `--llama-bin`, and `--model` in addition to the
 regular probe gate. Codex E3 is not covered.
+
+An L3 observer feasibility gate on 2026-12-07 stopped at OpenCode's
+multithreaded `clone3` startup: an unprivileged ptrace entry snapshot cannot
+establish the kernel-effective creation flags while a peer thread can write
+shared memory, so descendant coverage is not proven. Codex was not launched,
+and native attempt/ingress counts remain unknown. No tracer was installed and
+no observer capability is claimed; L3 remains BLOCKED. See the
+[L3 observer requirements](../docs/operations/l3-observer-requirements.md).
