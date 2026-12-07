@@ -231,3 +231,5 @@ and conflict do not establish native write permission or an external effect.
 The required offline gate and native C1–C10 capability rows are unchanged.
 
 A mandatory zero-provider assertion passes only when the full case window has complete, attributable coverage of harness and descendant provider attempts and ingress across enabled transports, and the attributable ingress count is zero. If completeness, attribution, or observer integrity cannot be established, the assertion is BLOCKED. Endpoint-only counts may be reported as diagnostics and cannot satisfy that assertion.
+
+2026-12-07 注：已按用户授权**提出** `L3-ZERO-PROVIDER-R1` 的 prospectively 修订文本，但**未采纳、未应用**。观察器可行性门停在 OpenCode 多线程启动的 `clone3` 竞态，没有建立可证明的后代覆盖，因此没有任何 case 可按新标准重评。上面的断言文本逐字保留；本文件的 L3 状态行仍为 partial/BLOCKED，历史判定（两端各 8 PASS / 5 BLOCKED）不变。提出文本、停止证据与受支持观察器要求见 [L3 观察器环境要求](l3-observer-requirements.md)。

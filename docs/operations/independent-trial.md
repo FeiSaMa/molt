@@ -81,7 +81,18 @@ jq -r '.evidence.reason.text' "$demo/audit-b.json"
 已发布的 v1.2.0rc10 原生包不含示例。解包后的 bundle 使用相对路径
 `share/molt/examples/project-workspace.sh`。恢复演练只在可丢弃的隔离副本中进行。
 
-## 当前候选（9f19712，2026-12-07）
+## 当前候选（2026-12-07）
+
+### 新制品 ac4eba4（干净空缓存复跑 BLOCKED）
+
+- 源提交：`ac4eba44838fc38ac1035dc426128c07445e5b50`（分支 `feat/phase1-acceptance-closure`）。
+- 制品：`molt-harness-submit-recovery-ac4eba4.tar`，3,952,640 bytes，355 个成员，内嵌提交 `ac4eba4`；SHA-256 `2462b2f928040cc5d6c4daade8e967425e137c6942ebc5ab703066bd1aafdbda`。
+- 制作者校验：302/302 个普通文件与源提交的 Git blob 路径及内容 SHA-256 一致；11/11 个负向样本（篡改、错误摘要、畸形成员等）均被拒绝。制品内的公开 archive 接收者块与 `main` 一致。
+- 干净空缓存接收者复跑：**BLOCKED（未完成）**。干净运行在构建与示例之前，就停在从 GitHub-hosted python-build-standalone 下载受管 CPython 3.12.13；镜像辅助的运行则停在锁定 PyPI 索引不一致（locked index mismatch）。两条路径都没有可比较的接收者结果，也没有参与者。
+- 结论：ac4eba4 只通过了内嵌身份、blob 内容与负向样本校验，**没有端到端的干净接收者结果**，不升级为完整验证候选。`9f19712` 加公开接收者勘误仍是最后一个完整验证、可用于试用的材料。
+- 状态：`ready_for_independent_trial` 指 `9f19712` 加公开接收者勘误，**不是 ac4eba4**；试用者元数据与反馈留空，M3 在取得独立反馈前不标 `DONE`。
+
+### 9f19712（最后完整验证候选）
 
 - 源提交：合并后的 main `9f1971200f79b9a2f42425ec335674deb600eba1`（tree `a77523afa1a25a3b0f77dd2e16fc7aecd9307c7f`）。
 - 制品：`molt-harness-submit-recovery-9f19712.tar`，3,850,240 bytes，实测 339 个成员（唯一根目录 `molt/`）；SHA-256 `de9c70dc9c24ed25dea45a55ea131a4965441edf0e8464e5b1d693475c07f1b7`。
@@ -100,7 +111,7 @@ jq -r '.evidence.reason.text' "$demo/audit-b.json"
 - 读回：旧读者为 `full` / `Write a full report`，回退后新读者为 `short` / `Write a summary`；B 的审计理由为 `Use the full report format`，两个 Bash 固定读取快照都与各自的保存回执相同。Node 的 `reader.json.snapshot` 等于 `saved.json.snapshot`，读回 `{"mode":"short"}` / `Write a summary`，观察到一次 `read-tree` 调用。
 - 负向复跑：tar 翻转一字节、有效格式但错误的 SHA-256、畸形或多行校验和，以及校验和正确但含绝对路径、`..`、重复路径、文件作为父目录、符号链接、歧义名称、缺少根目录或禁止组件的归档，均以 1 退出。每次 `EXIT` 观察到三个交接变量均未设置，且没有调用解包、构建或示例。
 - 材料限制：此 tar 原样保留源提交内的旧手册；接收者应使用上方链接的公开勘误，不使用归档内的旧接收者块。校验和只能证明与收到的摘要一致，来源认证依赖交付渠道。首次构建需要联网下载受管 Python 3.12.13 与锁定依赖；此次使用系统 Cargo/Rust（无 rustup），未复跑 rustup 安装分支。kernel 的 Unix socket 需要较短的 `TMPDIR`。
-- 状态：`ready_for_independent_trial`。本节记录的是实现者复跑，不是独立参与者反馈；试用者元数据和反馈留空，M3 在取得独立反馈前不标 `DONE`。
+- 状态：`ready_for_independent_trial`。试用就绪材料即**本节的 `9f19712` 加公开接收者勘误**；`ac4eba4` 只通过身份/blob/负向校验，没有端到端干净接收者结果，不作为试用材料。本节记录的是实现者复跑，不是独立参与者反馈；试用者元数据和反馈留空，M3 在取得独立反馈前不标 `DONE`。
 
 ## 历史候选（9e15ef1，2026-12-06）
 
