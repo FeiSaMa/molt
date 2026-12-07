@@ -344,3 +344,12 @@ Codex E3 未达成，故本表除特别注明外均为 E2s（真实二进制 + �
 - **独立失败投影哨兵**：合成子进程 exit 42 与 SIGTERM signal 15 均被保留；哨兵原文在证据树 0 命中，`raw_persisted=false`，非 UTF-8 输入不崩溃。该负对照经独立 M2 复跑实际使用的 `verify-m2/raw/scripts/host_launch.py` projector/failure_projection 路径（:193/:398）执行；exit 42、signal 15、`sentinel_hits=0`、`scan_exit_code=1`、`scan_error=false`、`raw_persisted=false`。证据：`verify-m2/out/projection-sentinel/audit.json`、`verify-m2/out/projection-sentinel/02-search.log`。
 - `e3-strict` 是字段投影：不保留原始请求 / 响应 body 与模型输出文本；逐字节比较只对投影内记录的 sha256 成立。`e3-rerun` 仅作诊断参照，不作为 `supported` 主证据。
 - 本节不修改历史 D5 记录，也不改变正式 Adapter 十行矩阵或 Phase 1 完成条件；未提议 kernel / schema / protocol 变更。
+
+### Adapter v0 profile（2026-12-06）
+
+| Harness | Adapter rev | L1 | L2 | L3 | Native C1–C10 |
+| --- | --- | --- | --- | --- | --- |
+| OpenCode v2.4.4 | v0 | 7 groups passed | 20 cases passed (real kernel) | opt-in, not implemented (blocked) | all unverified |
+| Codex 0.174.0-alpha.17 | v0 | 7 groups passed | 20 cases passed (real kernel, stub transport) | opt-in, not implemented (blocked) | all unverified |
+
+提交仅限 caller-mediated commit，无 activation，无模型调用。以上结果属于 synthetic-harness + real-kernel 证据（[离线验收入口](harness-conformance.md#adapter-v0-offline-entry)），原生生命周期调查矩阵与正式 C1–C10 判断保持不变。Codex E3 仍为 BLOCKED，沿用待复核的 provider 错误 `Jinja Exception: System message must be at the beginning`（HTTP 500）。

@@ -106,6 +106,8 @@ ADR-0020 规定的是 v3 的**实现分层**：入口、TUI、agent、broker、k
 - 跨语言 Reader 可用：非 Python 程序能读取已提交快照并核对版本标识。
 - 既有窄范围试用不能替代本节验收；窄用例和固定输入复用属于非约束情形，不计入“通用接入”证据。
 
+2026-12-06 状态：`feat/adapter-v0` 分支已实现 OpenCode + Codex Adapter v0，各 7 组 L1 + 20 个 L2 用例（离线、真实 kernel），Phase 1 仍为 DOING，待合并与独立试用，M3 保持 `ready_for_independent_trial`。
+
 ### Phase 2 — Agent Platform
 
 **目标**：在核心与集成稳定后，提供可选的 Agent 平台能力；用户可以自带执行端，也可以使用 molt 提供的执行端。

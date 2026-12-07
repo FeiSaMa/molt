@@ -1,0 +1,134 @@
+{
+  "note": "These are the ten adapter semantic capabilities. This is not the 12-item native lifecycle matrix.",
+  "adapter_evidence": {
+    "adapter_revision": "v0",
+    "l1_groups": 7,
+    "l2_cases": 20,
+    "l3": "blocked_opt_in",
+    "model_calls": 0,
+    "activation": false,
+    "evidence": "docs/operations/harness-adapters.md"
+  },
+  "capabilities": [
+    {
+      "capability_id": "C1",
+      "title": "Read a fixed snapshot",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": "later_workspace_edit.pin_then_move_active",
+      "scope_limitation": "Fixed snapshot read through the public CLI.",
+      "source": "docs/research/adapter-contract.md:55"
+    },
+    {
+      "capability_id": "C2",
+      "title": "Read the original input after moving the active pointer",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": "later_workspace_edit.pin_then_move_active",
+      "scope_limitation": "The input pin must remain fixed after the active pointer changes.",
+      "source": "docs/research/adapter-contract.md:56"
+    },
+    {
+      "capability_id": "C3",
+      "title": "Fail explicitly when pinned input is missing or corrupt",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": "l1_pinned_input_fail_closed",
+      "scope_limitation": "A supported claim must cover both missing and corrupt pinned input.",
+      "source": "docs/research/adapter-contract.md:57"
+    },
+    {
+      "capability_id": "C4",
+      "title": "Attest to actual consumption of the declared input",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": null,
+      "scope_limitation": "Requires independent execution-side evidence of actual consumption.",
+      "source": "docs/research/adapter-contract.md:58"
+    },
+    {
+      "capability_id": "C5",
+      "title": "Commit local changes or results",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": "normal_execution.authorized_commit_with_deletion",
+      "scope_limitation": "Local state only. Requires an exact write grant.",
+      "source": "docs/research/adapter-contract.md:59"
+    },
+    {
+      "capability_id": "C6",
+      "title": "Report commit conflicts explicitly",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": "commit_conflict.original_guards_rejected",
+      "scope_limitation": "Local conflicts surfaced by the public CLI using the original guards.",
+      "source": "docs/research/adapter-contract.md:60"
+    },
+    {
+      "capability_id": "C7",
+      "title": "Query results by original request ID",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": null,
+      "scope_limitation": "Native query support requires a verified original harness request ID. Local CLI query is separate evidence.",
+      "source": "docs/research/adapter-contract.md:61"
+    },
+    {
+      "capability_id": "C8",
+      "title": "Replay idempotently with the same request ID",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": null,
+      "scope_limitation": "Requires original identity, complete matching parameters, authorization, and verified harness semantics.",
+      "source": "docs/research/adapter-contract.md:62"
+    },
+    {
+      "capability_id": "C9",
+      "title": "Confirm the original request was never dispatched",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": null,
+      "scope_limitation": "A missing receipt, crash, timeout, or local claim is insufficient.",
+      "source": "docs/research/adapter-contract.md:63"
+    },
+    {
+      "capability_id": "C10",
+      "title": "Request cancellation and verify it took effect",
+      "status": "unverified",
+      "harness": "opencode",
+      "harness_version": "2.4.4",
+      "adapter_revision": "v0",
+      "evidence": null,
+      "evidence_test_id": null,
+      "scope_limitation": "Acceptance or process exit alone is insufficient.",
+      "source": "docs/research/adapter-contract.md:64"
+    }
+  ]
+}

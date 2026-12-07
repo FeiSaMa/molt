@@ -81,7 +81,16 @@ jq -r '.evidence.reason.text' "$demo/audit-b.json"
 已发布的 v1.2.0rc10 原生包不含示例。解包后的 bundle 使用相对路径
 `share/molt/examples/project-workspace.sh`。恢复演练只在可丢弃的隔离副本中进行。
 
-## 当前候选（ef730ab，2026-12-05）
+## 当前候选（9e15ef1，2026-12-06）
+
+- 源提交：`9e15ef1ae36f77621dcea1fbe0c10b48013fa97a`（tree `2dd972281df9ed704964ac67b45d83f9ef5c11da`）。
+- 制品：`molt-harness-submit-recovery-9e15ef1.tar`，3,532,800 bytes，296 个成员（唯一根目录 `molt/`）；SHA-256 `309ab084a2d10863903c368f9d0e8cce338f8b87b211f9b0a835d42e9a71079b`。
+- 校验：`sha256sum --strict -c SHA256SUMS`、`git get-tar-commit-id`、重生成 archive 摘要比对均通过。成员路径、重复项、禁止项及成员类型检查均通过。解包后 254 个普通文件与 Git blob 内容 SHA-256 逐一比对，差异为 0。
+- 接收者复跑：全新私有 HOME / XDG / uv / Cargo / RUSTUP / TMPDIR，从解包源码执行 `uv lock --check --python 3.12.13`、`uv sync --extra dev --locked`、`cargo build -p molt-kernel`，退出码均为 0。独立合成工作区初始化与 kernel 握手成功。按公开 harness 手册执行 Bash 与 Node 示例，退出码均为 0，各输出一条 JSON 记录（`stale_exit: 3`，`recover_generation: 2`）。从解包开始至首条记录验证成功耗时 69.468 秒，Node 为 71.566 秒。
+- 接收者材料限制：本 tar 内快速开始的 archive 接收者块仍绑定历史 `ef730ab` 的提交、包名与摘要，试用此候选时需使用上列刷新值。本轮执行的是公开 harness conformance 示例。
+- 状态：`ready_for_independent_trial`。本轮为合成接收者复跑，独立参与者尚未到位，反馈模板保持空白，M3 未 DONE。
+
+## 历史候选（ef730ab，2026-12-05）
 
 - 源提交：`ef730abdff5ec005801f0098f2375fecef7efd94`（PR #81 squash merge；tree `a44275410c33821f2867b6aaf06d81dba1cf69b7`；PR CI run `47518165272`、main run `47518683351` 均 6/6 green）。
 - 制品：`molt-harness-submit-recovery-ef730ab.tar`，3,491,840 bytes，296 个成员（顶层 `molt/`），无 execution-todo 条目；SHA-256 `0498311437199e88f3a70ed0ecad19ee3737bec7223f1c9a245dc97f11903e48`。
