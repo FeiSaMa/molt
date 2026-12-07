@@ -40,10 +40,29 @@ in the same process instance. Real app-server reconnect remains unverified.
 
 `python -m adapters.codex.main --help` lists `execute`, `inspect`, `propose`,
 `commit` and `probe-no-model`. Use a trusted fixture argv for `--transport` and
-separate paths for claim, record, export and staged data. `propose` requires a
-verified result. `commit` requires an independent grant binding the exact state,
-branch, generation, head, manifest, staged bytes and deletions. A write preserves
-its original guards, and rc 3 and 4 map to `commit_conflict` and `commit_unknown`.
+separate paths for claim, record, export and staged data.
+
+- `propose --record R --stage STAGE --state-dir DIR --files-json '["seed.txt"]'`
+  requires a verified result and prints the proposal for caller review.
+- `commit --molt-bin BIN --workspace W --proposal P --grant G --stage STAGE --state-dir DIR`
+  requires an independent grant binding `authorization_ref`, `state_id`,
+  `branch`, `generation`, `head`, `manifest_digest`, `state_dir`, and
+  `write_namespace_id`. The manifest digest covers the staged bytes,
+  manifest, deletions, and namespace binding. The write preserves its original
+  guards. Exit codes 3 and 4 from molt map to `commit_conflict` and
+  `commit_unknown`.
+
+Provision `DIR` as a durable, caller-owned `0700` directory at a canonical
+absolute path outside the stage. Keep that path, the `writes/` namespace
+marker, and every claim across restarts and stage relocation. `propose` reports
+`input_unavailable` for invalid namespace storage. `commit` reports
+`commit_not_authorized` for missing, invalid, mismatched, or spent approval
+storage before dispatch. It never initializes or repairs the ledger. Legacy
+approvals fail closed without migration. If ledger loss or rollback is known
+or suspected, retire outstanding approvals for that namespace, reconcile any
+unknown outcome through the authorized query or recovery path, and obtain a
+fresh approval before any subsequent write.
+
 Query an attributable original local write only under a matching query grant.
 The adapter never supplies `--activate` or switches the active pointer.
 

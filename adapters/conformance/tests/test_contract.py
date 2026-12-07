@@ -6,15 +6,16 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, get_ident
 
 import pytest
 
-from adapters.conformance import claim
+from adapters.conformance import claim, write_ledger
 from adapters.conformance.claim import ClaimCorrupt, ClaimHeld, ClaimMissing
 from adapters.conformance.model import (
     CapabilityStatus,
     CatalogError,
+    ClaimError,
     IdentityError,
     IdentityRecord,
     IdentityRef,
@@ -164,7 +165,7 @@ def test_claim_is_exclusive_and_cannot_be_reopened(tmp_path):
         claim.mark_sent(path, "original")
 
 
-def test_concurrent_claim_admits_one_owner(tmp_path):
+def test_concurrent_claim_admits_one_owner(tmp_path, monkeypatch):
     path = tmp_path / "claim.json"
     start = Barrier(2)
 
@@ -179,6 +180,49 @@ def test_concurrent_claim_admits_one_owner(tmp_path):
     with ThreadPoolExecutor(max_workers=2) as pool:
         winners = [owner for owner in pool.map(compete, ("first", "second")) if owner is not None]
     assert winners == [claim.load(path)["owner_token"]]
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(mode=0o700)
+    start = Barrier(2)
+    fsync, load = os.fsync, claim.load
+    syncs = {}
+
+    def track_fsync(fd):
+        syncs.setdefault(get_ident(), []).append(os.fstat(fd))
+        fsync(fd)
+
+    def prepare():
+        start.wait(timeout=5)
+        with write_ledger.prepare_namespace(state_dir) as namespace:
+            return namespace.namespace_id, syncs.pop(get_ident())
+
+    monkeypatch.setattr(os, "fsync", track_fsync)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(prepare) for _ in range(2)]
+        first, second = [job.result(timeout=10) for job in jobs]
+    assert first[0] == second[0]
+    writes = state_dir / "writes"
+    marker = writes / ".namespace.claim"
+    assert first[0] == load(marker)["owner_token"]
+    assert sorted(len(sequence) for _, sequence in (first, second)) == [3, 5]
+    for _, sequence in (first, second):
+        assert all(os.path.samestat(synced, path.stat())
+                   for synced, path in zip(sequence[-3:], (marker, writes, state_dir), strict=True))
+
+    with write_ledger.open_namespace(state_dir, first[0]) as namespace:
+        namespace.revalidate()
+    assert not syncs
+    writes.chmod(0o705)
+    with pytest.raises(ClaimError):
+        with write_ledger.open_namespace(state_dir, first[0]):
+            pytest.fail("opened a nonprivate writes directory")
+    writes.chmod(0o700)
+    marker.unlink()
+    for open_state, args in ((write_ledger.prepare_namespace, ()), (write_ledger.open_namespace, (first[0],))):
+        with pytest.raises(ClaimMissing):
+            with open_state(state_dir, *args):
+                pytest.fail("opened a namespace without a marker")
+    assert list(writes.iterdir()) == []
 
 
 def test_missing_claim(tmp_path):
@@ -226,11 +270,47 @@ def test_claim_fsyncs_file_and_parent_then_reads_back(tmp_path, monkeypatch):
 
 def test_claim_readback_mismatch_keeps_path_occupied(tmp_path, monkeypatch):
     path = tmp_path / "claim.json"
+    load = claim.load
     monkeypatch.setattr(claim, "load", lambda path: {"state": "sent"})
     with pytest.raises(ClaimCorrupt, match="readback"):
         claim.acquire(path, "original", {})
     with pytest.raises(ClaimHeld):
         claim.acquire(path, "replacement", {})
+
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for invalid in ("../claim.json", "./claim.json", "/claim.json", ".."):
+            with pytest.raises(ClaimCorrupt):
+                claim.acquire(invalid, "original", {}, dir_fd=fd)
+            with pytest.raises(ClaimCorrupt):
+                # The original path-caller load remains mocked in this test.
+                load(invalid, dir_fd=fd)
+        (tmp_path / "link").symlink_to(path)
+        os.mkfifo(tmp_path / "pipe")
+        for nonregular in ("link", "pipe"):
+            with pytest.raises(ClaimCorrupt):
+                load(nonregular, dir_fd=fd)
+            with pytest.raises(ClaimHeld):
+                claim.acquire(nonregular, "original", {}, dir_fd=fd)
+
+        fsync = os.fsync
+        replacement = tmp_path / "replacement"
+
+        def replace_before_readback(synced_fd):
+            if synced_fd == fd:
+                relative = tmp_path / "relative"
+                replacement.write_bytes(relative.read_bytes())
+                replacement.replace(relative)
+            fsync(synced_fd)
+
+        monkeypatch.setattr(os, "fsync", replace_before_readback)
+        with pytest.raises(ClaimCorrupt, match="identity"):
+            claim.acquire("relative", "original", {}, dir_fd=fd)
+        with pytest.raises(ClaimHeld):
+            claim.acquire("relative", "replacement", {}, dir_fd=fd)
+        assert load("relative", dir_fd=fd)["owner_token"] == "original"
+    finally:
+        os.close(fd)
 
 
 def test_projection_keeps_only_allowlisted_fields():

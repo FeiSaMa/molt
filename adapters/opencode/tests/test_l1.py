@@ -1,7 +1,9 @@
 """Seven frozen L1 groups using canned CLI JSON and a subprocess fixture."""
 
+import errno
 import hashlib
 import json
+import os
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -141,23 +143,107 @@ def test_l1_pinned_input_fail_closed(tmp_path):
     assert orchestrator.inspect(tmp_path / "record.json")["outcome"] == "input_unavailable"
 
 
-def test_l1_grant_matching(tmp_path):
+def test_l1_grant_matching(tmp_path, monkeypatch):
     prepared = _prepare(FakeMoltCLI(), tmp_path)
     stage = tmp_path / "stage"
-    proposal = orchestrator.propose_commit(prepared, _DIGESTS["seed.txt"], stage, [])
+    state_dir = tmp_path / "adapter-state"
+    state_dir.mkdir(mode=0o700)
+    alias = tmp_path / "alias"
+    alias.symlink_to(state_dir, target_is_directory=True)
+    non_directory = tmp_path / "file"
+    non_directory.touch()
+    for bad_path in (Path("relative"), tmp_path / "missing", alias, non_directory, f"{state_dir}/../adapter-state"):
+        _code("input_unavailable", orchestrator.propose_commit, prepared, _DIGESTS["seed.txt"], stage, [],
+              state_dir=bad_path)
+    state_dir.chmod(0o750)
+    _code("input_unavailable", orchestrator.propose_commit, prepared, _DIGESTS["seed.txt"], stage, [], state_dir=state_dir)
+    state_dir.chmod(0o700)
+    with monkeypatch.context() as patch:
+        uid = os.geteuid()
+        patch.setattr(os, "geteuid", lambda: uid + 1)
+        _code("input_unavailable", orchestrator.propose_commit, prepared, _DIGESTS["seed.txt"], stage, [],
+              state_dir=state_dir)
+    assert not (state_dir / "writes").exists()
+    for overlapping in (state_dir / "inside", tmp_path):
+        _code("input_unavailable", orchestrator.propose_commit, prepared, _DIGESTS["seed.txt"], overlapping, [],
+              state_dir=state_dir)
+    assert not (state_dir / "inside").exists()
+    assert not stage.exists()
+
+    proposal = orchestrator.propose_commit(prepared, _DIGESTS["seed.txt"], stage, [], state_dir=state_dir)
+    assert proposal["state_dir"] == str(state_dir)
     assert proposal["deletions"] == ["seed.txt"]
     assert json.loads((stage / "result.json").read_text()) == {"result_text_digest": _DIGESTS["seed.txt"]}
     grant = {key: proposal[key] for key in (
         "authorization_ref", "state_id", "branch", "generation", "head", "manifest_digest",
+        "state_dir", "write_namespace_id",
     )}
     cli = FakeMoltCLI()
-    _code("commit_not_authorized", orchestrator.commit, cli, proposal, None)
+    _code("commit_not_authorized", orchestrator.commit, cli, proposal, None, state_dir=state_dir)
     for key in grant:
-        _code("commit_not_authorized", orchestrator.commit, cli, proposal, {**grant, key: "different"})
-    _code("commit_not_authorized", orchestrator.commit, cli, {**proposal, "deletions": []}, grant)
-    (stage / "result.json").write_text("changed")
-    _code("commit_not_authorized", orchestrator.commit, cli, proposal, grant)
+        _code("commit_not_authorized", orchestrator.commit, cli, proposal, {**grant, key: "different"}, state_dir=state_dir)
+    _code("commit_not_authorized", orchestrator.commit, cli, {**proposal, "deletions": []}, grant, state_dir=state_dir)
+    _code("commit_not_authorized", orchestrator.commit, cli, proposal, grant, state_dir=alias)
+    legacy_fields = {"state_dir", "write_namespace_id"}
+    _code("commit_not_authorized", orchestrator.commit, cli,
+          {key: value for key, value in proposal.items() if key not in legacy_fields},
+          {key: value for key, value in grant.items() if key not in legacy_fields}, state_dir=state_dir)
+    for key in legacy_fields:
+        # Even matching grant/proposal fields invalidate the original digest.
+        _code("commit_not_authorized", orchestrator.commit, cli, {**proposal, key: "different"},
+              {**grant, key: "different"}, state_dir=state_dir)
+    writes = state_dir / "writes"
+    marker = writes / ".namespace.claim"
+    marker_bytes = marker.read_bytes()
+    marker.write_text("invalid")
+    _code("commit_not_authorized", orchestrator.commit, cli, proposal, grant, state_dir=state_dir)
+    _code("input_unavailable", orchestrator.propose_commit, prepared, _DIGESTS["seed.txt"], tmp_path / "new-stage", [],
+          state_dir=state_dir)
+    assert marker.read_text() == "invalid"
+    marker.write_bytes(marker_bytes)
+    staged_result = stage / "result.json"
+    result_bytes = staged_result.read_bytes()
+    staged_result.write_text("changed")
+    _code("commit_not_authorized", orchestrator.commit, cli, proposal, grant, state_dir=state_dir)
     assert cli.calls == []
+    staged_result.write_bytes(result_bytes)
+
+    grant_key = claim.intent_digest({"state_id": proposal["state_id"], "authorization_ref": proposal["authorization_ref"]})
+    basename = f"{grant_key}.claim"
+    real_open = os.open
+    attempts = []
+
+    def deny_claim_create(path, flags, *args, **kwargs):
+        if path == basename and flags & os.O_EXCL:
+            attempts.append(path)
+            assert os.path.samestat(os.fstat(kwargs["dir_fd"]), writes.stat())
+            raise PermissionError(errno.EACCES, "injected exclusive-create denial")
+        return real_open(path, flags, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", deny_claim_create)
+        _code("commit_not_authorized", orchestrator.commit, cli, proposal, grant, state_dir=state_dir)
+    assert attempts == [basename]
+    assert cli.calls == [("status",), ("show", "head-1")]
+    assert list(writes.iterdir()) == [marker]
+    assert sorted(tmp_path.rglob("*.claim")) == [marker]
+
+    acquire = claim.acquire
+    detached = state_dir / "detached"
+
+    def replace_writes(path, owner, intent, *, dir_fd):
+        assert path == basename
+        writes.rename(detached)
+        writes.mkdir(mode=0o700)
+        # Even a copied marker cannot turn a replacement into the opened directory.
+        marker.write_bytes(marker_bytes)
+        return acquire(path, owner, intent, dir_fd=dir_fd)
+
+    monkeypatch.setattr(claim, "acquire", replace_writes)
+    _code("commit_not_authorized", orchestrator.commit, cli, proposal, grant, state_dir=state_dir)
+    assert cli.calls == [("status",), ("show", "head-1")] * 2
+    assert (detached / basename).is_file()
+    assert list(writes.iterdir()) == [marker]
 
 
 def test_l1_claim_restart(tmp_path):

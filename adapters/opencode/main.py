@@ -38,6 +38,8 @@ def _parser():
     propose.add_argument("--record", required=True, type=Path)
     propose.add_argument("--files-json", required=True, help="JSON array of pinned file paths")
     propose.add_argument("--stage", required=True, type=Path)
+    for command in (propose, commit):
+        command.add_argument("--state-dir", required=True, metavar="DIR")
     for flag in ("proposal", "grant", "stage"):
         commit.add_argument(f"--{flag}", required=True, type=Path)
     return parser
@@ -61,7 +63,7 @@ def _run(args):
             if record.outcome_of(data) != "complete":
                 raise AdapterError("result_unavailable", "verified result required")
             return orchestrator.propose_commit(data["input"]["prepared"], data["result"]["result_digest"],
-                                               args.stage, json.loads(args.files_json))
+                                               args.stage, json.loads(args.files_json), state_dir=args.state_dir)
         case "commit":
             try:
                 proposal = json.loads(args.proposal.read_bytes())
@@ -70,7 +72,7 @@ def _run(args):
                     raise ValueError("stage does not match proposal")
             except (OSError, ValueError, TypeError, KeyError, RuntimeError):
                 raise AdapterError("commit_not_authorized", "invalid proposal, grant, or stage") from None
-            return orchestrator.commit(MoltCLI(args.molt_bin, args.workspace), proposal, grant)
+            return orchestrator.commit(MoltCLI(args.molt_bin, args.workspace), proposal, grant, state_dir=args.state_dir)
 
 
 def main(argv=None):

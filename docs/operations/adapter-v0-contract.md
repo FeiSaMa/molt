@@ -47,11 +47,35 @@ envelope.
 | Seed | The runner explicitly authorizes initial fixture setup and acknowledges molt's implicit first-commit activation. It confers no subsequent write or activation authority. |
 
 `authorization_ref` references the write approval that binds the molt state ID,
-branch, original generation and head, complete staged bytes, manifest, and
-explicit deletions. Verify the full binding against what will be submitted
+branch, original generation and head, complete staged bytes, manifest,
+explicit deletions, and the write namespace. Both proposal and grant include
+`state_dir` and `write_namespace_id` as strings. The manifest digest covers
+these fields as well as the manifest, file digests, and deletions. Verify the full binding against what will be submitted
 just before invoking the CLI. A missing or mismatched grant or any
 post-approval change blocks the write. Report stale guards and request
 conflicts without refreshing the baseline, overwriting, or switching IDs.
+
+Both `propose` and `commit` require `--state-dir DIR`. The caller provisions a
+private, durable directory at a canonical absolute path that does not overlap
+the stage in either direction. The directory and its `writes/` subdirectory
+must be owned by the adapter's effective user and have mode `0700`. `propose`
+initializes `writes/` and its `.namespace.claim` marker under an exclusive
+initialization lock, or validates an existing namespace. It syncs the marker,
+`writes/`, and the state directory before issuing a proposal. Unavailable or
+invalid storage produces `input_unavailable`; an incomplete namespace is
+never repaired in place.
+
+`commit` opens the bound namespace without creating or repairing it. It
+rechecks the namespace and exclusively acquires and syncs
+`state_dir/writes/<grant_key>.claim` before calling `commit-files`. The key
+is the digest of the state ID and authorization reference. Storage errors
+and existing claims produce `commit_not_authorized` before dispatch. Claims
+are retained regardless of the result. Restart with the same canonical state
+directory and its full claim history. Moving the stage, proposal, grant, or
+adapter record does not reset the claim. Legacy approvals without namespace
+binding are denied and have no migration path.
+
+A write approval is single-use within its bound canonical state directory and namespace ID, provided the approval comes from the trusted caller and the adapter retains the namespace and its complete claim history. An absent, malformed, inaccessible, or different namespace denies the bound approval before dispatch. Normal initialization generates a fresh ID and never accepts a caller-supplied ID. The marker does not detect selective claim loss or rollback that preserves the bound marker. Same-UID or privileged tampering and undetectable storage rollback are outside the adapter's guarantee. After known or suspected ledger loss or rollback, the caller must retire outstanding approvals for that namespace and reconcile unknown outcomes through the authorized query or recovery path. Any subsequent write requires a fresh approval.
 
 An unknown outcome stays `unknown` unless independent evidence resolves it.
 A local receipt cannot prove harness acceptance, execution, or result. If an
@@ -95,9 +119,11 @@ do not stand in for either adapter's required coverage.
 
 ## Provenance
 
-Each evidence record has one primary `provenance_label` from this closed set.
-Missing or unknown labels are invalid. A claim must stay within the scope of
-its primary label.
+Each published conformance evidence record must have one primary
+`provenance_label` from this closed set. Missing or unknown labels are invalid
+for publication, and each claim must stay within the scope of its primary
+label. Operational records are local observations and do not require a
+primary label.
 
 | Primary label | Maximum claim |
 | --- | --- |
@@ -126,15 +152,17 @@ diagnostics. Diagnostics must be redacted at the source, stripped of
 newlines, and limited to 200 characters. Raw prompts, credentials, payloads,
 and unrestricted stderr or stdout are forbidden, including inside allowed
 fields. The projection enforces field names and shapes, so callers must also
-verify the origin and redaction of each retained value and require one valid
-primary label before publishing.
+verify the origin and redaction of each retained value, the scope of each
+claim, and the presence of one valid primary label before publishing
+conformance evidence.
 
 ## Activation prohibition
 
 v0 exposes no activation operation and never passes `--activate`. It does not
 switch or otherwise move the active pointer. The implicit activation by molt
 on the runner's first seed commit requires the explicit seed grant and is
-outside adapter operations. A runner may separately move an active pointer
+outside adapter operations. The fixture runner acknowledges the seed grant
+at `Workspace.seed()`. A runner may separately move an active pointer
 for a pinned-read fixture without conferring that ability on the adapter.
 
 ## Capability profile

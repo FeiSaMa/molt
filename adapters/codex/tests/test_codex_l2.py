@@ -16,7 +16,7 @@ from adapters.codex import orchestrator, record
 from adapters.codex.errors import AdapterError
 from adapters.codex.molt_cli import MoltCLI, classify_failure
 from adapters.codex.transport import StubCodexTransport
-from adapters.conformance import claim
+from adapters.conformance import claim, write_ledger
 from adapters.conformance.model import load_catalog
 from adapters.opencode.tests.kernel_env import REPO, Workspace
 
@@ -130,14 +130,25 @@ def _wait_marker(path, still_running):
         time.sleep(0.01)
 
 
-def _proposal(ws, receipt, status):
+def _proposal(ws, receipt, status, *, via_cli=False):
     prepared = _prepare(ws, receipt["snapshot"], status, expected=_DIGESTS)
     data = _execute(ws, prepared)
     assert record.outcome_of(data) == "complete"
-    proposal = orchestrator.propose_commit(prepared, data["result"]["result_digest"],
-                                           ws.root / "stage", ["keep.txt"])
+    state_dir = ws.root / "adapter-state"
+    state_dir.mkdir(mode=0o700)
+    stage = ws.root / "stage"
+    if via_cli:
+        args = ("propose", "--record", ws.root / "record.json", "--stage", stage, "--files-json", '["keep.txt"]')
+        missing = _adapter(*args)
+        assert missing.returncode == 1 and "invalid arguments" in missing.stderr
+        result = _adapter(*args, "--state-dir", state_dir)
+        assert result.returncode == 0, result.stderr
+        proposal = json.loads(result.stdout)
+    else:
+        proposal = orchestrator.propose_commit(prepared, data["result"]["result_digest"],
+                                               stage, ["keep.txt"], state_dir=state_dir)
     grant = {key: proposal[key] for key in ("authorization_ref", "state_id", "branch", "generation",
-                                          "head", "manifest_digest")}
+                                          "head", "manifest_digest", "state_dir", "write_namespace_id")}
     return proposal, grant
 
 
@@ -184,7 +195,7 @@ def _faulted_commit(ws, cli, proposal, grant):
     with ThreadPoolExecutor(max_workers=1) as pool:
         with ws.serve({"MOLT_KERNEL_PAUSE_AT": "head.durable",
                        "MOLT_KERNEL_PAUSE_MARKER": str(marker)}) as server:
-            job = pool.submit(orchestrator.commit, cli, proposal, grant)
+            job = pool.submit(orchestrator.commit, cli, proposal, grant, state_dir=proposal["state_dir"])
             _wait_marker(marker, job.running)
             assert not job.done()
             server.kill()
@@ -203,7 +214,7 @@ def _query(cli, starting, request_id):
 def _assert_no_proposal(ws):
     stage = ws.root / "stage"
     result = _adapter("propose", "--record", ws.root / "record.json", "--stage", stage,
-                      "--files-json", '["keep.txt"]')
+                      "--state-dir", ws.root / "adapter-state", "--files-json", '["keep.txt"]')
     assert result.returncode == 1, result.stderr
     assert json.loads(result.stdout)["error"] == "result_unavailable"
     assert not stage.exists()
@@ -271,7 +282,7 @@ def test_normal_execution__authorized_commit_with_deletion(seeded):
     assert json.loads(staged["result.json"]) == {
         "result_text_digest": hashlib.sha256(b"synthetic fixture result").hexdigest(),
     }
-    receipt = orchestrator.commit(_cli(ws), proposal, grant)
+    receipt = orchestrator.commit(_cli(ws), proposal, grant, state_dir=proposal["state_dir"])
     assert receipt["changed"] is True
     snapshot = receipt["molt_snapshot_id"]
     after = ws.status()
@@ -302,7 +313,8 @@ def test_commit_conflict__original_guards_rejected(seeded):
     baseline = (ws.manifest.read_bytes(), _tree(ws.edits), _tree(Path(proposal["stage"])))
     assert baseline[1] == _LATER
 
-    error = _code("commit_conflict", orchestrator.commit, _recording_cli(ws), proposal, grant)
+    error = _code("commit_conflict", orchestrator.commit, _recording_cli(ws), proposal, grant,
+              state_dir=proposal["state_dir"])
     assert error.facts == {"returncode": 3, "diagnostic": "stale generation"}
     [write] = [args for args in _calls(ws) if args[0] == "commit-files"]
     assert write[write.index("--expect-generation") + 1] == str(starting["generation"])
@@ -314,7 +326,8 @@ def test_commit_conflict__original_guards_rejected(seeded):
 def test_normal_execution__no_grant(seeded):
     ws, receipt, starting = seeded
     proposal, _ = _proposal(ws, receipt, starting)
-    _code("commit_not_authorized", orchestrator.commit, _recording_cli(ws, run_real=False), proposal, None)
+    _code("commit_not_authorized", orchestrator.commit, _recording_cli(ws, run_real=False), proposal, None,
+              state_dir=proposal["state_dir"])
     assert _calls(ws) == []
     assert ws.status() == starting
 
@@ -327,7 +340,8 @@ def test_normal_execution__mismatched_grant(seeded):
                   "branch": "different-branch", "generation": starting["generation"] + 1,
                   "head": "different-head", "manifest_digest": "0" * 64}
     for key, value in mismatches.items():
-        _code("commit_not_authorized", orchestrator.commit, cli, proposal, {**grant, key: value})
+        _code("commit_not_authorized", orchestrator.commit, cli, proposal, {**grant, key: value},
+              state_dir=proposal["state_dir"])
     assert _calls(ws) == []
     assert ws.status() == starting
 
@@ -338,7 +352,8 @@ def test_normal_execution__staged_bytes_changed_after_approval(seeded):
     path = Path(proposal["stage"]) / "result.json"
     tampered = b'{"tampered": true}\n'
     path.write_bytes(tampered)
-    _code("commit_not_authorized", orchestrator.commit, _recording_cli(ws, run_real=False), proposal, grant)
+    _code("commit_not_authorized", orchestrator.commit, _recording_cli(ws, run_real=False), proposal, grant,
+              state_dir=proposal["state_dir"])
     assert _calls(ws) == []
     assert path.read_bytes() == tampered
     assert ws.status() == starting
@@ -522,24 +537,100 @@ def test_lost_response__local_receipt_lost_no_attributable_id(workspace):
     ws = workspace
     with ws.serve():
         receipt, starting = ws.seed(_SEED)
-        proposal, grant = _proposal(ws, receipt, starting)
-    cli = _recording_cli(ws, mask_receipt=True)
-    error = _faulted_commit(ws, cli, proposal, grant)
-    assert error.facts == {"returncode": 4}
+        history = ws.history()
+        proposal, grant = _proposal(ws, receipt, starting, via_cli=True)
+        state_dir = Path(proposal["state_dir"])
+        stage = Path(proposal["stage"])
+        proposal_path, grant_path = ws.root / "proposal.json", ws.root / "grant.json"
+        proposal_path.write_text(json.dumps(proposal))
+        grant_path.write_text(json.dumps(grant))
+        cli = _recording_cli(ws, mask_receipt=True)
+
+        def commit_args():
+            return ("commit", "--molt-bin", cli.executable, "--workspace", ws.path,
+                    "--proposal", proposal_path, "--grant", grant_path, "--stage", stage,
+                    "--state-dir", state_dir)
+
+        def deny_commit():
+            result = _adapter(*commit_args())
+            assert result.returncode == 1, result.stderr
+            assert json.loads(result.stdout) == {"error": "commit_not_authorized", "facts": {}}
+            return result
+
+        # Missing flags are rejected by the parser before fetching any proposal inputs.
+        missing = _adapter(*commit_args()[:-2])
+        assert missing.returncode == 1 and "invalid arguments" in missing.stderr
+        writes = state_dir / "writes"
+        parked = writes.rename(state_dir / "parked")
+        deny_commit()
+        assert not writes.exists()
+        parked.rename(writes)
+        writes.chmod(0o500)
+        deny_commit()
+        assert writes.stat().st_mode & 0o777 == 0o500
+        writes.chmod(0o700)
+        assert _calls(ws) == []
+        assert set(writes.iterdir()) == {writes / ".namespace.claim"}
+        assert ws.status() == starting and ws.history() == history
+
+    marker = ws.root / "head-durable"
+    with ws.serve({"MOLT_KERNEL_PAUSE_AT": "head.durable",
+                   "MOLT_KERNEL_PAUSE_MARKER": str(marker)}) as server:
+        with subprocess.Popen(_adapter_command(*commit_args()), cwd=REPO, env=_adapter_env(),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as owner:
+            try:
+                _wait_marker(marker, lambda: owner.poll() is None)
+                assert owner.poll() is None
+                server.kill()
+                out, err = owner.communicate(timeout=10)
+            finally:
+                if owner.poll() is None:
+                    owner.kill()
+                    owner.wait(timeout=5)
+    assert owner.returncode == 1, err
+    assert json.loads(out) == {"error": "commit_unknown", "facts": {"returncode": 4}}
     stderr = (ws.root / "commit.stderr").read_text()
     assert stderr == "error: connection lost\n"
     assert classify_failure(4, stderr) == ("commit_unknown", None)
     before_retry = _calls(ws)
     assert [args[0] for args in before_retry] == ["status", "show", "commit-files"]
+    assert "--activate" not in before_retry[-1]
     with ws.serve():
-        # The real write is durable, but adapter facts cannot infer its identity.
+        # The real write is durable. The masked receipt supplies no attributable ID.
         after = ws.status()
+        after_history = ws.history()
         assert after["generation"] == starting["generation"] + 1
+        assert after["active"] == starting["active"]
         assert after["pending_request"] is not None
-        denied = _code("commit_not_authorized", orchestrator.commit, cli, proposal, grant)
-        assert "spent" in denied.detail
-        assert ws.status() == after
-    assert [args[0] for args in _calls(ws)[len(before_retry):]] == ["status", "show"]
+        assert "spent" in deny_commit().stderr
+        assert [args[0] for args in _calls(ws)[len(before_retry):]] == ["status", "show"]
+
+        archive = ws.root / "relocated"
+        archive.mkdir(mode=0o700)
+        proposal_path = proposal_path.rename(archive / "moved-proposal.json")
+        grant_path = grant_path.rename(archive / "moved-grant.json")
+        (ws.root / "record.json").rename(archive / "renamed-record.json")
+        assert "spent" in deny_commit().stderr
+
+        staged = _tree(stage)
+        stage = stage.rename(archive / "stage")
+        # Keep the original grant and digest. Only the proposal's stage field changes.
+        proposal_path.write_text(json.dumps({**proposal, "stage": str(stage)}))
+        assert _tree(stage) == staged and json.loads(grant_path.read_text()) == grant
+        assert "spent" in deny_commit().stderr
+
+        state_dir.rename(archive / "retired-state")
+        state_dir.mkdir(mode=0o700)
+        with write_ledger.prepare_namespace(state_dir) as fresh:
+            assert fresh.namespace_id != proposal["write_namespace_id"]
+        before_replacement_retry = _calls(ws)
+        deny_commit()
+        assert _calls(ws) == before_replacement_retry
+        assert set((state_dir / "writes").iterdir()) == {state_dir / "writes" / ".namespace.claim"}
+        assert ws.status() == after and ws.history() == after_history
+        assert ws.status()["pending_request"] == after["pending_request"]
+    assert [args for args in _calls(ws) if args[0] == "commit-files"] == [before_retry[-1]]
+    assert [args[0] for args in _calls(ws)[len(before_retry):]] == ["status", "show"] * 3
 
 
 def test_lost_response__known_id_parameters_missing(seeded):
@@ -547,8 +638,8 @@ def test_lost_response__known_id_parameters_missing(seeded):
     cli = _recording_cli(ws)
     request_id = receipt["request_id"]  # Public receipt is the caller's independent attribution.
     grant = _query(cli, starting, request_id)
-    _code("commit_not_authorized", orchestrator.commit, cli, None, grant)
-    _code("commit_not_authorized", orchestrator.commit, cli, None, grant, allow_replay=True)
+    _code("commit_not_authorized", orchestrator.commit, cli, None, grant, state_dir=ws.root / "adapter-state")
+    _code("commit_not_authorized", orchestrator.commit, cli, None, grant, state_dir=ws.root / "adapter-state", allow_replay=True)
     _code("commit_not_authorized", cli.commit_files, ws.edits, ws.manifest, "main", 1,
           receipt["snapshot"], allow_replay=True)
     assert _calls(ws) == [["status"], ["request-status", "--", request_id]]

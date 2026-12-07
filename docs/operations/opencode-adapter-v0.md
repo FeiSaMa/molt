@@ -14,16 +14,28 @@ calls. Use an already seeded workspace with an existing branch.
   state's claims and records in private, durable storage. Retain the same claim
   directory and original pin on restart. A spent or corrupt claim blocks a
   repeat. A new claim directory is outside same-attempt recovery.
-- `propose --record R --stage STAGE --files-json '["seed.txt"]'` creates a new
+- `propose --record R --stage STAGE --state-dir DIR --files-json '["seed.txt"]'` creates a new
   stage and prints a proposal with a digest-only `result.json`. Omitted branch
   head paths are deletions. Save the proposal JSON for review.
-- `commit --molt-bin BIN --workspace W --proposal P --grant G --stage STAGE`
+- `commit --molt-bin BIN --workspace W --proposal P --grant G --stage STAGE --state-dir DIR`
   requires caller approval of the complete write. The grant binds the
   proposal's `authorization_ref`, `state_id`, `branch`, `generation`, `head`,
-  and `manifest_digest`. A conflict or ambiguity never triggers another write.
+  `manifest_digest`, `state_dir`, and `write_namespace_id`. A conflict or
+  ambiguity never triggers another write.
 - `probe-no-model` reports blocked by default. With `MOLT_OPENCODE_PROBE=1` it
   runs only `${OPENCODE_BIN:-opencode} --version`. Provider requests are not
   measured and L3 no-turn and fixture-turn verification remain blocked.
+
+Provision `DIR` as a durable, caller-owned `0700` directory at a canonical
+absolute path outside the stage. Keep that path, the `writes/` namespace
+marker, and every claim across restarts and stage relocation. `propose` reports
+`input_unavailable` for invalid namespace storage. `commit` reports
+`commit_not_authorized` for missing, invalid, mismatched, or spent approval
+storage before dispatch. It never initializes or repairs the ledger. Legacy
+approvals fail closed without migration. If ledger loss or rollback is known
+or suspected, retire outstanding approvals for that namespace, reconcile any
+unknown outcome through the authorized query or recovery path, and obtain a
+fresh approval before any subsequent write.
 
 Identity issuers and lookup authority are defined in the [identity table](adapter-v0-contract.md#identity-contract).
 OpenCode's `harness_request_id` is null because an original request identity has

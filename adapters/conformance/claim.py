@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -85,7 +86,14 @@ def _sync_parent(path: Path) -> None:
         os.close(fd)
 
 
-def acquire(claim_path: str | Path, owner_token: str, intent: Any) -> None:
+def _basename(path: str | Path) -> str:
+    name = os.fspath(path)
+    if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\x00" in name:
+        raise ClaimCorrupt("descriptor-relative claim requires a basename")
+    return name
+
+
+def acquire(claim_path: str | Path, owner_token: str, intent: Any, *, dir_fd: int | None = None) -> None:
     """Persist and verify a new claim before the owner may proceed to dispatch."""
     if not isinstance(owner_token, str) or not owner_token.strip():
         raise ClaimError("owner token must be nonblank")
@@ -93,7 +101,7 @@ def acquire(claim_path: str | Path, owner_token: str, intent: Any) -> None:
         digest = intent_digest(intent)
     except (TypeError, ValueError):
         raise ClaimError("intent must be canonicalizable JSON") from None
-    path = Path(claim_path)
+    path = Path(claim_path) if dir_fd is None else _basename(claim_path)
     claim = {
         "version": _VERSION,
         "owner_token": owner_token,
@@ -101,7 +109,11 @@ def acquire(claim_path: str | Path, owner_token: str, intent: Any) -> None:
         "intent_digest": digest,
     }
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if dir_fd is None:
+            fd = os.open(path, flags, 0o600)
+        else:
+            fd = os.open(path, flags | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
     except FileExistsError:
         raise ClaimHeld("dispatch claim already exists") from None
     except OSError as exc:
@@ -110,6 +122,11 @@ def acquire(claim_path: str | Path, owner_token: str, intent: Any) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             fcntl.flock(file.fileno(), fcntl.LOCK_EX)
             _write(file, claim)
+            if dir_fd is not None:
+                os.fsync(dir_fd)
+                if _load_relative(path, dir_fd, expected=os.fstat(fd)) != claim:
+                    raise ClaimCorrupt("dispatch claim readback mismatch")
+                return
         _sync_parent(path)
     except OSError as exc:
         raise ClaimError("cannot persist dispatch claim") from exc
@@ -117,12 +134,38 @@ def acquire(claim_path: str | Path, owner_token: str, intent: Any) -> None:
         raise ClaimCorrupt("dispatch claim readback mismatch")
 
 
-def load(claim_path: str | Path) -> dict[str, Any]:
+def _load_relative(name: str, dir_fd: int, *, sync: bool = False,
+                   expected: os.stat_result | None = None) -> dict[str, Any]:
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    try:
+        identity = os.fstat(fd)
+        if not stat.S_ISREG(identity.st_mode) or (expected is not None and not os.path.samestat(expected, identity)):
+            raise ClaimCorrupt("invalid dispatch claim file or readback identity")
+        with open(fd, encoding="utf-8", closefd=False) as file:
+            # acquire already holds the exclusive lock on this inode.
+            if expected is None:
+                fcntl.flock(fd, fcntl.LOCK_SH)
+            data = _read(file)
+            if sync:
+                os.fsync(fd)
+            if not os.path.samestat(identity, os.stat(name, dir_fd=dir_fd, follow_symlinks=False)):
+                raise ClaimCorrupt("dispatch claim entry changed")
+            return data
+    finally:
+        os.close(fd)
+
+
+def load(claim_path: str | Path, *, dir_fd: int | None = None, sync: bool = False) -> dict[str, Any]:
     """Read and validate the persisted claim, including its dispatch state."""
     try:
+        if dir_fd is not None:
+            return _load_relative(_basename(claim_path), dir_fd, sync=sync)
         with Path(claim_path).open(encoding="utf-8") as file:
             fcntl.flock(file.fileno(), fcntl.LOCK_SH)
-            return _read(file)
+            data = _read(file)
+            if sync:
+                os.fsync(file.fileno())
+            return data
     except FileNotFoundError:
         raise ClaimMissing("dispatch claim is missing") from None
     except OSError as exc:

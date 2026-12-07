@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from adapters.conformance import claim
+from adapters.conformance import claim, write_ledger
 from adapters.conformance.model import (
     HARNESSES_NULL_REASONS,
     CapabilityStatus,
@@ -270,10 +270,16 @@ def _recheck_pin(prepared):
 
 
 def _manifest_digest(proposal):
-    return claim.intent_digest({key: proposal[key] for key in ("manifest", "digests", "deletions")})
+    return claim.intent_digest({key: proposal[key] for key in (
+        "manifest", "digests", "deletions", "state_dir", "write_namespace_id",
+    )})
 
 
-def propose_commit(prepared, result_text_digest, stage_dir, files: list[str]) -> dict:
+def _overlaps(stage: Path, state_dir: Path) -> bool:
+    return stage.is_relative_to(state_dir) or state_dir.is_relative_to(stage)
+
+
+def propose_commit(prepared, result_text_digest, stage_dir, files: list[str], *, state_dir) -> dict:
     """Stage a complete replacement inventory. Omitted head paths are deletions."""
     stage = Path(stage_dir).absolute()
     if (not _sha(result_text_digest) or not isinstance(files, list)
@@ -282,20 +288,25 @@ def propose_commit(prepared, result_text_digest, stage_dir, files: list[str]) ->
         raise AdapterError("input_unavailable", "invalid proposal inputs")
     _recheck_pin(prepared)
     try:
-        stage.mkdir(mode=0o700)
-        for name in files:
-            data = _file(Path(prepared["export_path"]), name).read_bytes()
-            if hashlib.sha256(data).hexdigest() != prepared["digests"][name]:
-                raise ValueError("source changed")
-            path = stage / name
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            record.atomic_write(path, data)
-        record.atomic_write(stage / "result.json", _json_bytes({"result_text_digest": result_text_digest}))
-        digests = _inventory(stage)
-    except (OSError, ValueError):
-        raise AdapterError("input_unavailable", "cannot stage pinned files") from None
+        with write_ledger.prepare_namespace(state_dir) as namespace:
+            if _overlaps(stage.resolve(), namespace.root):
+                raise ValueError("stage overlaps write namespace")
+            stage.mkdir(mode=0o700)
+            for name in files:
+                data = _file(Path(prepared["export_path"]), name).read_bytes()
+                if hashlib.sha256(data).hexdigest() != prepared["digests"][name]:
+                    raise ValueError("source changed")
+                path = stage / name
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                record.atomic_write(path, data)
+            record.atomic_write(stage / "result.json", _json_bytes({"result_text_digest": result_text_digest}))
+            digests = _inventory(stage)
+            namespace.revalidate()
+    except (ClaimError, OSError, TypeError, ValueError, RuntimeError):
+        raise AdapterError("input_unavailable", "cannot stage pinned files or prepare write namespace") from None
     proposal = {key: prepared[key] for key in ("state_id", "branch", "generation", "head")}
     proposal.update(stage=str(stage), manifest=sorted(digests), digests=digests,
+                    state_dir=str(namespace.root), write_namespace_id=namespace.namespace_id,
                     deletions=sorted(set(prepared["head_files"]) - digests.keys()),
                     authorization_ref=f"write:{uuid.uuid4().hex}")
     proposal["manifest_digest"] = _manifest_digest(proposal)
@@ -306,8 +317,9 @@ def _json_bytes(data):
     return (json.dumps(data, sort_keys=True, allow_nan=False) + "\n").encode()
 
 
-def _check_grant(proposal, grant):
-    scope = ("authorization_ref", "state_id", "branch", "generation", "head", "manifest_digest")
+def _check_grant(proposal, grant, *, state_dir) -> tuple[Path, Path, str]:
+    scope = ("authorization_ref", "state_id", "branch", "generation", "head", "manifest_digest",
+             "state_dir", "write_namespace_id")
     try:
         if (not isinstance(grant, dict) or grant.get("kind", "write") != "write"
                 or any(key not in grant or type(grant[key]) is not type(proposal[key])
@@ -316,23 +328,27 @@ def _check_grant(proposal, grant):
                 or type(proposal["generation"]) is not int or proposal["generation"] < 1
                 or _manifest_digest(proposal) != proposal["manifest_digest"]):
             raise ValueError("mismatched approval")
+        bound_root, namespace_id = proposal["state_dir"], proposal["write_namespace_id"]
+        if type(bound_root) is not str or type(namespace_id) is not str or os.fspath(state_dir) != bound_root:
+            raise ValueError("mismatched write namespace")
         stage = Path(proposal["stage"])
-        if (not stage.is_absolute() or stage != stage.resolve()
+        if (not stage.is_absolute() or stage != stage.resolve() or _overlaps(stage, Path(bound_root))
                 or sorted(proposal["digests"]) != proposal["manifest"]
                 or not isinstance(proposal["deletions"], list)
                 or any(not _relative(path) or path in proposal["digests"] for path in proposal["deletions"])
                 or _inventory(stage) != proposal["digests"]):
             raise ValueError("stage changed")
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
-        raise AdapterError("commit_not_authorized", "grant or stage does not match the exact proposal") from None
-    return stage
+        with write_ledger.open_namespace(bound_root, namespace_id) as namespace:
+            return stage, namespace.root, namespace.namespace_id
+    except (ClaimError, OSError, ValueError, KeyError, TypeError, RuntimeError):
+        raise AdapterError("commit_not_authorized", "grant, stage, or namespace does not match the exact proposal") from None
 
 
-def commit(cli, proposal, grant, *, allow_replay: bool = False) -> dict:
+def commit(cli, proposal, grant, *, state_dir, allow_replay: bool = False) -> dict:
     """Submit one approved write, preserving original guards and verifying the receipt."""
     if allow_replay is not False:
         raise AdapterError("commit_not_authorized", "local replay is unavailable in adapter v0")
-    stage = _check_grant(proposal, grant)
+    stage, bound_root, namespace_id = _check_grant(proposal, grant, state_dir=state_dir)
     try:
         with tempfile.TemporaryDirectory(prefix=".opencode-write-", dir=stage.parent) as directory:
             root = Path(directory) / "tree"
@@ -354,24 +370,26 @@ def commit(cli, proposal, grant, *, allow_replay: bool = False) -> dict:
             head_paths = set(_show_manifest(cli, proposal["head"]))
             if sorted(head_paths - proposal["digests"].keys()) != proposal["deletions"]:
                 raise ValueError("incomplete deletion list")
-            _check_grant(proposal, grant)
+            _check_grant(proposal, grant, state_dir=state_dir)
             if _inventory(root) != proposal["digests"]:
                 raise ValueError("submission inventory changed")
-            # A grant remains spent across an ambiguous outcome. Its ledger is
-            # private adapter state next to the approved stage.
+            # A grant remains spent across an ambiguous outcome. Keep the
+            # validated namespace descriptors open through the submission.
             grant_key = claim.intent_digest({"state_id": proposal["state_id"],
                                              "authorization_ref": proposal["authorization_ref"]})
-            try:
-                claim.acquire(stage.parent / f".write-{grant_key}.claim", "local-write", grant)
-            except ClaimError:
-                raise AdapterError("commit_not_authorized", "write approval unavailable or already spent") from None
-            try:
-                receipt = cli.commit_files(root, manifest, proposal["branch"], proposal["generation"], proposal["head"])
-            except AdapterError as exc:
-                if exc.code in ("commit_conflict", "commit_unknown", "input_unavailable", "commit_not_authorized"):
-                    raise
-                raise AdapterError("commit_unknown", "local write response unavailable") from None
-            return _verify_receipt(cli, proposal, receipt, Path(directory))
+            with write_ledger.open_namespace(bound_root, namespace_id) as namespace:
+                namespace.revalidate()
+                claim.acquire(f"{grant_key}.claim", "local-write", grant, dir_fd=namespace.writes_fd)
+                namespace.revalidate()
+                try:
+                    receipt = cli.commit_files(root, manifest, proposal["branch"], proposal["generation"], proposal["head"])
+                except AdapterError as exc:
+                    if exc.code in ("commit_conflict", "commit_unknown", "input_unavailable", "commit_not_authorized"):
+                        raise
+                    raise AdapterError("commit_unknown", "local write response unavailable") from None
+                return _verify_receipt(cli, proposal, receipt, Path(directory))
+    except ClaimError:
+        raise AdapterError("commit_not_authorized", "write approval unavailable or already spent") from None
     except (OSError, ValueError):
         raise AdapterError("commit_not_authorized", "cannot verify approved staged bytes") from None
 
