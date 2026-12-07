@@ -24,7 +24,7 @@ calls. Use an already seeded workspace with an existing branch.
   ambiguity never triggers another write.
 - `probe-no-model` reports blocked by default. With `MOLT_OPENCODE_PROBE=1` it
   runs only `${OPENCODE_BIN:-opencode} --version`. Provider requests are not
-  measured and L3 no-turn and fixture-turn verification remain blocked.
+  measured by that command. It is not the native L3 probe.
 
 Provision `DIR` as a durable, caller-owned `0700` directory at a canonical
 absolute path outside the stage. Keep that path, the `writes/` namespace
@@ -45,8 +45,10 @@ not been verified. Session and item IDs are separate handles.
 
 L1 covers seven groups with fakes and a local subprocess fixture. L2 exercises
 20 required cases through the public `molt version` CLI against a real kernel
-with synthetic workspace data and a local stub transport. L3 no-turn and
-fixture-turn verification and L4 remain blocked. Native OpenCode input
+with synthetic workspace data and a local stub transport. The separate
+[native L3 probe](../../adapters/README.md#opt-in-native-l3-probes) recorded fixture
+denial, fixture result, caller commit and stale conflict. Mandatory L3 is
+blocked on descendant provider coverage, and L4 remains blocked. Native OpenCode input
 consumption, original-ID query, idempotent replay, confirmation of non-dispatch,
 effective cancellation, and live reattachment remain unverified. External
 business results and exactly-once effects are unverified.

@@ -87,3 +87,11 @@ Native original-request query, replay, input consumption attestation, effective
 cancellation, cross-server recovery, and real app-server reattachment remain
 unverified. Native molt commit is not applicable; local commits use the public
 molt CLI under caller authorization. L4 remains blocked.
+
+## Opt-in Codex L3
+
+The [native probe](../../adapters/README.md#opt-in-native-l3-probes), separate from
+`probe-no-model`, uses `codex app-server` over WebSocket JSON-RPC. The run
+recorded fixture denial, fixture result, caller commit and stale conflict.
+Mandatory L3 remains blocked on complete descendant provider coverage. This
+run does not establish native input consumption, live recovery, or Codex E3.
