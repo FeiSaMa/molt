@@ -109,8 +109,8 @@ ADR-0020 规定的是 v3 的**实现分层**：入口、TUI、agent、broker、k
 2026-12-06 状态：`feat/adapter-v0` 分支已实现 OpenCode + Codex Adapter v0，各 7 组 L1 + 20 个 L2 用例（离线、真实 kernel），Phase 1 仍为 DOING，待合并与独立试用，M3 保持 `ready_for_independent_trial`。
 
 2026-12-07 状态：PR #83 已合并至 `main`（`9f1971200f79b9a2f42425ec335674deb600eba1`）。OpenCode 与 Codex 的[本地 L3 探针](../operations/harness-adapters.md#2026-12-07-native-l3-probes)
-均记录 fixture turn 与 caller-mediated commit/conflict；两端均为 BLOCKED（exit `3`，`descendant_observer_unavailable`）。Endpoint 计数仅作诊断；B7 尚未验收，独立 Verify 待做，正式 native 能力行不变。OpenCode local-model 补充项仍为 BLOCKED：传输未实现，未尝试推理。
-M3 保持 `ready_for_independent_trial`，新制品接收者复跑另行记录；尚无独立参与者反馈。Phase 1 仍为 DOING。
+均记录 fixture turn 与 caller-mediated commit/conflict；两端均为 BLOCKED（exit `3`，`descendant_observer_unavailable`）。Endpoint 计数仅作诊断；独立 Verify 复现两端相同的用例结果，B7 尚未验收，正式 native 能力行不变。OpenCode local-model 补充项仍为 BLOCKED：传输未实现，未尝试推理。
+M3 保持 `ready_for_independent_trial`，已记录[新制品的干净接收者复跑](../operations/independent-trial.md)，尚无独立参与者反馈。Phase 1 仍为 DOING。
 
 ### Phase 2 — Agent Platform
 

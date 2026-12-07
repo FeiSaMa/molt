@@ -51,8 +51,8 @@ with synthetic workspace data and a local stub transport. PR #83 merged at
 records a fixture denial, fixture result, caller commit and stale conflict.
 Its overall verdict is BLOCKED (exit 3): there is no syscall-level descendant
 observer (`descendant_observer_unavailable`). Endpoint counts are diagnostics
-only. B7 is not accepted; independent Verify is pending. The local-model
-supplement is BLOCKED: its transport is not implemented and no inference was
+only. Independent Verify reproduced the case verdicts; B7 is not accepted.
+The local-model supplement is BLOCKED: its transport is not implemented and no inference was
 attempted. L4 remains blocked. Native OpenCode input
 consumption, original-ID query, idempotent replay, confirmation of non-dispatch,
 effective cancellation, and live reattachment remain unverified. External

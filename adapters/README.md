@@ -30,7 +30,7 @@ MOLT_KERNEL_BIN=target/debug/molt-kernel PYTHONDONTWRITEBYTECODE=1 uv run --offl
 
 PR #83 merged at `9f1971200f79b9a2f42425ec335674deb600eba1`. On the
 recorded L3 candidate, OpenCode and Codex each returned **BLOCKED (exit 3)**.
-B7 is not accepted; independent Verify is pending. See the
+Independent Verify reproduced the case verdicts; B7 is not accepted. See the
 [per-harness case results](../docs/operations/harness-adapters.md#2026-12-07-native-l3-probes).
 
 Run from the source checkout with a prepared Python environment, the public
