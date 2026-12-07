@@ -131,18 +131,14 @@ uses a Unix socket.
 
 ### From a source archive / 从源码归档
 
-For an independent trial, deliver exactly one tar built from an authorized clean
-commit (`REV`). Keep the archive directory and checksum file outside the
-repository checkout; the tar itself is the only delivered artifact. The archive
-section below is the public erratum (ERRATUM) for the trial materials, not a
-private evidence directory. The recipient block below is pinned to the published
-`ef730ab` candidate; a different candidate needs its own `REV`, SHA-256, file
-name and member count.
+For an independent trial, deliver one tar built from an authorized clean
+commit (`REV`), with an adjacent `SHA256SUMS` file. Keep both outside the
+repository checkout. This archive section is the public erratum for the trial
+materials; recipients do not need access to a private evidence directory.
 
-独立试用只交付一个由已验收干净提交（`REV`）构建的 tar。归档目录和校验文件放在
-仓库 checkout 之外；tar 本身是唯一交付制品。下文 archive 段即试用材料的公开勘误
-（ERRATUM），不是私有证据目录。下方接收者块绑定已发布的 `ef730ab` 候选；换候选时
-须同时更新 `REV`、SHA-256、文件名与成员数。
+独立试用交付一个由已授权的干净提交（`REV`）构建的 tar，并附上相邻的 `SHA256SUMS`。
+两者都放在仓库 checkout 之外。此 archive 段是试用材料的公开勘误；接收者不需要访问
+私有证据目录。
 
 #### Producer or verifier: create and verify the archive / 制作者或 Verify：生成并核验归档
 
@@ -181,65 +177,112 @@ Verify；接收者使用公开 SHA-256 与下方不需要 checkout 的接收者�
 
 #### Recipient: verify, extract, build, and run / 接收者：校验、解包、构建并运行
 
-Run this in a clean Bash on an independent, non-privileged Linux x86_64
-environment, from the directory that contains only the delivered tar and
-`SHA256SUMS`. Do not run the producer block and do not use a source checkout.
-Keep both files unchanged while the block runs. Prerequisites: Git (only to read
-the tar's embedded commit ID), GNU tar and coreutils (`sha256sum`), awk, uv and
-Python 3.12.13, Rust/Cargo (if `cargo` comes from a rustup shim, the block
-installs the repository's `stable` toolchain into the isolated `RUSTUP_HOME`),
-`jq` and diffutils (`diff`) for the Bash demo, and Node.js for the reader block.
-The kernel build also needs a C toolchain: `gcc` or `cc` and `binutils`, or the
-distribution's `build-essential` package. On a machine with empty uv and Cargo
-caches, the first build fetches the managed Python and locked crates from
-approved public sources and needs network access; the demo itself needs no
-account or provider.
+Run this in a clean, dedicated Bash as a non-root user on Linux x86_64. Paste
+it in the shell that will run the Node reader, from a directory containing only
+the delivered tar and `SHA256SUMS`. A failed check exits that shell. Do not run
+the producer block or use a checkout; keep both delivered files unchanged while
+the block runs. The block checks integrity against the supplied checksum. It
+does not authenticate the origin of either file; trust the delivery channel for
+`SHA256SUMS` before building or running code from the tar.
 
-在独立、无凭据、非特权的 Linux x86_64 环境中，用干净 Bash 在只含已交付 tar 与
-`SHA256SUMS` 的目录执行本块。不要运行制作者块，也不要使用源码 checkout；本块运行
-期间两个文件保持只读稳定。前置条件：Git（仅用于读取 tar 内嵌提交 ID）、GNU tar 与
-coreutils（`sha256sum`）、awk、uv 与 Python 3.12.13、Rust/Cargo（若 `cargo` 来自
-rustup shim，本块会在隔离的 `RUSTUP_HOME` 中安装仓库要求的 `stable` 工具链）、
-Bash 示例所需的 `jq` 与 diffutils（`diff`），以及 Node reader 所需的 Node.js。
-kernel 构建还需要 C 工具链：`gcc` 或 `cc` 与 `binutils`，或发行版提供的
-`build-essential` 包。在 uv 与 Cargo 缓存为空的机器上，首次构建会从批准的公开源下载
-受管 Python 与锁定 crates，需要网络；示例本身不需要账号或 provider。
+Prerequisites: GNU tar and coreutils (`sha256sum`), awk, diffutils (`cmp` and
+`diff`), uv and Python 3.12.13, Rust/Cargo, `jq`, and Node.js for the reader.
+The kernel build needs a C toolchain (`gcc` or `cc` and `binutils`, or the
+distribution's `build-essential` package). If rustup is installed, the block
+installs the repository's `stable` toolchain into an isolated `RUSTUP_HOME`.
+With empty caches, the first build needs network access to approved public
+sources for managed Python, locked dependencies, and any toolchain download.
+The demo itself needs no account or provider.
+
+在 Linux x86_64 上以非 root 用户打开专用的干净 Bash。在只含已交付 tar 与
+`SHA256SUMS` 的目录粘贴本块，并用同一个 Bash 运行后续 Node reader。校验失败会退出
+该 shell。不要运行制作者块，不要使用源码 checkout；运行期间不要改动两个交付文件。
+本块只确认 tar 与收到的校验和一致，不验证文件来源。构建或运行归档里的代码之前，
+须确认 `SHA256SUMS` 来自可信的交付渠道。
+
+前置条件：GNU tar 与 coreutils（`sha256sum`）、awk、diffutils（`cmp` 和 `diff`）、
+uv 与 Python 3.12.13、Rust/Cargo、`jq`，以及 reader 所需的 Node.js。kernel 构建还需
+C 工具链（`gcc` 或 `cc` 与 `binutils`，或发行版的 `build-essential` 包）。如已安装
+rustup，本块会在隔离的 `RUSTUP_HOME` 中安装仓库要求的 `stable` 工具链。缓存为空时，
+首次构建需联网从批准的公开源下载受管 Python、锁定依赖及所需工具链；示例本身不需要
+账号或 provider。
 
 ```bash
+unset molt_demo_cli molt_demo_kernel molt_demo_reader
 set -euo pipefail
 umask 077
 unset TAR_OPTIONS
-unset molt_demo_cli molt_demo_kernel molt_demo_reader
-[[ $(id -u) != 0 ]] || { printf '%s\n' 'Run as a non-root user.' >&2; exit 1; }
-export PYTHONDONTWRITEBYTECODE=1
+shopt -u nocasematch
+export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
 
-rev=ef730abdff5ec005801f0098f2375fecef7efd94
-sha=0498311437199e88f3a70ed0ecad19ee3737bec7223f1c9a245dc97f11903e48
-name=molt-harness-submit-recovery-ef730ab.tar
-artifact_dir=$(pwd -P)
-archive="$artifact_dir/$name"
+reject() { printf '%s\n' "$1" >&2; exit 1; }
+uid=$(id -u) || reject 'Could not identify the current user.'
+[[ $uid != 0 ]] || reject 'Run as a non-root user.'
 
-[[ -f "$archive" && ! -L "$archive" && -f SHA256SUMS && ! -L SHA256SUMS ]]
-cmp -s SHA256SUMS <(printf '%s  %s\n' "$sha" "$name")
-sha256sum --strict -c SHA256SUMS
-actual_rev=$(git get-tar-commit-id < "$archive")
-[[ "$actual_rev" == "$rev" ]]
+entry='^([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*\.tar)$'
+[[ -f SHA256SUMS && ! -L SHA256SUMS ]] || reject 'Missing regular SHA256SUMS file.'
+IFS= read -r checksum < SHA256SUMS && [[ $checksum =~ $entry ]] ||
+  reject 'Expected one canonical SHA256SUMS entry.'
+sha=${BASH_REMATCH[1]}
+name=${BASH_REMATCH[2]}
+cmp -s -- SHA256SUMS <(printf '%s  %s\n' "$sha" "$name") ||
+  reject 'Expected exactly one newline-terminated SHA256SUMS entry.'
+[[ -f $name && ! -L $name ]] || reject 'Missing regular tar file named in SHA256SUMS.'
 
-LC_ALL=C tar --quoting-style=escape -tf "$archive" | LC_ALL=C awk '
-  $0 == "molt/" { root++ }
-  $0 !~ /^molt\// || /\\/ || /\/\// || /(^|\/)\.\.?($|\/)/ { bad=1 }
-  /(^|\/)execution-todo\.md($|\/)/ { todo++ }
-  seen[$0]++ { bad=1 }
-  END { if (NR != 296 || root != 1 || todo || bad) exit 1 }
-'
-LC_ALL=C tar --quoting-style=escape -tvf "$archive" | LC_ALL=C awk '
-  substr($0,1,1) !~ /^[-d]$/ { bad=1 }
-  END { if (NR != 296 || bad) exit 1 }
-'
+work=$(mktemp -d /tmp/molt-trial.XXXXXX) || reject 'Could not create a private work directory.'
+copy="$work/archive.tar"
+cp -- "./$name" "$copy" && chmod 400 -- "$copy" || reject 'Could not make a private archive copy.'
+exec {fd}< "$copy" || reject 'Could not open the private archive.'
+unlink -- "$copy" || reject 'Could not unlink the private archive copy.'
+held="/proc/self/fd/$fd"
 
-# No extraction or build until every archive check above has passed.
-work=$(mktemp -d /tmp/molt-trial.XXXXXX)
+# Opening this path afresh starts at byte zero of the same inode on every pass.
+check_hash() {
+  local actual
+  actual=$(sha256sum -- "$held") && [[ ${actual%% *} == "$sha" ]] ||
+    reject 'Archive SHA-256 does not match SHA256SUMS.'
+}
+check_hash
+
+members=$(
+  LC_ALL=C TZ=UTC0 tar --absolute-names --numeric-owner --quoting-style=escape \
+    -tvf "$held" 2>"$work/tar-list.err" |
+    LC_ALL=C awk '
+      # Require an unambiguous metadata prefix and unescaped portable names.
+      $0 !~ /^[-d][-rwxstST]{9} [0-9]+\/[0-9]+ +[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} molt\/[A-Za-z0-9._\/-]*$/ {
+        bad=1; exit 1
+      }
+      {
+        type=substr($0,1,1)
+        path=$NF
+        if (path == "molt/" && type == "d") root++
+        if (path ~ /\/\// || path ~ /(^|\/)(\.|\.\.|\.git|execution-todo\.md)(\/|$)/ ||
+            (type == "-" && path ~ /\/$/)) { bad=1; exit 1 }
+        sub(/\/$/, "", path)
+        if (path in types) { bad=1; exit 1 }
+        types[path]=type
+      }
+      END {
+        if (bad || root != 1) exit 1
+        for (path in types) {
+          parent=path
+          while (sub(/\/[^/]+$/, "", parent))
+            if (parent in types && types[parent] == "-") exit 1
+        }
+        print NR
+      }
+    '
+) || reject 'Archive listing is unreadable or has unsafe members.'
+[[ ! -s $work/tar-list.err ]] || reject 'GNU tar reported a diagnostic while listing the archive.'
+printf 'Validated archive members: %s\n' "$members"
+
 mkdir -m 700 -- "$work/extract" "$work/build" "$work/home" "$work/tmp"
+check_hash
+tar --no-same-owner --no-same-permissions -C "$work/extract" -xf "$held" ||
+  reject 'Archive extraction failed.'
+check_hash
+exec {fd}<&-
+
 build="$work/build"
 export HOME="$work/home" TMPDIR="$work/tmp"
 export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
@@ -253,7 +296,6 @@ mkdir -m 700 -- "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" \
 if command -v rustup >/dev/null 2>&1; then
   rustup toolchain install stable --profile default
 fi
-tar --no-same-owner --no-same-permissions -C "$work/extract" -xf "$archive"
 cd "$work/extract/molt"
 uv sync --locked --python 3.12.13
 cargo build --locked -p molt-kernel
@@ -266,21 +308,35 @@ molt_demo_reader="$PWD/examples/project-reader.mjs"
 printf '%s\n' 'Now run the public end-to-end Node reader block below in this same Bash.'
 ```
 
-The block stops at the first failed check: it does not extract or build until
-the archive checks pass, and it sets `molt_demo_cli`, `molt_demo_kernel` and
-`molt_demo_reader` only after the Bash demo exits 0. A failure exits the block
-and leaves those three paths unset. It creates fresh `extract`, `build`, `home`
-and `tmp` directories under a new temporary root, with private `HOME`, XDG, uv
-and Cargo/RUSTUP state; it does not reuse a checkout or an old build. The kernel
-uses a Unix socket, so keep `TMPDIR` on a short absolute path (the block sets one
-under `/tmp`).
+The block makes a private read-only copy, opens it, and removes its name. It
+hashes the held inode before reading it as a tar, then lists effective member
+names and types, including any names supplied by archive extensions. The list
+must contain exactly one `molt/` root directory. It permits only ordinary files
+and directories, with unescaped names made of ASCII letters, digits, dots,
+underscores, hyphens and single `/` path separators. It rejects duplicate paths
+(including after removing a directory's trailing `/`), the components `.`,
+`..`, `.git` and `execution-todo.md`, and any file that is also a parent path.
+It prints the measured member count, rechecks the checksum before extracting
+with normal GNU tar path protections, and checks it again before building.
 
-代码块在第一个失败的校验处停止：归档检查全部通过前不解包、不构建；Bash 示例 exit 0
-后才设置 `molt_demo_cli`、`molt_demo_kernel` 和 `molt_demo_reader`。任一步失败都会
-退出该块并让三个路径保持未赋值。块在新的临时根下创建空的 `extract`、`build`、
-`home`、`tmp`，使用私有 `HOME`、XDG、uv 与 Cargo/RUSTUP 状态，不复用 checkout 或
-旧构建。kernel 使用 Unix socket，请让 `TMPDIR` 保持为较短的绝对路径（块内设在
-`/tmp` 下）。
+The first failed check stops the run; an unsafe archive or invalid checksum
+fails with exit 1 before extraction. The handoff paths are cleared in the owning
+shell and are set only after the Bash demo succeeds. The block builds with
+fresh private HOME, XDG, uv, Cargo and rustup state and does not reuse a checkout
+or a previous build. Keep `TMPDIR` short for the Unix socket (the block sets a
+private path under `/tmp`).
+
+本块创建私有只读副本，打开后解除它的目录条目。先校验所持 inode 的摘要，再读取 tar
+并列举实际使用的成员名和类型，包括归档扩展提供的名称。成员必须恰有一个 `molt/`
+根目录；只允许普通文件与目录，且名称不含转义，仅使用 ASCII 字母、数字、点、下划线、
+连字符和单个 `/` 路径分隔符。拒绝路径重复（包括目录去掉末尾 `/` 后的重复）、含
+`.`、`..`、`.git` 或 `execution-todo.md` 的路径，以及用文件作为父路径的条目。块会
+打印实测成员数，解包前复验摘要并保留 GNU tar 的常规路径保护，构建前再次复验。
+
+首个校验失败即停止；归档不安全或校验和无效时，在解包前以状态码 1 退出。本块在
+当前 shell 中先取消三个交接变量的赋值，仅在 Bash 示例成功后才设置。构建使用全新的
+私有 HOME、XDG、uv、Cargo 和 rustup 状态，不复用 checkout 或旧构建。kernel 使用
+Unix socket，请保持 `TMPDIR` 为较短的路径（块内使用 `/tmp` 下的私有路径）。
 
 After the Bash demo exits 0, run the
 [Run the reader end to end on synthetic files](#run-the-reader-end-to-end-on-synthetic-files--用合成文件完整跑通读者)
