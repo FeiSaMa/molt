@@ -106,3 +106,37 @@ R1 特有的用例要求在第 5 节的提议中描述，不在生效范围。
 - 两端历史判定保持各 **8 PASS / 5 BLOCKED**；`00`、`03`、`04`、`05`、`RECORDER-CALIBRATION` 仍为 BLOCKED。
 - R1 文本是**提议，未采纳**。在观察器前置条件满足并有新的、独立复跑的绑定证据之前，不得应用。
 - 禁止从本文件推出「零 provider 流量」或「观察器可用」的结论。
+
+## 附：能力矩阵复核留档（E4 测量于 2026-12-07，2026-12-08 汇编）
+
+本附是 **2026-12-08 的汇编**，不是新的测量：全部实测事实来自 E4 只读探查（ticket `d245f21a74544542be4bf1bba3190513d37ce747f611402cb3e2f8ba5048bf40`，`as_of` 2026-12-07）在 **2026-12-07 基线工作树** `night-2026-12-07`（HEAD `52884cc1`，等于 `origin/main`，无工作树修改）上的采集。**2026-12-08 没有重测任何一项。** E4 绑定该工作树的 `l3-observer-requirements.md` 单文件 SHA-256 前缀为 `60f7961ceae9b02e`。本附不产生新证据、不改变第 3–7 节结论。
+
+### E4 实测事实（2026-12-07）
+
+| 观测 | 结果 | 含义 |
+| --- | --- | --- |
+| 身份 / 有效能力 | euid 1000，`CapEff=0000000000000000`（CapBnd 全量） | 无任何有效 capability |
+| 非特权 BPF | `kernel.unprivileged_bpf_disabled=2`；`bpf(BPF_MAP_CREATE)` → `EPERM`，uid1000 与 `unshare -Ur` 的 userns-root 均然 | 非特权侧彻底关闭，userns 也绕不过 |
+| tracefs | `/sys/kernel/tracing` 为 `drwx------ root`，`kprobe_events` 读取 `Permission denied`；`unshare -Urm mount -t tracefs none /mnt` 失败，`mount` 报 `permission denied`（退出码 `32`，不是 syscall `EPERM(1)`；`tmpfs` 对照成功） | 非特权不可读、userns 内不可挂载 |
+| perf | 已装 `/usr/bin/perf`，但 `perf_event_paranoid=2`，`perf list \| grep -c Tracepoint` 为 **0** | 非特权看不到任何 tracepoint |
+| 工具集 | `bpftrace`、`bpftool`、`strace` 均缺失；`perf`、`gdb` 存在 | 无现成 eBPF/ftrace 前端可用 |
+| pidfd（两个解释器须分开） | 系统 `/usr/bin/python3` 3.14.10 具备 `os.pidfd_open`（API 检查）；受 pin 的 3.12.13 无该 API，第 3 节 D1 的 S1 合成控制用 syscall 434 直接建立 pidfd | 两者都只是本机能力观察，不互相替代；`pidfd_getfd` 仍需 init-ns `CAP_SYS_PTRACE` |
+| kcmp | 对自有后代可用；活线程 `KCMP_FILES` 为 0，但普通 `fork` 子进程同样为 0 | `KCMP_FILES==0` **不蕴含** `CLONE_FILES`，不能据此判定共享文件表 |
+| seccomp 约束 | `PR_SET_NO_NEW_PRIVS` + `seccomp(SET_MODE_FILTER)` 非特权成功；`clone3` → `ENOSYS`、`clone(CLONE_UNTRACED)` → `EPERM` | 机制可落地，但改变被观察的启动路径；其作为要求 1 等价证明是否成立**未决** |
+| 内核 / ptrace 范围 | `7.3.6-zen1-2-zen`；`kernel.yama.ptrace_scope=1` | 只能观察后代 |
+
+**E4 未测量**：root 侧 kprobe/ftrace 能否挂载，以及 ring buffer 的事件丢失如何记账（E4 无 root）。因此不得把 root 插桩当作已验证能力。
+
+### 结论
+
+- **无特权下无法做无竞态的 clone3 观察。** `unprivileged_bpf_disabled=2` 关死 bpf()，tracefs 仅 root 且 userns 不可挂载，`perf_event_paranoid=2` 让非特权 tracepoint 归零，所以既拿不到内核实际生效的创建 flags，也补不齐要求 1 的创建覆盖。
+- 特权路径只是**候选前置条件**，不是已批准方案：真 root（`pkexec`，本机 `sudo` 已禁用）在 init_user_ns 持 `CAP_BPF` + `CAP_PERFMON`（必要时 `CAP_SYS_PTRACE`），观察器位于 `unshare -Ur` 沙箱**之外**、harness 仍在沙箱内，用 eBPF/ftrace 挂 `kernel_clone` / `copy_process`。是否可挂载、事件丢失如何记账均未测（见上）。
+- seccomp 归约只关乎**要求 1** 的等价性，该问题**未决**，不构成采纳或批准；它改变被观察路径，且对要求 4 的 OFD 级 issuer 归因没有帮助。
+- 既有判定不变：`00`、`03`、`04`、`05`、`RECORDER-CALIBRATION` 全部保持 **BLOCKED**；两端历史计数仍各 8 PASS / 5 BLOCKED。理由与状态见第 4、7 节；本附**不**重评用例，**不**声称零 provider 流量，**不**构成观察器可用或任何能力升级。
+- `adapters/l3_support/observer.py` 仍是 fail-closed 桩：`require_zero()` 无条件抛 `Blocked("descendant_observer_unavailable")`，本轮未改其语义。
+
+### 解除阻塞的要求与门禁
+
+1. 满足第 6 节全部 8 项能力，并跑满要求 8 的 **34 leg**（14 traced + 14 paired + 6 live-control）矩阵与同资源/时限边界的独立 repeat，由独立 Verify 复算；超限、丢失、结果未知即停止，不重试、不放宽。
+2. 要求 4 的 OFD issuer 归因必须**单独解决**。不存在「声明接受其缺失」即可解除阻塞的路径；未解决则 `04`/`05` 等需要 OFD 归因的断言保持 BLOCKED。
+3. 上述特权路径若要采用，须先补齐其未测项（root 侧插桩可用性、事件丢失记账），且只作为候选前置条件提交评审；seccomp 归约能否作为要求 1 的等价证明仍属未决问题，不能替代第 1、2 项。
