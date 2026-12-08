@@ -125,16 +125,22 @@ os.execv(sys.argv[4], sys.argv[4:])
 
 
 @contextmanager
-def role(ev, name, project, private, command, *, hidden, extra_env=None, mounts=()):
+def role(ev, name, project, private, command, *, hidden, extra_env=None, mounts=(), render_node=None, runtime_mounts=None, symlinks=()):
     argv = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc",
-            "--unshare-uts", "--cap-drop", "ALL", "--clearenv", "--ro-bind", "/usr", "/usr",
-            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
+            "--unshare-uts", "--cap-drop", "ALL", "--clearenv",
+            *(["--ro-bind", "/usr", "/usr"] if runtime_mounts is None else []), "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
             "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--dir", "/etc",
             "--bind", str(private), "/private", "--ro-bind", str(project), "/project", "--chdir", "/project"]
     for key, value in {**role_environment(), **(extra_env or {})}.items():
         argv.extend(("--setenv", key, value))
-    for source, target in mounts:
+    if render_node is not None:
+        if str(render_node) != "/dev/dri/renderD128":
+            raise Blocked("unapproved render node")
+        argv.extend(("--dev-bind", str(render_node), "/dev/dri/renderD128"))
+    for source, target in [*(runtime_mounts or ()), *mounts]:
         argv.extend(("--ro-bind", str(source), target))
+    for target, link in symlinks:
+        argv.extend(("--symlink", target, link))
     argv += ["--", "/usr/bin/python3", "-c", BOOT, *map(str, hidden), *map(str, command)]
     ref = f"raw/{ev.case}-{name}.log"
     with (ev.path / ref).open("xb") as log:
@@ -158,7 +164,7 @@ def role(ev, name, project, private, command, *, hidden, extra_env=None, mounts=
             ev.event("role_reaped", role=name, launcher_pid=process.pid, returncode=process.returncode)
 
 
-def attest_role(ev, name, process, ref, port, expected_sha, *, expected_ports):
+def attest_role(ev, name, process, ref, port, expected_sha, *, expected_ports, timeout=15):
     def check():
         if process.poll() is not None:
             raise Blocked(f"{name} exited during sandbox or native startup ({ref})")
@@ -176,7 +182,7 @@ def attest_role(ev, name, process, ref, port, expected_sha, *, expected_ports):
                 continue
         return None
 
-    pid, fds = wait_for(check, f"{name} listener ownership unavailable ({ref})")
+    pid, fds = wait_for(check, f"{name} listener ownership unavailable ({ref})", timeout=timeout)
     ident = identity(pid)
     self_ns = identity(os.getpid())["namespaces"]
     mounts = (proc(pid) / "mountinfo").read_text().splitlines()

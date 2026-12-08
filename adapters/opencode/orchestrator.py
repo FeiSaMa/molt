@@ -141,7 +141,7 @@ def _attempt_key(prepared):
     return {key: prepared[key] for key in ("state_id", "snapshot", "branch", "generation", "head", "digests")}
 
 
-def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
+def execute(prepared, record_path, claim_path, transport, owner_token, *, caller_mediated=False) -> dict:
     """Start only a new attempt in a private, durable claim namespace.
 
     Keep one claim directory per adapter state. The pin also occupies a fixed
@@ -190,7 +190,8 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
         "input": {"verified": True, "input_digest": claim.intent_digest(prepared["digests"]),
                   "prepared": prepared},
         "dispatch": {"state": "intent", "intent_digest": digest},
-        "result": {}, "commit": {}, "evidence": {"scope": "synthetic_stub"},
+        "result": {}, "commit": {},
+        "evidence": {"scope": "caller_mediated" if caller_mediated else "synthetic_stub"},
     }
     # Concurrent invocations for different pins must not replace this record.
     # Owner death before publication leaves the reservation occupied.
@@ -229,11 +230,12 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
                     status = transport.status(session)
                     if status["state"] != "running":
                         result["terminal"] = status["state"]
+                        record.write(record_path, data)
                         break
                     time.sleep(0.02)
                 if result.get("terminal") != "completed":
                     code = "execution_failed" if result.get("terminal") == "failed" else "execution_unknown"
-                    raise TransportError(code, "fixture execution did not complete successfully")
+                    raise TransportError(code, "execution did not complete successfully")
                 assistant = status.get("assistant_result_id")
                 if not _opaque(assistant):
                     raise TransportError("result_unavailable", "assistant identity unavailable")
@@ -253,9 +255,9 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
         record.write(record_path, data)
         raise AdapterError(exc.code, exc.detail, record.facts_of(data)) from None
     except (OSError, ClaimError):
-        dispatch["diagnostic_code"] = "execution_unknown" if dispatch["state"] == "accepted" else "dispatch_unknown"
+        dispatch["diagnostic_code"] = record.outcome_of(data)
         record.write(record_path, data)
-        raise AdapterError(dispatch["diagnostic_code"], "fixture attempt interrupted", record.facts_of(data)) from None
+        raise AdapterError(dispatch["diagnostic_code"], "adapter attempt interrupted", record.facts_of(data)) from None
     record.write(record_path, data)
     return data
 

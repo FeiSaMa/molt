@@ -378,16 +378,12 @@ def worker(kind, args):
                                     supervisor=identity(os.getpid()), mode=args.mode,
                                     platform=dict(zip(("sysname", "nodename", "release", "version", "machine"), os.uname(), strict=True))))
     adapter_error = importlib.import_module(f"adapters.{kind}.errors").AdapterError
-    for case in CASES if args.mode == "no-model" else ("LOCAL-MODEL",):
+    for case in CASES:
         ev.case = case
-        scope = "supplemental_local_model" if args.mode == "local-model" else "mandatory_no_model"
+        scope = "mandatory_no_model"
         label = CALLER if case in {"06", "07"} else FIXTURE if case in {"01", "02", "03"} else DOC
         refs = ["events.jsonl", "process-tree.txt", "provider-observation.json"]
         try:
-            if args.mode == "local-model":
-                if not Path(args.llama_bin).is_file() or not Path(args.model).is_file():
-                    raise Blocked("local model executable or model asset unavailable")
-                raise Blocked("local model transport not implemented; no inference attempted")
             if case not in {"MISSING-BINARY", "OBSERVER-MISSING"} and (not binary or not net):
                 raise Blocked("native binary or network isolation unavailable")
             os.environ["MOLT_KERNEL_BIN"] = args.kernel_bin
@@ -420,7 +416,15 @@ def worker(kind, args):
 
 
 def main(kind):
-    parser = argparse.ArgumentParser()
+    local_invocation = any(value == "--mode=local-model" or
+                           (value == "local-model" and i and sys.argv[i - 1] == "--mode")
+                           for i, value in enumerate(sys.argv))
+
+    class ProbeParser(argparse.ArgumentParser):
+        def error(self, message):
+            super().error("invalid local-model invocation" if local_invocation else message)
+
+    parser = ProbeParser(allow_abbrev=not local_invocation)
     parser.add_argument("--mode", required=True, choices=("no-model", "local-model") if kind == "opencode" else ("no-model",))
     parser.add_argument("--molt-bin", required=True)
     parser.add_argument("--kernel-bin", required=True)
@@ -436,6 +440,10 @@ def main(kind):
         parser.error("explicit local-model opt-in and assets required")
     args.host_home = str(Path.home().resolve())
     args.binary = os.environ.get(kind.upper() + "_BIN", kind)
+    if args.mode == "local-model":
+        from adapters.opencode.l3.local_model import main as local_main
+
+        return local_main(args)
     try:
         args.molt_bin = str(selected_binary(args.molt_bin))
         args.kernel_bin = str(selected_binary(args.kernel_bin))

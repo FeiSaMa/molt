@@ -59,10 +59,10 @@ namespaces. There is **no syscall-level port whitelist**. A fixture turn is
 not model consumption. There is no syscall-level descendant observer
 (`descendant_observer_unavailable`), so endpoint counts are diagnostics only
 and cannot establish zero provider traffic. The separate OpenCode
-`--mode local-model` supplement is BLOCKED: its transport is not implemented
-and no inference was attempted. The invocation requires
-`MOLT_OPENCODE_LOCAL_MODEL=1`, `--llama-bin`, and `--model` in addition to the
-regular probe gate. Codex E3 is not covered.
+[`--mode local-model` supplement](../docs/operations/opencode-adapter-v0.md#local-model-supplement-f02)
+requires explicit dual opt-in, the approved model and binaries, and a verified
+outer containment owner. It does not replace either no-model control. Codex
+E3 is not covered.
 
 An L3 observer feasibility gate on 2026-12-07 stopped at OpenCode's
 multithreaded `clone3` startup: an unprivileged ptrace entry snapshot cannot
