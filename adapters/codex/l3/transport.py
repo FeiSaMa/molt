@@ -6,7 +6,7 @@ import json
 import os
 import socket
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from adapters.l3_support.evidence import Blocked, digest, require
 from adapters.l3_support.provider import MODEL, PROMPT
@@ -44,6 +44,7 @@ class WebSocket:
         self.ev, self.binding, self.client = ev, binding, client
         self.next_id = 0
         self.buffer = bytearray()
+        self.on_notification = None
         self.socket = None
 
     def open(self):
@@ -115,17 +116,25 @@ class WebSocket:
                 response = json.loads(payload)
                 if not isinstance(response, dict):
                     raise Blocked("Codex JSON-RPC message is not an object")
+                if self.on_notification and "method" in response:
+                    self.on_notification(response)
                 self.ev.event("ws_receive", client=self.client, peer_port=self.peer, message=response)
                 return response
 
     def rpc(self, method, params):
-        self.next_id += 1
-        message_id = self.next_id
-        self.transmit(dict(id=message_id, method=method, params=params))
+        return self.exchange(dict(id=self.next_id + 1, method=method, params=params))
+
+    def exchange(self, request, *, after_send=None):
+        message_id, method = request["id"], request["method"]
+        require(message_id == self.next_id + 1, "Codex RPC identity changed before send")
+        self.next_id = message_id
+        self.transmit(request)
+        if after_send is not None:
+            after_send()
         deadline = time.monotonic() + 6
         while time.monotonic() < deadline:
             message = self.receive()
-            if message.get("id") != message_id or "method" in message:
+            if type(message.get("id")) is not int or message["id"] != message_id or "method" in message:
                 continue
             self.binding.verify(self.peer)
             if not isinstance(message.get("result"), dict):
@@ -228,3 +237,77 @@ class Transport:
 
     def close(self):
         self.main.close()
+
+
+def gate(ok, boundary):
+    if not ok:
+        raise Blocked(boundary)
+
+
+class LocalTransport(Transport):
+    """Explicit live path; use only after F03 operator admission."""
+
+    separated_terminal = True
+    def __init__(self, ev, binding, *, project, model, prompt, answer_digest):
+        super().__init__(ev, binding, project=project)
+        self.model, self.prompt, self.answer_digest = model, prompt, answer_digest
+        self.terminals, self.accepted, self.main.on_notification = {}, None, self.observe
+    def observe(self, event):
+        if self.dispatches and "id" not in event and event["method"] == "turn/completed" and event["params"].get("threadId") == self.sid:
+            turn = event["params"]["turn"]
+            turn_id, state = turn["id"], turn["status"]
+            if isinstance(turn_id, str) and self.accepted in (None, turn_id) and state in ("completed", "failed", "interrupted"):
+                require(self.terminals.setdefault(turn_id, state) == state, "F03 conflicting terminal")
+                if turn_id == self.accepted:
+                    self.persist_terminal(state)
+    def bind_terminal(self, turn_id, persist):
+        self.accepted, self.persist_terminal = turn_id, persist
+        persist(self.terminals.get(turn_id))  # Commit native facts before flushing either evidence source.
+        self.ev.flush()
+    def start_thread(self, tree, _home):
+        require(tree == self.project, "F03 project binding changed")
+        try:
+            self.main.open()
+            return self.main.rpc("thread/start", dict(cwd="/project", model=self.model, modelProvider="local",
+                                 approvalPolicy="never", sandbox="read-only")).get("thread", {}).get("id")
+        except (Blocked, OSError, ValueError):
+            raise TransportError("session_create_unknown", "F03 thread unavailable") from None
+    def send_request(self, thread_id, _ref, _digest):
+        return dict(id=self.main.next_id + 1, method="turn/start", params={"threadId": thread_id,
+                    "input": [{"type": "text", "text": self.prompt}], "model": self.model, "cwd": "/project"})
+    def send(self, request):
+        require(self.dispatches == 0, "F03 native turn already attempted")
+        self.dispatches = 1
+        self.sid = request["params"]["threadId"]
+        try:
+            return self.main.exchange(request, after_send=self.ev.defer).get("turn", {}).get("id")
+        except (Blocked, OSError, ValueError):
+            raise TransportError("dispatch_unknown", "F03 acceptance unavailable") from None
+    def close(self):
+        with suppress(Blocked, OSError, ValueError):
+            self.ev.flush()  # Keep any unknown-attempt evidence without masking its outcome.
+        super().close()
+    def status(self, sid, turn_id):
+        deadline = time.monotonic() + 190
+        require(sid == self.sid and turn_id == self.accepted, "F03 terminal identity changed")
+        while turn_id not in self.terminals and (remaining := deadline - time.monotonic()) > 0:
+            self.main.socket.settimeout(remaining)
+            self.main.receive()
+        self.main.socket.settimeout(5)
+        gate(turn_id in self.terminals, "native_terminal")
+        return {"state": self.terminals[turn_id]}
+    def verify_result(self, sid, turn_id):
+        from .responses_shim import pack, parse
+
+        gate((turn := self.read_turn(self.main, sid, turn_id)) is not None and turn["status"] == "completed", "native_completed_turn")
+        reads, agents = ([i for i in turn["items"] if i.get("type") == kind] for kind in ("commandExecution", "agentMessage"))
+        gate(len(reads) == len(agents) == 1 and reads[0].get("status") == "completed", "native_read_or_answer")
+        gate(isinstance(structured := parse(answer := agents[0]["text"]), dict) and structured.keys() == {"seed"} and isinstance(structured["seed"], str), "structured_answer")
+        require(digest(pack(structured)) == self.answer_digest, "F03 structured answer differs")
+        gate(isinstance(reads[0].get("aggregatedOutput"), str) and reads[0].get("exitCode") is not None, "native_read_output")
+        require(reads[0]["exitCode"] == 0 and structured["seed"] in reads[0]["aggregatedOutput"], "F03 observed read output differs")
+        with self.reader() as wire:
+            independent = self.read_turn(wire, sid, turn_id)
+        gate(independent is not None, "native_reread")
+        require(independent == turn, "F03 independent terminal differs")
+        return {"state": "completed", "assistant_result_id": agents[0]["id"], "text_digest": digest(answer)}

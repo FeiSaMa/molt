@@ -1,0 +1,174 @@
+from hashlib import sha256
+from io import BytesIO
+from types import SimpleNamespace
+
+import pytest
+
+from adapters.codex import orchestrator, record
+from adapters.codex.errors import AdapterError
+from adapters.codex.l3 import responses_shim
+from adapters.codex.l3.local_model import PrivateEvidence, challenge, run
+from adapters.codex.l3.responses_shim import ACTION, Shim, handler_for, pack
+from adapters.codex.l3.transport import LocalTransport
+from adapters.conformance.claim import intent_digest
+from adapters.l3_support import sandbox
+from adapters.l3_support.evidence import Blocked
+
+
+@pytest.fixture
+def lane():
+    grant = dict(type="function", name="exec_command", parameters={"type": "object", "default": False})
+    profile = dict(roles=["developer", "system", "user"], grant=grant, native_name="functions.exec_command", request=dict(
+        model="test", stream=True, parallel_tool_calls=False, tool_choice="auto", tools=[
+            dict(type="namespace", name="functions", tools=[grant]), dict(type="web_search"), dict(type="tool_search")]))
+    body = {**profile["request"], "input": [dict(type="message", role=role, content=[dict(type="input_text", text=text)])
+            for role, text in [("developer", "d"), ("system", "s"), ("user", "TEST-PRIVATE")]]}
+    return profile, body
+def stream(*outputs, rid="response"):
+    base = dict(id=rid, object="response", status="in_progress")
+    entries = [("created", dict(response=base))]
+    for n, (item, middle) in enumerate(outputs):
+        key = "arguments" if "arguments" in item else "content"
+        entries.extend([("output_item.added", dict(output_index=n, item={**item, "status": "in_progress", key: "" if key == "arguments" else []})),
+                        *((kind, dict(output_index=n, item_id=item["id"], **fields)) for kind, fields in middle),
+                        ("output_item.done", dict(output_index=n, item=item))])
+    entries.append(("completed", dict(response={**base, "status": "completed", "output": [i for i, _ in outputs]})))
+    return "".join(f"event: response.{kind}\r\ndata: {pack(dict(type='response.' + kind, **fields))}\r\n\r\n"
+                   for kind, fields in entries).encode()
+def call(action=ACTION, suffix=""):
+    args = pack(action).replace(":", ": ")  # Deliberately not canonical argument bytes.
+    return dict(type="function_call", name="exec_command", id="i" + suffix, call_id="call" + suffix, arguments=args, status="completed"), [
+        ("function_call_arguments.delta", dict(delta=args[:9])), ("function_call_arguments.delta", dict(delta=args[9:])),
+        ("function_call_arguments.done", dict(arguments=args))]
+def test_two_legs_and_projection(lane):
+    profile, body = lane
+    shim = Shim(profile)
+    projected, log = shim.project(body)
+    assert projected["input"][0]["content"][0]["text"] == "d\n\ns"
+    assert projected["tools"][0] is profile["request"]["tools"][0]["tools"][0] and "TEST-PRIVATE" not in pack(log)
+    assert log["dropped_web_search"] == log["dropped_tool_search"] == 1
+    item, middle = call()
+    raw = stream((item, middle))
+    with pytest.raises(ValueError):
+        shim.release(raw[:-1])
+    assert shim.release(raw).count(b'"name":"functions.exec_command"') == 3
+    output = dict(type="function_call_output", call_id="call", output="Actual output\n")
+    linked = [*body["input"], {**item, "name": shim.native}, output]
+    with pytest.raises(ValueError):
+        shim.project({**body, "input": [*linked[:-1], {**output, "call_id": "wrong"}]})
+    assert shim.project({**body, "input": linked})[0]["input"][-2:] == [item, output]
+    answer = dict(type="message", role="assistant", status="completed", id="m", content=[part := dict(type="output_text", text='{"seed":"actual"}')])
+    middle = [(kind, dict(content_index=0, **fields)) for kind, fields in [
+        ("content_part.added", dict(part={**part, "text": ""})), ("output_text.delta", dict(delta=part["text"])),
+        ("output_text.done", dict(text=part["text"])), ("content_part.done", dict(part=part))]]
+    with pytest.raises(ValueError):
+        shim.release(stream((answer, middle[1:3] + middle[:1] + middle[3:]), rid="follow"))
+    shim.release(stream((answer, middle), rid="follow"))
+    with pytest.raises(ValueError):
+        shim.project(body)
+@pytest.mark.parametrize("case", ["late", "mixed", "selector", "collision", "grant", "defaults", "escalation"])
+def test_denies_unreviewed_wire(lane, case):
+    profile, body = lane
+    shim = Shim(profile)
+    with pytest.raises(ValueError):
+        if case == "collision":
+            Shim({**profile, "request": {**shim.base, "tools": [*body["tools"], shim.grant]}})
+        elif case == "grant":
+            Shim({**profile, "grant": {**shim.grant, "parameters": {**shim.grant["parameters"], "default": 0}}})
+        elif case in {"late", "mixed", "selector"}:
+            if case == "late":
+                body["input"].append(body["input"][0])
+            if case == "mixed":
+                body["input"][0]["content"].append(dict(type="input_image", text="unreviewed"))
+            shim.project({**body, **({"tool_choice": "required"} if case == "selector" else {})})
+        else:
+            action = {k: v for k, v in ACTION.items() if k != "login"} if case == "defaults" else {**ACTION, "sandbox_permissions": "require_escalated"}
+            shim.release(stream(call(action)))
+    assert shim.leg == 0
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_http_releases_no_sse_for_well_formed_late_second_call(lane, monkeypatch, extra):
+    profile, body = lane
+    raw = stream(call(), *((call(suffix="2"),) if extra else ()))
+    response = SimpleNamespace(status=200, headers={"Content-Type": "text/event-stream"}, read=lambda _: raw)
+    monkeypatch.setattr(responses_shim.http.client, "HTTPConnection", lambda *_, **__: SimpleNamespace(
+        request=lambda *_: None, getresponse=lambda: response, close=lambda: None))
+    payload, written = pack(body).encode(), bytearray()
+    request = f"POST /v1/responses HTTP/1.1\r\nContent-Length: {len(payload)}\r\n\r\n".encode() + payload
+    handler_for(1, profile)(SimpleNamespace(makefile=lambda *_: BytesIO(request), settimeout=lambda _: None,
+                                          sendall=written.extend), ("127.0.0.1", 1), None)
+    assert written.startswith(b"HTTP/1.0 422 " if extra else b"HTTP/1.0 200 ")
+    assert all((marker in written) != extra for marker in (b"text/event-stream", b"event: response."))
+
+@pytest.fixture
+def pin(tmp_path):
+    (tree := tmp_path / "tree").mkdir()
+    (tree / "keep.txt").write_bytes(raw := b"0" * 48)
+    return dict(export_path=str(tree), digests={"keep.txt": sha256(raw).hexdigest()}, snapshot="snap", state_id="state",
+                branch="main", generation=1, head="snap")
+def test_pin_preflight(tmp_path, pin):
+    assert challenge(pin) == sha256(pack({"seed": "0" * 48}).encode()).hexdigest()
+    with pytest.raises(Blocked, match="seed_custody"):
+        challenge({**pin, "digests": {"keep.txt": "wrong"}})
+    with pytest.raises(Blocked):
+        run({"references": {}}, tmp_path)
+
+@pytest.mark.parametrize(("fault", "outcome"), [
+    ("presend", "dispatch_unknown"), ("no_reply", "dispatch_unknown"), ("unmatched", "execution_unknown"),
+    ("failed", "execution_failed"), ("sink", "result_unavailable"), ("early_claim", "result_unavailable"),
+    ("reread", "result_unavailable"), ("early_sink", "result_unavailable"), ("reply_sink", "result_unavailable"),
+    ("binding_sink", "result_unavailable"), ("bad_peer", "dispatch_unknown"), ("wrong_reply", "dispatch_unknown"),
+])
+def test_terminal_durability_at_websocket_boundary(tmp_path, pin, monkeypatch, fault, outcome):
+    path, claim_path, sends, ev = tmp_path / "record", tmp_path / "claim", [], PrivateEvidence(tmp_path)
+    terminal = dict(method="turn/completed", params=dict(threadId="thread", turn=dict(
+        id="unmatched" if fault == "unmatched" else "turn", status="failed" if fault == "failed" else "completed")))
+    reply = dict(id=True if fault == "wrong_reply" else 1, result=dict(turn=dict(id="turn")))
+    (fd := tmp_path / "fd").mkdir()
+    ident = dict(pid=1, start_ticks=2, sha256="image")
+    listener, peer = ("tcp", address := sandbox.local_address(2), "", "0A", "1"), ("tcp", address, sandbox.local_address(1), "01", "2")
+    for *_, inode in (listener, peer):
+        (fd / inode).symlink_to(f"socket:[{inode}]")
+    monkeypatch.setattr(sandbox, "proc", lambda _: tmp_path)
+    monkeypatch.setattr(sandbox, "identity", lambda _: ident)
+    monkeypatch.setattr(sandbox, "endpoints", lambda _: [listener] if fault == "bad_peer" and sends else [listener, peer])
+    wire = LocalTransport(ev, sandbox.Binding(ev, ident, 2), project=tmp_path / "tree", model="test", prompt="test", answer_digest="unused")
+    def start(*_):
+        assert record.load(path)["evidence"]["scope"] == "caller_mediated"
+        wire.main.peer = 1
+        wire.main.socket = SimpleNamespace(recv=lambda _: b"", settimeout=lambda _: None, close=lambda: None, sendall=sends.append)
+        return "thread"
+    def event(name, **fields):
+        if name == "ws_send":
+            assert record.load(path)["dispatch"]["request_digest"] == intent_digest(fields["message"])
+        if ((fault in {"sink", "early_sink"} and fields.get("message") == terminal)
+                or (fault == "reply_sink" and fields.get("message") == reply)
+                or (fault == "binding_sink" and name == "connection_bound" and sends)):
+            saved = record.load(path)
+            assert (saved["dispatch"]["state"], saved["codex_turn_id"], saved["result"]["terminal"]) == ("accepted", "turn", "completed")
+            ev.path = tmp_path / "missing"
+        PrivateEvidence.append(ev, name, **fields)
+    def fail(*_):
+        if fault == "early_claim":
+            assert record.outcome_of(record.load(path)) == "result_unavailable"
+        raise OSError("synthetic write failure")
+    def verify(*_):
+        assert fault == "reread" and record.outcome_of(record.load(path)) == "result_unavailable"
+        raise AdapterError("result_unavailable", "independent reread missing")
+    wire.start_thread, wire.verify_result, ev.append = start, verify, event
+    early = {"early_claim", "early_sink", "reply_sink", "binding_sink", "bad_peer", "wrong_reply"}
+    for message in ([terminal] if fault == "no_reply" else [terminal, reply] if fault in early else [reply, terminal]):
+        payload = pack(message).encode()
+        wire.main.buffer.extend(b"\x81\x7e" + len(payload).to_bytes(2, "big") + payload)
+    if fault == "early_claim":
+        monkeypatch.setattr(orchestrator.claim, "mark_sent", fail)
+    if fault == "presend":
+        monkeypatch.setattr(record, "atomic_write", lambda p, b, atomic=record.atomic_write: fail() if b'"sent_unknown"' in b and not sends else atomic(p, b))
+    with pytest.raises(Blocked if fault == "unmatched" else AdapterError):
+        orchestrator.execute(pin, path, claim_path, wire, "owner")
+    assert record.outcome_of(saved := record.load(path)) == outcome
+    if outcome == "dispatch_unknown":
+        assert (saved["dispatch"]["state"], saved["codex_turn_id"], saved["result"]) == ("intent" if fault == "presend" else "sent_unknown", None, {})
+    with pytest.raises(AdapterError, match="original attempt"):
+        orchestrator.execute(pin, path, claim_path, wire, "owner")
+    assert len(sends) == (0 if fault == "presend" else 1)

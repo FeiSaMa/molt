@@ -174,6 +174,7 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
         raise AdapterError("dispatch_unknown", "claim held") from None
     except ClaimError:
         raise AdapterError("dispatch_unknown", "claim unavailable") from None
+    live = getattr(transport, "separated_terminal", False)
     data = {
         "record_version": 1, "adapter_record_id": uuid.uuid4().hex,
         "molt_state_id": prepared["state_id"], "molt_snapshot_id": prepared["snapshot"],
@@ -185,7 +186,7 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
         "input": {"verified": True, "input_digest": claim.intent_digest(prepared["digests"]),
                   "prepared": prepared},
         "dispatch": {"state": "intent", "intent_digest": digest},
-        "result": {}, "commit": {}, "evidence": {"scope": "synthetic_stub"},
+        "result": {}, "commit": {}, "evidence": {"scope": "caller_mediated" if live else "synthetic_stub"},
     }
     # Concurrent invocations for different pins must not replace this record.
     # Owner death before publication leaves the reservation occupied.
@@ -199,6 +200,12 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
     if os.environ.get("MOLT_ADAPTER_CRASH_BEFORE_SEND") == "1":
         os._exit(9)  # Synthetic fault injection after durable intent publication.
     dispatch, result = data["dispatch"], data["result"]
+
+    def persist_terminal(state):
+        if state is not None:
+            result["terminal"] = state
+        record.write(record_path, data)
+
     try:
         with tempfile.TemporaryDirectory(prefix="fixture-home-", dir=claim_path.parent) as home:
             try:
@@ -221,7 +228,10 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
                     raise TransportError("dispatch_unknown", "invalid turn identity")
                 data["codex_turn_id"] = turn_id
                 dispatch["state"] = "accepted"
-                record.write(record_path, data)
+                if live:
+                    transport.bind_terminal(turn_id, persist_terminal)
+                else:
+                    record.write(record_path, data)
                 for path in dict.fromkeys((pin_claim, claim_path)):
                     claim.mark_sent(path, owner_token)
                 for _ in range(10):
@@ -233,10 +243,11 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
                 if result.get("terminal") != "completed":
                     code = "execution_failed" if result.get("terminal") == "failed" else "execution_unknown"
                     raise TransportError(code, "fixture execution did not complete successfully")
+                status = transport.verify_result(thread_id, turn_id) if live else status
                 assistant = status.get("assistant_result_id")
                 if not _opaque(assistant):
                     raise TransportError("result_unavailable", "assistant identity unavailable")
-                event = transport.status(thread_id, turn_id)
+                event = status if live else transport.status(thread_id, turn_id)
                 if event.get("state") != "completed" or event.get("assistant_result_id") != assistant:
                     raise TransportError("result_unavailable", "turn result changed")
                 if not _sha(event.get("text_digest")):
@@ -248,13 +259,15 @@ def execute(prepared, record_path, claim_path, transport, owner_token) -> dict:
     except AdapterError as exc:
         if exc.code == "workspace_changed":
             data["input"]["verified"] = False
-        if exc.code in ("session_create_failed", "session_create_unknown", "dispatch_not_sent", "turn_rejected", "workspace_changed"):
+        if (not live or dispatch["state"] == "intent") and exc.code in (
+                "session_create_failed", "session_create_unknown", "dispatch_not_sent", "turn_rejected", "workspace_changed"):
             dispatch["state"] = "not_sent"
         dispatch["diagnostic_code"] = exc.code
         record.write(record_path, data)
         raise AdapterError(exc.code, exc.detail, record.facts_of(data)) from None
     except (OSError, ClaimError):
-        dispatch["diagnostic_code"] = "execution_unknown" if dispatch["state"] == "accepted" else "dispatch_unknown"
+        dispatch["diagnostic_code"] = (record.outcome_of(data) if live else
+                                       "execution_unknown" if dispatch["state"] == "accepted" else "dispatch_unknown")
         record.write(record_path, data)
         raise AdapterError(dispatch["diagnostic_code"], "fixture attempt interrupted", record.facts_of(data)) from None
     record.write(record_path, data)
