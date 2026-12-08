@@ -1292,6 +1292,31 @@ impl App {
             Paragraph::new(Span::styled(label, self.theme.accent())),
             Rect::new(area.x, area.y, area.width, 1),
         );
+        if area.height < 2 {
+            return;
+        }
+        if let Some(line) = self.provider_binding(area.width) {
+            let row = Rect::new(area.x, area.y + 1, area.width, 1);
+            frame.render_widget(Paragraph::new(line), row);
+        }
+    }
+
+    fn provider_binding(&self, width: u16) -> Option<Line<'static>> {
+        if self.mode != DataMode::Live {
+            return None;
+        }
+        let (text, style) = if let Some(provider) = &self.provider {
+            let endpoint = display_endpoint(&provider.base_url);
+            let endpoint = endpoint.as_deref().unwrap_or("<provider endpoint>");
+            let text = format!(" endpoint {endpoint} · model {}", provider.model);
+            (text, self.theme.muted())
+        } else {
+            let default_reason = "no provider configured";
+            let reason = self.provider_error.as_deref().unwrap_or(default_reason);
+            let text = format!(" provider unavailable · {reason}");
+            (text, self.theme.danger())
+        };
+        Some(styled_line(text, width, style))
     }
 
     /// Startup splash: the large block wordmark, one tagline, one hint. No
@@ -1826,7 +1851,7 @@ impl App {
                 .provider
                 .as_ref()
                 .map(|provider| provider.model.as_str())
-                .unwrap_or("deepseek");
+                .unwrap_or("provider unavailable");
             let tokens = match self.usage {
                 Some(Usage {
                     input_tokens,
@@ -2143,6 +2168,25 @@ impl ShellLayout {
             composer: rows[2],
         }
     }
+}
+
+fn display_endpoint(base_url: &str) -> Option<String> {
+    let uri = base_url.parse::<ureq::http::Uri>().ok()?;
+    let authority = uri.authority()?;
+    if !matches!(uri.scheme_str(), Some("http" | "https")) || authority.as_str().contains('@') {
+        return None;
+    }
+    let host = authority.host();
+    let is_host_char = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
+    let valid_host = if let Some(ip) = host.strip_prefix('[').and_then(|ip| ip.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        host.bytes().all(is_host_char) && host.bytes().any(|b| b.is_ascii_alphanumeric())
+    };
+    let suffix = authority.as_str().strip_prefix(host)?;
+    let port = suffix.strip_prefix(':').filter(|p| !p.starts_with('+'));
+    let valid_port = suffix.is_empty() || port.and_then(|p| p.parse::<u16>().ok()).is_some();
+    (valid_host && valid_port).then(|| authority.to_string())
 }
 
 /// Trim and pad a string to exactly `width` display cells. A wide character is
@@ -2917,6 +2961,30 @@ mod tests {
             .draw(|frame| app.draw(frame))
             .expect("test backend");
         buffer_lines(terminal.backend().buffer())
+    }
+
+    #[test]
+    fn live_provider_hides_credentialed_or_invalid_endpoints() {
+        let mut app = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+        app.mode = DataMode::Live;
+        let mut config = test_config();
+        for authority in ["host.example:invalid", "demo:synthetic-secret@host.example"] {
+            config.base_url = format!("https://{authority}");
+            app.provider = Some(config.clone());
+            let frame = render_app(&app, 120, 40).join("\n");
+            assert!(frame.contains(" endpoint <provider endpoint> · model deepseek-flash"));
+            assert!(!frame.contains("synthetic-secret") && !frame.contains("demo:"));
+        }
+        // Invalid URI authority is rejected before any DNS or transport activity.
+        config.base_url.push_str(" invalid");
+        app.streaming = true;
+        let (tx, rx) = mpsc::channel();
+        assert!(provider::stream_chat(&config, &[], Arc::new(AtomicBool::new(false)), tx).is_err());
+        app.provider = Some(config);
+        app.handle_live_event(rx.try_recv().expect("provider error event"));
+        let frame = render_app(&app, 120, 40).join("\n");
+        assert!(!frame.contains("synthetic-secret") && !frame.contains("demo:"));
+        assert!(frame.contains("stream error: provider request failed"));
     }
 
     #[test]
