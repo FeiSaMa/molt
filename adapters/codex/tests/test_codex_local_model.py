@@ -1,8 +1,9 @@
+import os
 from hashlib import sha256
 from http.client import HTTPResponse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
-from socket import create_connection
+from socket import create_connection, socket
 from threading import Thread
 from types import SimpleNamespace
 
@@ -388,3 +389,101 @@ def test_http_capture_loss_prevents_sse_release(lane, bridge, failed_stage, expe
     status, media, payload = transact(shim, pack(lane[1]).encode())
     assert (status, media) == (422, "application/json") and parse(payload)["error"]["code"] == "capture_failed"
     assert len(received) == expected_forwards
+
+
+def test_f03a_denial_probe_and_custody(tmp_path):
+    source = tmp_path / "keep.txt"
+    with socket() as control:
+        control.bind((sandbox.LO, 0))
+        port = control.getsockname()[1]
+        receipt = wire_admission.a_denial_probe(port, source=source)
+        source.touch()
+        with pytest.raises(wire_admission.WireError, match="a_probe_not_denied"):
+            wire_admission.a_denial_probe(port, source=source)
+        alias = tmp_path / "alias"
+        alias.symlink_to(tmp_path / "missing")
+        with pytest.raises(wire_admission.WireError, match="a_probe_not_denied"):
+            wire_admission.a_denial_probe(port, source=alias)
+        control.listen()
+        with pytest.raises(wire_admission.WireError, match="a_probe_not_denied"):
+            wire_admission.a_denial_probe(port, source=tmp_path / "missing")
+    def channels():
+        return {name: BytesIO(receipt) for name in wire_admission.A_DENIAL_ORIGINS}
+
+    assert set(wire_admission.a_denial_receipts(channels()).values()) == {"control_refused_source_missing"}
+    missing = channels()
+    missing.pop("shim_child")
+    with pytest.raises(wire_admission.WireError, match="a_probe_origins"):
+        wire_admission.a_denial_receipts(missing)
+    sentinel = os.urandom(32)
+    for corrupt, code in ((receipt + sentinel, "eof"), (receipt[:-1], "value"), (sentinel, "value")):
+        with pytest.raises(wire_admission.WireError, match=f"^a_probe_{code}$"):
+            wire_admission.a_denial_receipts({**channels(), "shim_child": BytesIO(corrupt)})
+
+    def lost(_size):
+        raise TimeoutError(sentinel)
+
+    with pytest.raises(wire_admission.WireError, match="^a_probe_channel$"):
+        wire_admission.a_denial_receipts({**channels(), "shim_child": SimpleNamespace(read=lost)})
+
+
+def test_f03a_listener_attributed_peer_and_mismatch():
+    with socket() as listener:
+        listener.bind((sandbox.LO, 0))
+        listener.listen()
+        with create_connection(listener.getsockname(), timeout=1) as trusted, listener.accept()[0]:
+            pid = os.getpid()
+            ident = sandbox.identity(pid)
+            argv = (sandbox.proc(pid) / "cmdline").read_bytes().split(b"\0")[:-1]
+            inode = str(os.fstat(listener.fileno()).st_ino)
+            port, peer = listener.getsockname()[1], trusted.getsockname()[1]
+            wire_admission.a_listener_snapshot(ident, argv, port, inode, peer_port=peer)
+            for changed, command, node, endpoint, code in (
+                ({**ident, "start_ticks": "wrong"}, argv, inode, peer, "identity"),
+                ({**ident, "sha256": "wrong"}, argv, inode, peer, "identity"),
+                (ident, [b"wrong"], inode, peer, "identity"),
+                (ident, argv, "0", peer, "socket"),
+                (ident, argv, inode, port, "peer"),
+            ):
+                with pytest.raises(wire_admission.WireError, match=f"a_listener_{code}"):
+                    wire_admission.a_listener_snapshot(changed, command, port, node, peer_port=endpoint)
+    with pytest.raises(wire_admission.WireError, match="a_listener_socket"):
+        wire_admission.a_listener_snapshot(ident, argv, port, inode)
+
+
+def test_f03a_closure_and_initialize_only():
+    census = dict(members=(), listeners=(), sockets=(), namespaces=(), writers=(), eof=True, lost=0)
+    assert wire_admission.a_closure_receipt(**census) == b"closed\n"
+    for k in ("members", "listeners", "sockets", "namespaces", "writers"):
+        for bad in ((1,), None):
+            with pytest.raises(wire_admission.WireError, match="a_closure_survivor_or_unknown"):
+                wire_admission.a_closure_receipt(**{**census, k: bad})
+    for bad in (dict(eof=False), dict(lost=1)):
+        with pytest.raises(wire_admission.WireError, match="a_closure_channel"):
+            wire_admission.a_closure_receipt(**{**census, **bad})
+    sends = []
+    for method in ("initialize", "initialized"):
+        sends.append(wire_admission.a_control_message(method))
+    for method in ("thread/start", "turn/start"):
+        with pytest.raises(wire_admission.WireError, match="wire_admission_hold"):
+            sends.append(wire_admission.a_control_message(method))
+    assert [message["method"] for message in sends] == ["initialize", "initialized"]
+
+
+def test_f03a_role_domains_reject_shared_namespace(tmp_path, monkeypatch):
+    pids = dict(native=-1, shim=-2, shim_child=-3, upstream=-4, upstream_child=-5)
+    domains = {os.getpid(): 0, -1: 1, -2: 2, -3: 2, -4: 4, -5: 4}
+    def identity(pid):
+        return {"namespaces": dict.fromkeys(("mnt", "pid", "net", "user"), domains[pid])}
+
+    for domain in set(domains.values()) | {3}:
+        (tmp_path / str(domain) / "root").mkdir(parents=True)
+    monkeypatch.setattr(sandbox, "identity", identity)
+    monkeypatch.setattr(sandbox, "proc", lambda pid: tmp_path / str(domains[pid]))
+    wire_admission.a_role_domains(pids)
+    domains[-3] = 3
+    with pytest.raises(wire_admission.WireError, match="a_child_domain"):
+        wire_admission.a_role_domains(pids)
+    domains[-2] = domains[-3] = 1
+    with pytest.raises(wire_admission.WireError, match="a_role_domain"):
+        wire_admission.a_role_domains(pids)

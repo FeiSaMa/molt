@@ -160,3 +160,36 @@ The offline F03 tests exercise actual upstream HTTP and a loopback byte replay;
 `upstream_http`, `upstream_eof`, `upstream_in_band`, `upstream_extra_call`). These
 are observed shim classifications, not evidence of how stock Codex classifies
 or retries them. No raw artifacts may be published in the projected roster.
+
+#### F03-W Slice A: readiness is not dispatch authority
+
+**Offline controls only; no launch recipe is approved here.** Run the F03
+focused test file in isolated Python 3.12.13 with `-k 'f03a or pin_preflight'`
+for denial, listener mismatch, closure rejection and pre-dispatch hold checks.
+The loopback listener belongs to the test process, not stock Codex. Do not use
+the older shared-netns launcher or raw role capture for live A.
+
+For a future live A invocation, the operator must complete these steps in order:
+
+1. Before launch, bind the per-invocation policy, effective isolated mount, PID
+   and network domains for native, shim and upstream, pinned executables and
+   connector owners, fresh disposable source, independent observer and external
+   watchdog. Snapshot checks can corroborate domain separation, not establish
+   policy enforcement. Allow only native → shim and shim → upstream Responses edges (and
+   their replies), with fixed destinations and no provider access to relays or
+   other namespaces. Verify no credential, evidence path, inherited descriptor,
+   host route or raw diagnostic persistence; enforce pre-reviewed limits.
+2. Launch and initialize only. Independently trace the native listener and
+   trusted accepted connection continuously, bound to unit, PID/start ticks,
+   image, invocation, namespaces and socket identity. While that binding is
+   live, expect `ECONNREFUSED` at the native control address and `ENOENT` at the
+   real seed path from shim, upstream and same-policy children. Cover every
+   enabled alias and family; verify no pre-read seed disclosure by channel or
+   configuration and independently receive both fixed-edge probes without
+   sampling. Two listener snapshots do not prove continuity.
+3. Externally close the whole unit on completion, timeout or observer, launcher,
+   worker or policy loss. Verify no surviving members, listeners, sockets,
+   namespace pins or writers; reconcile bounded, validated channels through EOF,
+   seal and independently re-verify the seal. Missing evidence blocks handoff.
+   No thread or turn, no zero-traffic or retry/drain claim, and no later dispatch
+   authority. `wire_admission_hold` remains in force.

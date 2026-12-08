@@ -1,8 +1,13 @@
 """F03 HTTP entity evidence; admission and custody remain outer-operator gates."""
 
+import errno
 import http.client
+import os
 import re
+import socket
 from hashlib import sha256
+
+from adapters.l3_support import sandbox
 
 LIMIT = 1024 * 1024
 HEADER_LIMIT = 16 * 1024
@@ -143,3 +148,97 @@ class Capture:
         except OSError:
             raise WireError("capture_failed") from None
         self.total += len(record)
+
+
+# Intended edge policy, not a namespace launcher or an attestation.
+A_EDGES = (("native", "shim", "POST", TARGET), ("shim", "upstream", "POST", TARGET))
+A_DENIAL_ORIGINS = ("shim", "shim_child", "upstream", "upstream_child")
+_A_DENIED = b"refused/missing\n"
+
+
+def a_denial_probe(port, *, source="/project/keep.txt"):
+    """Probe the named control and seed path inside one role; never read seed bytes."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as conn:
+            conn.settimeout(1)
+            control = conn.connect_ex((sandbox.LO, port))
+    except OSError:
+        raise WireError("a_probe_channel") from None
+    try:
+        fd = os.open(source, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        seed = exc.errno
+    else:
+        os.close(fd)
+        seed = 0
+    require((control, seed) == (errno.ECONNREFUSED, errno.ENOENT), "a_probe_not_denied")
+    return _A_DENIED
+
+
+def a_denial_receipts(channels):
+    """Read trusted, deadline-bounded blocking binary pipes; never retain originals."""
+    require(set(channels) == set(A_DENIAL_ORIGINS), "a_probe_origins")
+    for origin in A_DENIAL_ORIGINS:
+        try:
+            value = channels[origin].read(len(_A_DENIED))
+            require(type(value) is bytes and value == _A_DENIED, "a_probe_value")
+            require(channels[origin].read(1) == b"", "a_probe_eof")
+        except OSError:
+            raise WireError("a_probe_channel") from None
+    return {origin: "control_refused_source_missing" for origin in A_DENIAL_ORIGINS}
+
+
+def a_listener_snapshot(expected, argv, port, inode, *, peer_port=None):
+    """A corroborating /proc check; two snapshots are not continuity evidence."""
+    try:
+        pid = expected["pid"]
+        base = sandbox.proc(pid)
+        current = sandbox.identity(pid)
+        command = (base / "cmdline").read_bytes()
+        fds = {os.readlink(fd) for fd in (base / "fd").iterdir() if fd.is_symlink()}
+        local = sandbox.local_address(port)
+        rows = [(remote, state, node) for family, address, remote, state, node in sandbox.endpoints(pid)
+                if family == "tcp" and address == local]
+    except OSError:
+        raise WireError("a_listener_unavailable") from None
+    require(current == expected and command == b"\0".join(map(os.fsencode, argv)) + b"\0", "a_listener_identity")
+    require([node for _, state, node in rows if state == "0A"] == [inode] and f"socket:[{inode}]" in fds, "a_listener_socket")
+    if peer_port is not None:
+        peer = sandbox.local_address(peer_port)
+        require(sum(remote == peer and state == "01" and f"socket:[{node}]" in fds
+                    for remote, state, node in rows) == 1, "a_listener_peer")
+
+
+def a_control_message(method):
+    """Build only the reviewed initialization messages, never thread/turn RPC."""
+    if method == "initialize":
+        return {"id": 1, "method": method, "params": {"clientInfo": {"name": "molt-f03a", "version": "0.1.0"}}}
+    require(method == "initialized", "wire_admission_hold")
+    return {"method": "initialized"}
+
+
+def a_closure_receipt(*, members, listeners, sockets, namespaces, writers, eof, lost):
+    """Reduce a complete independent final census; missing is not empty."""
+    require(eof is True and type(lost) is int and lost == 0, "a_closure_channel")
+    require(all(type(entries) is tuple and not entries for entries in (members, listeners, sockets, namespaces, writers)),
+            "a_closure_survivor_or_unknown")
+    return b"closed\n"
+
+
+def a_role_domains(pids):
+    """Corroborate live mount/PID/net separation for independently rostered roles."""
+    require(set(pids) == {"native", *A_DENIAL_ORIGINS} and len(set(pids.values())) == 5, "a_role_roster")
+
+    def domain(pid):
+        ns = sandbox.identity(pid)["namespaces"]
+        root = (sandbox.proc(pid) / "root").stat()
+        return (root.st_dev, root.st_ino), ns["mnt"], ns["pid"], ns["net"], ns["user"]
+
+    try:
+        host = domain(os.getpid())
+        native, shim, upstream = (domain(pids[name]) for name in ("native", "shim", "upstream"))
+        require(domain(pids["shim_child"]) == shim and domain(pids["upstream_child"]) == upstream,
+                "a_child_domain")
+    except OSError:
+        raise WireError("a_role_unavailable") from None
+    require(all(len({host[i], native[i], shim[i], upstream[i]}) == 4 for i in range(4)), "a_role_domain")
