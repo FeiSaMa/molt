@@ -226,12 +226,8 @@ pub fn stream_chat(
         .send(body.as_str())
     {
         Ok(response) => response,
-        Err(error) => {
-            return Err(fail(
-                &tx,
-                format!("chat completion request to {url} failed: {error}"),
-            ))
-        }
+        Err(ureq::Error::StatusCode(code)) => return Err(fail(&tx, format!("HTTP {code}"))),
+        Err(_) => return Err(fail(&tx, "provider request failed".into())),
     };
 
     let reader = BufReader::new(response.body_mut().as_reader());
@@ -276,7 +272,7 @@ fn run_sse<R: BufRead>(
                 return Err(fail(tx, message));
             }
             Ok(_) => {}
-            Err(error) => return Err(fail(tx, format!("failed to read stream: {error}"))),
+            Err(_) => return Err(fail(tx, "failed to read stream".into())),
         }
 
         // SSE is UTF-8 by spec. A corrupted line is skipped instead of being

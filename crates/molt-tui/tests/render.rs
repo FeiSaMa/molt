@@ -1,7 +1,8 @@
 //! Full-frame rendering tests using Ratatui's `TestBackend`.
 
+use molt_tui::provider::ProviderConfig;
 use molt_tui::theme::Theme;
-use molt_tui::{app, logo, mascot, App, ColorMode, Screen};
+use molt_tui::{app, logo, mascot, App, ColorMode, DataMode, Screen};
 use ratatui::{backend::TestBackend, style::Color, Terminal};
 use std::process::Command;
 use unicode_width::UnicodeWidthStr;
@@ -503,6 +504,43 @@ fn header_truncates_instead_of_drawing_an_icon() {
             "header at {width} columns still draws block art: {header:?}"
         );
     }
+}
+
+#[test]
+fn header_shows_the_live_provider_endpoint_and_model_without_the_key() {
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    application.mode = DataMode::Live;
+    let endpoint = " endpoint 127.0.0.1:8080";
+    let key = "test-only-provider-secret";
+    for (width, height, scheme) in [(120, 40, "https"), (40, 24, "http")] {
+        application.provider = Some(ProviderConfig {
+            base_url: format!("{scheme}://127.0.0.1:8080/path?query#fragment"),
+            model: "llama3".into(),
+            api_key: key.into(),
+        });
+        let lines = render_app(&application, width, height);
+        assert_eq!(lines[1].trim_end(), format!("{endpoint} · model llama3"));
+        assert!(lines.iter().all(|line| !line.contains(key)));
+    }
+    application.provider.as_mut().unwrap().model = "llama3-with-a-long-name".into();
+    let truncated = format!("{endpoint} · model llama3-");
+    assert_eq!(render_app(&application, 40, 24)[1], truncated);
+    assert_eq!(render_app(&application, 24, 24)[1], endpoint);
+}
+
+#[test]
+fn header_and_footer_report_an_unavailable_provider() {
+    let mut app = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    app.mode = DataMode::Live;
+    app.provider_error = Some("no key".into());
+    let lines = render_app(&app, 120, 40);
+    assert_eq!(lines[1].trim_end(), " provider unavailable · no key");
+    assert!(lines[39].starts_with("provider unavailable · live"));
+}
+
+#[test]
+fn mock_frames_keep_the_provider_row_blank() {
+    assert!(render(Screen::Chat, 120, 40)[1].trim().is_empty());
 }
 
 #[test]
