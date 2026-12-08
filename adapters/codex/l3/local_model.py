@@ -81,6 +81,8 @@ def admit(manifest, root, ev):
     gate(roles["codex"]["identity"]["sha256"] == CODEX and roles["llama"]["identity"]["sha256"] == LLAMA, "images")
     return Binding(ev, roles["codex"]["identity"], roles["codex"]["port"])
 def run(manifest, root):
+    # No formal dispatch until independent admissions and a fresh single-use arm exist.
+    gate(False, "wire_admission_hold")
     binding = admit(manifest, root, ev := PrivateEvidence(root))
     prepared, pin = parse(private(root / "pin.json")), manifest["pin"]
     gate(all(prepared[k] == pin[k] for k in ("snapshot", "state_id", "head", "branch", "generation")) and prepared["digests"] == pin["expected_files"], "pin")

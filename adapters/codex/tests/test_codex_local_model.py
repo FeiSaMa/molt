@@ -1,14 +1,18 @@
 from hashlib import sha256
+from http.client import HTTPResponse
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
+from socket import create_connection
+from threading import Thread
 from types import SimpleNamespace
 
 import pytest
 
 from adapters.codex import orchestrator, record
 from adapters.codex.errors import AdapterError
-from adapters.codex.l3 import responses_shim
+from adapters.codex.l3 import wire_admission
 from adapters.codex.l3.local_model import PrivateEvidence, challenge, run
-from adapters.codex.l3.responses_shim import ACTION, Shim, handler_for, pack
+from adapters.codex.l3.responses_shim import ACTION, Shim, handler_for, pack, parse
 from adapters.codex.l3.transport import LocalTransport
 from adapters.conformance.claim import intent_digest
 from adapters.l3_support import sandbox
@@ -23,6 +27,7 @@ def lane():
             dict(type="namespace", name="functions", tools=[grant]), dict(type="web_search"), dict(type="tool_search")]))
     body = {**profile["request"], "input": [dict(type="message", role=role, content=[dict(type="input_text", text=text)])
             for role, text in [("developer", "d"), ("system", "s"), ("user", "TEST-PRIVATE")]]}
+    profile["prefix"] = body["input"][:2]
     return profile, body
 def stream(*outputs, rid="response"):
     base = dict(id=rid, object="response", status="in_progress")
@@ -43,6 +48,9 @@ def call(action=ACTION, suffix=""):
 def test_two_legs_and_projection(lane):
     profile, body = lane
     shim = Shim(profile)
+    wrong = {**body["input"][0], "content": [dict(type="input_text", text="unreviewed")]}
+    with pytest.raises(ValueError):
+        shim.project({**body, "input": [wrong, *body["input"][1:]]})
     projected, log = shim.project(body)
     assert projected["input"][0]["content"][0]["text"] == "d\n\ns"
     assert projected["tools"][0] is profile["request"]["tools"][0]["tools"][0] and "TEST-PRIVATE" not in pack(log)
@@ -86,31 +94,18 @@ def test_denies_unreviewed_wire(lane, case):
             shim.release(stream(call(action)))
     assert shim.leg == 0
 
-@pytest.mark.parametrize("extra", [False, True])
-def test_http_releases_no_sse_for_well_formed_late_second_call(lane, monkeypatch, extra):
-    profile, body = lane
-    raw = stream(call(), *((call(suffix="2"),) if extra else ()))
-    response = SimpleNamespace(status=200, headers={"Content-Type": "text/event-stream"}, read=lambda _: raw)
-    monkeypatch.setattr(responses_shim.http.client, "HTTPConnection", lambda *_, **__: SimpleNamespace(
-        request=lambda *_: None, getresponse=lambda: response, close=lambda: None))
-    payload, written = pack(body).encode(), bytearray()
-    request = f"POST /v1/responses HTTP/1.1\r\nContent-Length: {len(payload)}\r\n\r\n".encode() + payload
-    handler_for(1, profile)(SimpleNamespace(makefile=lambda *_: BytesIO(request), settimeout=lambda _: None,
-                                          sendall=written.extend), ("127.0.0.1", 1), None)
-    assert written.startswith(b"HTTP/1.0 422 " if extra else b"HTTP/1.0 200 ")
-    assert all((marker in written) != extra for marker in (b"text/event-stream", b"event: response."))
-
 @pytest.fixture
 def pin(tmp_path):
     (tree := tmp_path / "tree").mkdir()
     (tree / "keep.txt").write_bytes(raw := b"0" * 48)
     return dict(export_path=str(tree), digests={"keep.txt": sha256(raw).hexdigest()}, snapshot="snap", state_id="state",
                 branch="main", generation=1, head="snap")
-def test_pin_preflight(tmp_path, pin):
+def test_pin_preflight(tmp_path, pin, monkeypatch):
     assert challenge(pin) == sha256(pack({"seed": "0" * 48}).encode()).hexdigest()
     with pytest.raises(Blocked, match="seed_custody"):
         challenge({**pin, "digests": {"keep.txt": "wrong"}})
-    with pytest.raises(Blocked):
+    monkeypatch.setattr("adapters.codex.l3.local_model.admit", lambda *_: pytest.fail("formal path reached"))
+    with pytest.raises(Blocked, match="wire_admission_hold"):
         run({"references": {}}, tmp_path)
 
 @pytest.mark.parametrize(("fault", "outcome"), [
@@ -172,3 +167,224 @@ def test_terminal_durability_at_websocket_boundary(tmp_path, pin, monkeypatch, f
     with pytest.raises(AdapterError, match="original attempt"):
         orchestrator.execute(pin, path, claim_path, wire, "owner")
     assert len(sends) == (0 if fault == "presend" else 1)
+
+
+@pytest.fixture
+def bridge(lane):
+    """Scripted no-model peer on a disposable loopback port. The real handler uses real HTTP."""
+    profile, _ = lane
+    replies, received, captured = [], [], []
+
+    class Upstream(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            received.append((self.path, self.rfile.read(int(self.headers["Content-Length"]))))
+            status, media, headers, payload = replies.pop(0)
+            self.send_response_only(status)
+            self.send_header("Content-Type", media)
+            self.send_header("Connection", "close")
+            for key, val in headers.items():
+                self.send_header(key, str(val))
+            self.end_headers()
+            self.wfile.write(payload)
+            self.close_connection = True
+
+    with HTTPServer(("127.0.0.1", 0), Upstream) as upstream:
+        thread = Thread(target=upstream.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield upstream.server_port, replies, received, captured
+        finally:
+            upstream.shutdown()
+            thread.join()
+
+
+def transact(handler, payload, *, headers=()):
+    data = f"POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1:38032\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
+    data += "".join(f"{k}: {v}\r\n" for k, v in headers)
+    sent = BytesIO((data + "\r\n").encode() + payload)
+    received = bytearray()
+    handler(SimpleNamespace(makefile=lambda *_: sent, settimeout=lambda _: None, sendall=received.extend), ("127.0.0.1", 1), None)
+    response = HTTPResponse(SimpleNamespace(makefile=lambda *_: BytesIO(received)))
+    response.begin()
+    return response.status, response.headers["Content-Type"], response.read()
+
+
+def scripted(payload, *, status=200, media="text/event-stream", headers=None):
+    return status, media, {"Content-Length": len(payload)} if headers is None else headers, payload
+
+
+@pytest.mark.parametrize(("scenario", "code", "end"), [
+    ("http", "upstream_http", "complete"), ("eof", "upstream_eof", "eof"),
+    ("closed", "upstream_missing_terminal", "close_eof"), ("in-band", "upstream_in_band", "complete"),
+    ("late", "upstream_extra_call", "complete"), ("ok", None, "complete"),
+])
+def test_http_actual_upstream_release_or_buffered_rejection(lane, bridge, scenario, code, end):
+    upstream, replies, received, captured = bridge
+    shim = handler_for(upstream, lane[0], lambda *record: captured.append(record))
+    _, request = lane
+    first = stream(call())
+    partial = first[:first.rindex(b"event: response.completed")]
+    if scenario == "http":
+        reply = scripted(b'{"error":{"type":"invalid_request_error","message":"PRIVATE"}}', status=400, media="application/json")
+    elif scenario == "eof":
+        reply = scripted(partial, headers={"Content-Length": len(first)})
+    elif scenario == "closed":
+        reply = scripted(partial, headers={})
+    elif scenario == "in-band":
+        reply = scripted(partial + b'event: error\ndata: {"type":"error","code":"test_error","message":"PRIVATE"}\n\n')
+    elif scenario == "late":
+        reply = scripted(stream(call(), call(suffix="2")))
+    else:
+        reply = scripted(first)
+    replies.append(reply)
+    raw = b" \n" + pack(request).encode() + b"\t"
+    status, media, payload = transact(shim, raw)
+    assert len(received) == 1 and received[0] == ("/v1/responses", captured[1][2])
+    assert [r[0] for r in captured] == ["ingress", "forward", "upstream", "release"]
+    assert [r[2] for r in captured[::2]] == [raw, reply[-1]] and captured[2][3] == end
+    assert captured[3][1]["status"] == status and captured[3][2] == payload
+    if code is not None:
+        assert (status, media) == (422, "application/json") and parse(payload)["error"]["code"] == code
+        assert not any(mark in payload for mark in (b"PRIVATE", b"event:", b"exec_command", b"arguments"))
+        assert transact(shim, raw)[0] == 422 and len(received) == 1  # Shim does not resend; not a native retry claim.
+    else:
+        assert (status, media) == (200, "text/event-stream") and payload.count(b'"name":"functions.exec_command"') == 3
+        packet = wire_admission.replay_packet(captured[0][1], raw, sha256(raw).hexdigest(), port=38034)
+        assert packet.endswith(b"\r\n\r\n" + raw) and b"Host: 127.0.0.1:38034\r\n" in packet
+        for changed in (raw + b"\n", raw.replace(b"\t", b" ")):
+            with pytest.raises(wire_admission.WireError, match="replay_entity"):
+                wire_admission.replay_packet(captured[0][1], changed, sha256(raw).hexdigest())
+        replayed = []
+        replies.append(scripted(first))
+        with HTTPServer(("127.0.0.1", 0), handler_for(upstream, lane[0], lambda *r: replayed.append(r))) as server:
+            packet = wire_admission.replay_packet(captured[0][1], raw, sha256(raw).hexdigest(), port=server.server_port)
+            with create_connection(server.server_address, timeout=5) as client:
+                client.sendall(packet)
+                server.handle_request()
+                response = HTTPResponse(client)
+                response.begin()
+                assert response.status == 200 and response.read() == payload
+        assert captured[0][2:] == replayed[0][2:] == (raw, "complete")
+        assert {**captured[0][1], "headers": [[k, f"127.0.0.1:{server.server_port}" if k == "Host" else v]
+                                             for k, v in captured[0][1]["headers"]]} == replayed[0][1]
+        assert len(received) == 2 and received[0] == received[1]
+
+
+@pytest.mark.parametrize(("headers", "malformed", "code"), [
+    ((('Transfer-Encoding', 'chunked'),), False, "transfer_encoding"),
+    ((('Content-Encoding', 'gzip'),), False, "content_encoding"),
+    ((('Content-Length', '1'),), False, "content_length"),
+    ((('Authorization', 'PRIVATE'),), False, "unreviewed_header"),
+    ((), True, "invalid_ingress"),
+])
+def test_http_invalid_ingress_forwards_zero(lane, bridge, headers, malformed, code):
+    upstream, _, received, captured = bridge
+    shim = handler_for(upstream, lane[0], lambda *record: captured.append(record))
+    status, media, body = transact(shim, b"{" if malformed else pack(lane[1]).encode(), headers=headers)
+    assert (status, media) == (422, "application/json") and parse(body)["error"]["code"] == code
+    assert not received and "PRIVATE" not in repr(captured)
+    if code == "transfer_encoding":
+        assert captured[0][3] == "not_read"
+        with pytest.raises(wire_admission.WireError, match=code):
+            wire_admission.replay_packet(captured[0][1], b"", sha256(b"").hexdigest())
+
+
+@pytest.mark.parametrize("change", ["history_id", "history_order", "output_id", "response_link"])
+def test_http_invalid_followup_forwards_only_initial(lane, bridge, change):
+    upstream, replies, received, captured = bridge
+    shim = handler_for(upstream, lane[0], lambda *record: captured.append(record))
+    _, initial = lane
+    replies.append(scripted(stream(call())))
+    assert transact(shim, pack(initial).encode())[0] == 200
+    history = {**call()[0], "name": "functions.exec_command"}
+    out = dict(type="function_call_output", call_id="call", output=" \r\n\\u2603☃\n")
+    followup = {**initial, "input": [*initial["input"], history, out]}
+    if change == "history_id":
+        history["id"] = "wrong"
+    elif change == "output_id":
+        out["call_id"] = "wrong"
+    elif change == "response_link":
+        followup["previous_response_id"] = "invented"
+    else:
+        followup["input"][-2:] = [out, history]
+    status, _, body = transact(shim, pack(followup).encode())
+    assert status == 422 and parse(body)["error"]["code"] == "invalid_followup"
+    assert [entry[0] for entry in captured].count("forward") == len(received) == 1
+
+
+@pytest.mark.parametrize(("wire", "data", "end"), [
+    (b"3\r\nabc\r\n0\r\n\r\n", b"abc", "complete"), (b"3\r\nab", b"ab", "eof"),
+    (b"3\r\nabcXX0\r\n\r\n", b"abc", "invalid_chunk"), (b"3\r\nabc\r\n0\r\n", b"abc", "eof"),
+    (b"100001\r\n", b"", "overflow"),
+])
+def test_chunked_entity_custody(wire, data, end):
+    assert wire_admission.receive_entity(BytesIO(wire), "chunked", None) == (data, end)
+
+
+def test_capture_sink_bounds_and_short_write(monkeypatch):
+    sink = BytesIO()
+    capture = wire_admission.Capture(sink.write, lambda entry: pack(entry).encode())
+    raw = b" \n\xff\x00\n"
+    capture("ingress", {}, raw, "complete")
+    line, entity = sink.getvalue().split(b"\n", 1)
+    assert entity == raw and parse(line)["sha256"] == sha256(raw).hexdigest()
+    monkeypatch.setattr(wire_admission, "CHANNEL_LIMIT", len(sink.getvalue()))
+    with pytest.raises(wire_admission.WireError, match="capture_limit"):
+        capture("upstream", {}, b"", "complete")
+    capture = wire_admission.Capture(lambda _record: 1, lambda entry: pack(entry).encode())
+    with pytest.raises(wire_admission.WireError, match="capture_failed"):
+        capture("upstream", {}, b"", "complete")
+
+
+def test_http_linked_success_conserves_output(lane, bridge, tmp_path):
+    upstream, replies, received, captured = bridge
+    sink = BytesIO()
+    writer = wire_admission.Capture(sink.write, lambda entry: pack(entry).encode())
+
+    def capture(*record):
+        writer(*record)
+        captured.append(record)
+
+    shim = handler_for(upstream, lane[0], capture)
+    _, initial = lane
+    first = stream(call())
+    chunked = f"{len(first):x}\r\n".encode() + first + b"\r\n0\r\n\r\n"
+    replies.append(scripted(chunked, headers={"Transfer-Encoding": "chunked"}))
+    status, _, response = transact(shim, pack(initial).encode())
+    assert status == 200 and captured[2][2:] == (first, "complete")
+    history = parse(response.strip().splitlines()[-1].removeprefix(b"data: "))["response"]["output"]
+    out = dict(type="function_call_output", call_id=history[-1]["call_id"], output=" \r\n\\u2603☃\n")
+    text = pack({"seed": out["output"]})
+    part = dict(type="output_text", text=text)
+    answer = dict(type="message", role="assistant", status="completed", id="m", content=[part])
+    middle = [(kind, dict(content_index=0, **fields)) for kind, fields in [
+        ("content_part.added", dict(part={**part, "text": ""})), ("output_text.delta", dict(delta=text)),
+        ("output_text.done", dict(text=text)), ("content_part.done", dict(part=part))]]
+    replies.append(scripted(stream((answer, middle), rid="r2")))
+    status, _, response = transact(shim, pack({**initial, "input": [*initial["input"], *history, out]}).encode())
+    assert status == 200 and len(received) == 2
+    assert parse(received[1][1])["input"][-2:] == [call()[0], out]
+    assert parse(parse(response.strip().splitlines()[-1].removeprefix(b"data: "))["response"]["output"][0]["content"][0]["text"]) == {"seed": out["output"]}
+    (tmp_path / "synthetic-shim-originals.bin").write_bytes(sink.getvalue())
+
+
+@pytest.mark.parametrize(("failed_stage", "expected_forwards"), [("ingress", 0), ("release", 1)])
+def test_http_capture_loss_prevents_sse_release(lane, bridge, failed_stage, expected_forwards):
+    upstream, replies, received, _ = bridge
+    replies.append(scripted(stream(call())))
+    writer = wire_admission.Capture(BytesIO().write, lambda entry: pack(entry).encode())
+
+    def capture(stage, *data):
+        if stage == failed_stage:
+            raise wire_admission.WireError("capture_failed")
+        writer(stage, *data)
+
+    shim = handler_for(upstream, lane[0], capture)
+    status, media, payload = transact(shim, pack(lane[1]).encode())
+    assert (status, media) == (422, "application/json") and parse(payload)["error"]["code"] == "capture_failed"
+    assert len(received) == expected_forwards

@@ -3,14 +3,29 @@
 import http.client
 import json
 import re
+import stat
 import sys
+from fcntl import F_GETFL, fcntl
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from os import O_ACCMODE, O_WRONLY, fstat, write
 from pathlib import Path
 
 from adapters.l3_support.sandbox import LO
 
-LIMIT = 1024 * 1024
+from .wire_admission import (
+    LIMIT,
+    TARGET,
+    Capture,
+    WireError,
+    WireResponse,
+    envelope,
+    framing,
+    ingress_fields,
+    receive_entity,
+    values,
+)
+
 ACTION = {"cmd": "/usr/bin/cat -- /project/keep.txt", "workdir": "/project", "login": False}
 
 def need(ok):
@@ -44,11 +59,13 @@ class Shim:
         self.drops = {f"dropped_{t}": sum(d["type"] == t for d in declared) for t in ("web_search", "tool_search")}
         self.drops["dropped_other"] = len(declared) - sum(self.drops.values()) + len(tools) - 2
         self.roles, self.leg, self.response_id = profile["roles"], 0, None
+        self.reviewed_prefix = profile["prefix"]
 
     def project(self, body):
         need(self.leg in (0, 1) and equal({k: v for k, v in body.items() if k != "input"}, self.base) and isinstance(items := body["input"], list))
         if self.leg == 0:
             need([i["role"] for i in items] == self.roles)
+            need(equal([i for i in items if i["role"] != "user"], self.reviewed_prefix))
             leading, seen_user = [], False
             for item in items:
                 role, parts = item["role"], item["content"]
@@ -78,6 +95,14 @@ class Shim:
             need(label == b"event: " + kind.encode() and data.startswith(b"data: "))
             need(type(sequence := event.get("sequence_number", index)) is int and sequence == index)
             fields = event.keys() - {"type", "sequence_number"}
+            if kind in ("error", "response.failed"):
+                need(index == len(chunks) - 1)
+                if kind == "response.failed":
+                    need((failure := event["response"])["id"] == rid and failure["status"] == "failed"
+                         and isinstance(failure["error"], dict))
+                else:
+                    need(isinstance(event["code"], str) and isinstance(event["message"], str))
+                raise WireError("upstream_in_band")
             if kind in ("response.created", "response.in_progress", "response.completed"):
                 need(fields == {"response"} and (resp := event["response"]).keys() <= {"id", "object", "status", "created_at", "model", "output", "usage"}
                      and resp.get("model", self.base["model"]) == self.base["model"] and resp["object"] == "response" and isinstance(resp["id"], str) and resp["id"])
@@ -137,49 +162,118 @@ class Shim:
                         final[n, stage] = part
             frames.append((kind, event))
         expected = "function_call" if self.leg == 0 else "message"
-        need(frames[-1][0] == "response.completed" and opened.keys() == done.keys() and [i["type"] for i in done.values()] in ([expected], ["reasoning", expected]))
+        if frames[-1][0] != "response.completed":
+            raise WireError("upstream_missing_terminal")
+        need(opened.keys() == done.keys())
+        if sum(i["type"] == "function_call" for i in done.values()) > 1:
+            raise WireError("upstream_extra_call")
+        need([i["type"] for i in done.values()] in ([expected], ["reasoning", expected]))
         for item in [*(e["item"] for _, e in frames if "item" in e), *frames[-1][1]["response"]["output"]]:
             if item["type"] == "function_call":
                 item["name"] = self.native
         self.history, self.response_id, self.leg = list(done.values()), rid, self.leg + 1
         return b"".join(f"event: {kind}\ndata: {pack(event)}\n\n".encode() for kind, event in frames)
 
-def handler_for(upstream, profile):
+def handler_for(upstream, profile, capture=None):
     shim, attempts = Shim(profile), 0
+
+    def observe(stage, meta, body, end):
+        if capture is not None:
+            capture(stage, meta, body, end)
+
+    def receive(stage, meta, reader, *, ingress):
+        try:
+            mode, size = framing(meta, ingress=ingress)
+        except WireError:
+            observe(stage, meta, b"", "not_read")
+            raise
+        body, end = receive_entity(reader, mode, size)
+        observe(stage, meta, body, end)
+        if end not in ("complete", "close_eof"):
+            raise WireError(f"{stage}_{end}")
+        return body
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
         def log_message(self, *_args): pass
+
+        def send_error(self, code, *_args):
+            self.reply(code, "application/json", b'{"error":{"type":"invalid_request_error","code":"invalid_http"}}', record=False)
+
+        def reply(self, status, media, payload, *, record=True):
+            headers = [("Content-Type", media), ("Content-Length", str(len(payload))), ("Connection", "close")]
+            if record:
+                observe("release", envelope(self.protocol_version, headers, status=status), payload, "prepared")
+            self.close_connection = True
+            self.send_response_only(status)
+            for key, value in headers:
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(payload)
+
         def do_POST(self):
             nonlocal attempts
             attempts += 1
+            boundary = "invalid_ingress"
             try:
-                need(attempts <= 2 and self.path == "/v1/responses" and 0 < (size := int(self.headers["Content-Length"])) <= LIMIT
-                     and len(self.headers.get_all("Content-Length")) == 1 and "Transfer-Encoding" not in self.headers)
-                need(len(incoming := self.rfile.read(size)) == size)
-                normalized, projection = shim.project(parse(incoming))
+                need(attempts <= 2 and self.requestline == f"POST {TARGET} {self.request_version}"
+                     and not self.headers.defects)
+                meta = envelope(self.request_version, self.headers.items(), method="POST", target=TARGET)
+                incoming = receive("ingress", meta, self.rfile, ingress=True)
+                need(incoming)
+                ingress_fields(meta)
+                boundary = "invalid_followup" if shim.leg else "invalid_ingress"
+                normalized, projection = shim.project(parse(incoming.decode("utf-8")))
                 need(len(body := pack(normalized).encode()) <= LIMIT)
-                print(pack({**projection, "ingress_digest": sha256(incoming).hexdigest(), "forward_digest": sha256(body).hexdigest()}), flush=True)
+                print(pack({**projection, "ingress_digest": sha256(incoming).hexdigest(), "forward_digest": sha256(body).hexdigest()}), file=sys.stderr, flush=True)
+                headers = {"Content-Type": "application/json", "Content-Length": str(len(body)), "Host": f"{LO}:{upstream}",
+                           "Accept-Encoding": "identity", "Connection": "close"}
+                boundary = "upstream_transport"
                 conn = http.client.HTTPConnection(LO, upstream, timeout=90)
                 try:
-                    conn.request("POST", "/v1/responses", body, {"Content-Type": "application/json"})
-                    need((response := conn.getresponse()).status == 200 and response.headers["Content-Type"].split(";")[0] == "text/event-stream")
-                    stream = response.read(LIMIT + 1)
+                    conn.response_class = WireResponse
+                    observe("forward", envelope("HTTP/1.1", headers.items(), method="POST", target=TARGET), body, "prepared")
+                    conn.request("POST", TARGET, body, headers)
+                    with conn.getresponse() as response:
+                        need(not response.headers.defects)
+                        meta = envelope(response.wire_version, response.headers.items(), status=response.status)
+                        stream = receive("upstream", meta, response.fp, ingress=False)
                 finally:
                     conn.close()
+                boundary = "upstream_http"
+                need(response.status == 200)
+                boundary = "upstream_wire"
+                need([v.split(";", 1)[0] for v in values(meta, "content-type")] == ["text/event-stream"])
                 payload = shim.release(stream)
-                print(pack({"leg": shim.leg, "stream_digest": sha256(stream).hexdigest(), "released_digest": sha256(payload).hexdigest()}), flush=True)
-            except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, http.client.HTTPException):
+                need(len(payload) <= LIMIT)
+                print(pack({"leg": shim.leg, "stream_digest": sha256(stream).hexdigest(), "released_digest": sha256(payload).hexdigest()}), file=sys.stderr, flush=True)
+                boundary = "delivery"
+                self.reply(200, "text/event-stream", payload)
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, RecursionError, http.client.HTTPException) as exc:
+                if isinstance(exc, WireError):
+                    boundary = str(exc)
+                elif boundary == "delivery":
+                    attempts = max(attempts, 2)
+                    return  # A write may already have started; never send another envelope.
                 if attempts <= 2:
-                    print(pack({"boundary": "wire_rejected", "released_legs": shim.leg}), flush=True)
+                    print(pack({"boundary": boundary, "released_legs": shim.leg}), file=sys.stderr, flush=True)
+                record = attempts <= 2 and not boundary.startswith("capture_")
                 attempts = max(attempts, 2)  # Never forward again after possible upstream send.
-                return self.send_error(422, "F03 wire boundary")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            self.wfile.write(payload)
+                try:
+                    error = pack(dict(error=dict(type="invalid_request_error", code=boundary, message="F03 wire boundary"))).encode()
+                    self.reply(422, "application/json", error, record=record)
+                except (OSError, WireError):
+                    return
     return Handler
 
 if __name__ == "__main__":
-    with HTTPServer((LO, int(sys.argv[1])), handler_for(int(sys.argv[2]), parse(Path(sys.argv[3]).read_bytes()))) as server:
+    if len(sys.argv) not in (4, 5) or sys.argv[4:] not in ([], ["--capture-stdout"]):
+        raise SystemExit(3)
+    sink = None
+    if len(sys.argv) == 5:
+        fd = sys.stdout.fileno()
+        if not stat.S_ISFIFO(fstat(fd).st_mode) or fcntl(fd, F_GETFL) & O_ACCMODE != O_WRONLY:
+            raise SystemExit("capture requires a write-only pipe")
+        sink = Capture(lambda record: write(fd, record), lambda entry: pack(entry).encode())
+    with HTTPServer((LO, int(sys.argv[1])), handler_for(int(sys.argv[2]), parse(Path(sys.argv[3]).read_bytes()), sink)) as server:
         server.serve_forever()

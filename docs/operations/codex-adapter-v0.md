@@ -109,3 +109,54 @@ One `caller_mediated`, `synthetic` case only. F03-C1 fixed-pin native read and F
 - The shim merges only leading developer/system text with two LF bytes, changes that prefix to system, flattens the granted `functions` read, drops reviewed ungranted tools including web/tool search, and maps the permitted name both ways. It buffers both complete SSE responses before releasing either leg’s events, preserving admitted arguments and IDs without synthesizing tool execution or events. It forwards only the initial and linked output legs to localhost, without retry. Projection and digests do not prove llama ingress or evaluation. Offline split deltas do not test HTTP fragmentation; one projection sentinel does not verify roster-wide redaction.
 - Restricted originals must join both actual llama ingresses/evaluations and generations, same-native-turn completed read and unchanged output under the original call identity, the successful follow-up terminal and exact canonical answer, independent same-instance native reread, and durable result. Missing witness means BLOCKED at the first gap; report native outcome separately, never retry. Independent same-invocation closure must show no survivors, listeners, live temporary kernel or unapproved writes before transfer.
 - Transfer only 13 bounded, typed files after independent review: `SUMMARY.md`, `environment.json`, `binary-identity.json`, `model-identity.json`, `provider-config-redacted.json`, `thread-turn-identity.json`, `snapshot.json`, `dispatch-events.jsonl`, `result.json`, `commit-receipt.json`, `audit.json`, `test-results.json`, `limitations.md`. Use enums, aliases, digests and restricted references; no raw commands, config, logs, prompts, reasoning, output, seed or arbitrary nested values. Commit is `not_attempted`. Missing closure/originals/redaction keeps evidence private and incomplete.
+
+#### F03-W wire admission: no formal dispatch
+
+**BLOCKED before the first native request.** The stock Codex `0.174.0-alpha.17`
+image matches the pinned digest, but the existing launcher establishes loopback
+isolation and peer identity, not a provider-role denial barrier for the native
+control listener. There is no reviewed, effective same-build retry/drain bound.
+Configured retry values and offline request counts do not establish native
+behavior. No pinned-Codex fixture turn, 35B replay, or formal turn was run;
+`--f03 execute` stops at `wire_admission_hold`. Prepare-only authority is unchanged.
+
+1. Before running the native matrix, obtain the outer operator's isolated role
+   policy, restricted observation/closure controls and exact-build retry proof.
+   In each fresh unit, probe the *live* attributed control endpoint from each
+   effective provider domain (including enabled aliases/families) and require
+   enforced denial, then verify trusted control and allowed provider edges.
+   Use a disposable read-only canary, not the prepared formal pin. Supply a
+   reviewed shim profile including `prefix`: the exact leading non-user items
+   in order, in addition to the existing exact request fields, role list and grant.
+2. Run direct native HTTP 503, premature EOF and in-band error calibrations, then
+   two fresh Codex → actual shim → no-model peer positives and each bridge
+   rejection (upstream HTTP, EOF, in-band error, and a well-formed late second
+   call). Join receiver/forward/response originals to native dispositions. Each
+   positive must prove both native decodes, exactly one fixed non-login read,
+   matching history/output, one strict one-key canary JSON answer, and independent
+   native reread. Each rejection must release no SSE and cause no dispatch,
+   follow-up, resend or fallback through an exact-build retry/drain gate and unit
+   closure. Wrong ingress/frame/history/call ID must not forward the invalid leg.
+3. The shim's optional `--capture-stdout` requires an observer-owned write-only
+   pipe. Each record is a JSON metadata line (`stage`, `envelope`, `end`, `size`,
+   `sha256`) followed immediately by exactly `size` entity bytes, with no
+   delimiter after the entity. `prepared` is sender-side only. Keep receiver
+   and other role originals in separate restricted sinks; independently prove
+   receipt, caps and policy. Bodies are capped at 1 MiB, reviewed header inventory
+   at 16 KiB and the shim channel at 16 MiB. Overflow/short writes are not exact
+   originals. Unknown header values are not retained. No `Transfer-Encoding` at
+   shim ingress; one valid Content-Length, absent/identity coding, and an exact
+   reviewed envelope are required. `wire_admission.replay_packet` checks length
+   and SHA-256 and preserves original octets, allowing only the reviewed loopback
+   Host port substitution. Do not rebuild a body from JSON or repair framing.
+4. Only after independent native admission and separate authorization, replay
+   under the original reviewed envelope into the candidate shim with the pinned
+   35B runtime. Require same-instance converted input/tool registration, actual
+   SSE, and the strict canary answer from the linked follow-up with genuine
+   native tool output. Neither this procedure nor offline results arm a formal turn.
+
+The offline F03 tests exercise actual upstream HTTP and a loopback byte replay;
+422 JSON `invalid_request_error` carries a scrubbed boundary code (for example
+`upstream_http`, `upstream_eof`, `upstream_in_band`, `upstream_extra_call`). These
+are observed shim classifications, not evidence of how stock Codex classifies
+or retries them. No raw artifacts may be published in the projected roster.
