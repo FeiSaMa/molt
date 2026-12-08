@@ -177,6 +177,10 @@ Verify；接收者使用公开 SHA-256 与下方不需要 checkout 的接收者�
 
 #### Recipient: verify, extract, build, and run / 接收者：校验、解包、构建并运行
 
+The block below remains the online, empty-cache source-archive path. For a
+separately supplied and verified S1 offline kit, follow the maintainer-provided
+`offline-receiver.md` procedure instead; do not mix the two paths.
+
 Run this in a clean, dedicated Bash as a non-root user on Linux x86_64. Paste
 it in the shell that will run the Node reader, from a directory containing only
 the delivered tar and `SHA256SUMS`. A failed check exits that shell. Do not run

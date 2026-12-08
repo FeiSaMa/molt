@@ -4,6 +4,10 @@
 
 先按[工作区快速开始](project-quickstart.md)选择源码或 Linux 安装包路径，运行双文件示例。示例会打印 `Demo directory`，目录中保留每步的 JSON 回执、固定读取结果和审计结果。再按快速开始的 Node.js reader 示例或[项目级 CLI 手册](version-cli.md#项目级-cli)，用自己的程序和可共享的测试文件复现固定读取。记录命令、输出和接入时遇到的问题。
 
+A separately verified S1 offline kit, if supplied, has its own `offline-receiver.md`
+procedure and evidence. Do not record an offline candidate without independent
+input-isolation and no-egress verification.
+
 ## 目标试用者
 
 优先邀请已经遇到实际工作流问题的开发者，关注他们的接入体验，避免以泛用户覆盖或 Star 数量为目标。
