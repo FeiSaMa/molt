@@ -78,3 +78,12 @@ C1 凭据边界：现行 Chat 直连把 provider key 放在 TUI 进程内存，�
 显式传入 `--version-workspace` 后，Versions 调用配套 CLI，由 broker 通过 Unix socket 提交 kernel 事务。保存带预期 generation 和 head，冲突保留草稿；成功回执里的 generation、snapshot、event 和 request ID 来自同一次响应。版本工作区可读取显式固定的 snapshot 导出（这是只读导出路径，不是会话 Tree 面板的真实数据源）。C5 前向恢复（2026-11-28）已实现：TUI `b` 只恢复当前 `main` 的直接前任文件树——导出该只读树、写本地清单，并以面板缓存基线的 generation 与 main 头发一次 `commit-files --activate`；switch（含切回 main）、rollback、旁支 active 写入并激活 main、非激活推进 main 均显式拒绝，不调用 kernel `rollback`。结果区分成功、无效果、拒绝与未知，未知禁止换新 request ID 盲重试；2026-11-28 通过独立 PTY / 真实 CLI 验收（自然态、两版恢复、真实 stale、同树 merge 后按 `b` 无变化、空树恢复五场景）。可用 `--molt-bin` 指定配套 CLI 的绝对路径，`--mock` 只影响此模式下的 Chat 等演示数据，Versions 的保存仍会写入所选工作区。[运行示例](operations/version-cli.md#终端界面)
 
 阶段口径与 spec §21 一致：TUI 为已交付 P0 原型加部分现行路径；完整 P1 agent 闭环未开始。
+
+## 详细架构文档索引
+
+- [架构分层与模块职责](architecture/architecture-map.md)：分层、模块职责与进程边界总览。
+- [数据流](architecture/data-flow.md)：事务提交与文件工作流的数据流向。
+- [状态模型](architecture/state-model.md)：持久状态、generation 与提交点模型。
+- [模块依赖图](architecture/module-dependency-map.md)：依赖方向与禁止的反向依赖。
+- [不变量图](architecture/invariant-map.md)：核心不变量及其验收对应关系。
+- [决策记录](architecture/decision-log.md)：关键架构决策、取舍与失效条件。
