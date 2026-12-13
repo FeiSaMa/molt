@@ -278,7 +278,8 @@ jobs:
 
   full-suite:
     name: full-suite
-    runs-on: ubuntu-latest
+    # 22.04: unprivileged user namespaces are unrestricted; ubuntu-latest (24.04) denies --unshare-user, so the controlled-versions bwrap probe skips.
+    runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

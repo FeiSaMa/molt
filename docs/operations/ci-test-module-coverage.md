@@ -65,6 +65,8 @@ PYTHONDONTWRITEBYTECODE=1 uv run --extra dev --python 3.12.13 \
 
 以下跳过是设计内的，不构成"静默跳过"缺陷：
 
+The full-suite job runs on ubuntu-22.04 because the ubuntu-latest (24.04) image denies unprivileged user namespaces; on that image the controlled-versions probe skips and the anti-skip gate fails the job by design.
+
 - `tests/test_controlled_versions.py`：模块级 autouse fixture `require_isolated_worker` 用 `tmp_path_factory` 建一个探针 worker（复用模块内 `_worker(...)`，body 为 `print(json.dumps({'ok': True}))`），调用 `generate("probe", {})`；仅在 `RuntimeError` / `TimeoutError` 时 `pytest.skip(f"bwrap or unprivileged userns unavailable: {exc}")`。它不导入 `_launch` 或 `_BWRAP`、不需要 kernel、也不在导入期跳过，因此结论只反映"bwrap 是否能启动非特权 worker"。
 - `tests/test_real_harness_pinned_inputs.py` 与 opencode adapter 用例：hosted runner 缺少对应 harness 二进制时跳过。前者由 autouse fixture 对每个已收集用例逐个报 skip（模块级 `pytest.skip` 会收集到 0 个用例）；后者在用例内部按二进制是否存在跳过。两者都不整模块抹掉用例。
 - `tests/test_harness_conformance.py`：`MOLT_KERNEL_BIN` 未设置时 `test_adapter_v0_offline` 跳过；已设置但路径不存在仍是硬失败并报出该路径。
