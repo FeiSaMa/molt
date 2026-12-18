@@ -26,6 +26,36 @@ C4 是本阶段的显式硬门槛：delegated cgroup scope 及 verified `cgroup.
 
 ## blocker 分类
 
+### 标签图例（语义、gate、交付动作）
+
+`分类` 列是 **gate 分类**，回答“该未决项阻塞哪个验收门”，不是仓库固定状态词汇的替代品。仓库固定状态词汇见 `docs/recovery/v8-repository-state.md:19`（位于 `main` 的恢复快照；本分支基线未包含该文件），固定集合为 IMPLEMENTED / DOCUMENTED / TESTED / INDEPENDENTLY_VERIFIED / DESIGN_ONLY / PARTIAL / UNVERIFIED / BLOCKED / DEFERRED；固定证据等级为 EXECUTED / SOURCE-READ / SELF-REPORTED / NOT-RUN / DIGEST-REPORTED。本计划在“当前状态/证据等级”中按该集合映射；本阶段验收上限 `PARTIAL / BLOCKED-by-design` 对应固定状态 `PARTIAL` + `BLOCKED`。
+
+| 分类标签 | 语义 | 阻塞的 gate | 交付动作 | 固定状态词汇 / 证据等级映射 |
+|---|---|---|---|---|
+| `REQUIRED_FOR_F03_LIVE` | 未解决前，F03 live admission / live launcher 不得宣称通过或就绪；不阻塞 Stage B 的合成离线构建，但 Stage B 不得消解、反转或绕过它。 | F03 live admission；Stage B 范围内仅要求保留边界声明。 | 需要另行授权的 live 变更与验证（含 owner/评审门与 F03 admission suite 复跑），并把证据交独立 Verify；在未完成前持续标注未决。 | 当前为 `UNVERIFIED`（open）；对 F03 live 为 `BLOCKED`；证据等级 `NOT-RUN`（未执行）或 `DESIGN_ONLY`（仅设计记录）。 |
+| `REQUIRED_FOR_STAGE_B` | 属于 Stage B 交付范围内必须建立/覆盖的契约；未解决前，Stage B 对应板块不得标为完成，也不得给出 full pass；Stage B 交付只能是 `PARTIAL` / `BLOCKED-by-design`。 | Stage B 完成/验收；以及依赖该契约的后续声明。 | 在 Stage B 的离线原型、错误边界适配器或 F1–F12 测试矩阵中实现并以离线测试/独立 Verify 覆盖；不得以文档声明或 skip/fail 桩替代。 | 当前为 `UNVERIFIED`；完成且实现方测试后至多 `TESTED`，独立核验后 `INDEPENDENTLY_VERIFIED`；未满足则 `PARTIAL` / `BLOCKED`。 |
+| `RESIDUAL_RISK` | 不阻塞 Stage B 的离线构建，但属于仍存在的未消除风险；不得在任何 Stage B 结论或 live claim 中把它推导为已验证/已覆盖。 | 不阻塞 Stage B 验收；阻塞任何越出已测范围的 live/隔离声明。 | 在交付物和结论中保留 non-claim 与缺口记录；只有另行授权的实验/测量并独立 Verify 后才能消除。 | 当前为 `UNVERIFIED`；证据等级 `NOT-RUN`（未执行项）；已测的相邻结果（如 P2、P5）不能覆盖该行。 |
+| `DEFERRED` | 当前计划/预算内明确不测；未知不等于零，也不等于 PASS 或 FAIL。 | 当前 Stage B 范围内不阻塞构建，但作为显式证据缺口保留。 | 在证据缺口与独立 Verify 报告中列出 `NOT-RUN`，不得从 closure 报告或聚合结果中归零/推断通过；若后续纳入需新授权与预算核算。 | `UNVERIFIED` / `DEFERRED`；证据等级 `NOT-RUN`。 |
+
+### 项编号定义（B 项与探测项）
+
+B1–B4 的权威定义在 `feat/codex-wire-admission` @ `64ca182` 的 `docs/research/runtime-isolation-witness-architecture.md` §13；探测项 P1–P9、D1–D8 的权威定义与 B2 测量结果在同分支 `docs/research/f07-b2-cross-domain-probe.md`。这两个文件不在本 PR 基线上，以下为自包含摘要并保留来源引用；其中引用的 `local_model.py:74-80`、`l3-observer-requirements.md:97`、`:43` 是定义来源锚点。
+
+- **B1 — admission-contract inversion**：live admission 规则（`local_model.py:74-80`）要求角色共享 netns，而离线 corroboration oracle 要求四个两两不同的域（root/mnt/pid/net），两者不可同时权威。反转 admission 规则是提案，尚未执行；需要 owner @dong856 与重新运行 F03 admission suite 的评审门。Stage B 边界：不得反转 admission 顺序，也不得用离线 closure 消除该项。
+- **B3 — OFD/issuer 级 peer 归因**：无 ptrace 的 OFD-level peer attribution 未验证（`l3-observer-requirements.md:97` 指出 FD 号、inode、port、`/proc` holder 不足）。role 侧 TCP 腿目前只有域级 containment，没有逐连接 issuer 级归因；domain containment、`SO_PEERCRED` 或“进程已退出”均不能替代 OFD/issuer 证据。
+- **B4 — pidfd / identity-bound handle**：固定 3.12.13 解释器报告 `os.pidfd_open` 缺失（`l3-observer-requirements.md:43`），且原始 syscall 434 未尝试。需要 pidfd 或经验证的等价 identity-bound handle 来终止/回收成员并避免仅凭可重用 PID 指代进程身份（C3）；`kill(pid)` 不足。可用性检查与 syscall-434 回退均为强制项。
+- **C4（非独立 B 项，closure-critical）**：delegated cgroup scope 可写性与 `cgroup.kill` write 未验证，已折入 C4；失败时 closure 不可满足、run 为 BLOCKED，不得降级为“process exited”。
+- **D3 — loopback per mechanism**：对比 M-C relay 基线，分别测量 plain `bwrap --unshare-net`、`bwrap --unshare-net --cap-add CAP_NET_ADMIN`（privileged variant 须标注）与 nested `unshare -Urn` 下 loopback 操作和 capability 所属 user namespace；当前 INCONCLUSIVE。
+- **D6 — unauthorized peer rejection, fail-closed**：受控正负用例验证未授权 synthetic peer 被策略 DENIED，并保留 `stage`、raw errno、decision 三者；契约是 DENIED，不固定 errno；open 阶段的 EACCES 不是 setns 结果。当前 INCONCLUSIVE。
+- **P3**：veth 机制；**P4a/P4b**：传输变体（bubblewrap fd inheritance；fork+unshare `socketpair` relay）；**P5b/P5c**：AF_INET `SO_PEERCRED` errno 与 `SCM_CREDENTIALS` spoofing；**P6**：endpoint rebind（witness 侧 close/unlink/rebind 与 role 侧路径攻击）；**P8**：fail-closed witness 状态机（event × observer 表）。上述探针在 B2 中均 NOT RUN、无 verdict。
+
+### D3 与 D6 分类差异依据
+
+D3 与 D6 当前同为 INCONCLUSIVE（固定状态 `UNVERIFIED`、证据等级 `NOT-RUN`），但阻塞的 gate 不同：
+
+- **D6 = `REQUIRED_FOR_STAGE_B`**：Stage B 的合成 edge 边界适配器与 F7 故障注入必须编码 D6 的拒绝契约（`decision=DENIED` + `operation_stage` + raw errno，无固定 errno；open=13 不伪装为 setns/EPERM），且 D6 自身的受控正负用例要建立“拒绝来自 policy 而非连接失败/路径权限”。在该契约尚未经测量建立前，Stage B 会把它当作已验证契约来生成合成预期，因此 D6 必须先作为 Stage B 的必需项建立并保留证据；当前 INCONCLUSIVE 使其保持阻塞。
+- **D3 = `RESIDUAL_RISK`**：D3 测量的是宿主上 call loopback 与 user-namespace capability 变化（属于未来 live 隔离机制），而 Stage B 明确只构造 synthetic、offline 组件，不创建真实 namespace、不执行 loopback 或特权操作。D3 不是 Stage B 合成 closure 或离线验收的输入；但它是 live 隔离声明的残余风险，不能用 relay PASS 或理论推断消除，需另行授权实验后才能关闭。
+
 | 项 | 分类 | 理由 / 保持的边界 |
 |---|---|---|
 | B1 | `REQUIRED_FOR_F03_LIVE` | 仍是 live admission 前置问题；Stage B 不得反转 admission 顺序或通过离线 closure 消除它。 |
@@ -87,7 +117,7 @@ F1–F12 共 160 行测试预算；其中 P6 预留 20 行，P8 预留 40 行，
 
 ## 证据格式与隐私
 
-输出 typed JSONL。每行至少包含 schema/type、synthetic 标记、run/role/domain identity、`seq`、单调时间、`prev_digest`、事件字段；最终 seal 覆盖规范化事件序列及身份。身份和摘要编码规则应确定且可独立复算。禁止记录 raw bytes、credentials、prompts 或绝对 home paths。错误事件保存 `operation_stage`、整数 `raw_errno`（若实际有 errno）及 `decision`。不能从缺字段推断零值。
+输出 typed JSONL。每行至少包含 schema/type、synthetic 标记、run/role/domain identity、`seq`、单调时间、`prev_digest`、事件字段；最终 seal 覆盖规范化事件序列及身份。身份和摘要编码规则应确定且可独立复算。禁止在 Stage B typed JSONL 证据中记录 raw bytes、credentials、prompts 或绝对 home paths（该规则针对 Stage B 证据输出；研究文档引用 host-local 证据时使用 `~/.local/state/...` 等仓库中立占位并标注 host-local、不可从仓库复验）。错误事件保存 `operation_stage`、整数 `raw_errno`（若实际有 errno）及 `decision`。不能从缺字段推断零值。
 
 ## 停止条件
 

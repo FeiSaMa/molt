@@ -4,7 +4,9 @@
 
 ## 来源完整性
 
-原始目录：`/home/feisama/.local/state/molt/work/f07-b2-probe.1ygxnX/`。在该目录执行 `sha256sum -c INDEX.sha256`，结果 **12/12 OK**。INDEX 没有自哈希；其中包含 `scripts/probe.py` 的 SHA-256（`01dcfc7aedd805f56c6c397cb2b62b3a2c53ef28bd3e998d01a6068f72684af7`），但 probe 报告本身没有打印源码 digest。INDEX 只对所列文件作校验，不构成执行真实性证明。
+**Host-local evidence 声明**：原始目录路径为 `~/.local/state/molt/work/f07-b2-probe.1ygxnX/`（`~` 为产生证据的主机 home；仅存在于该主机，不在仓库或 CI 内）。下表的 digest 是 host-local 副本的 reported digest，只能在同一主机读取副本复核，**不能从仓库内容复验**，本仓库不包含这些原始文件。`scripts/probe.py` 与 `scripts/total.py` 是产生证据的外部/历史脚本，**不在本仓库中**；其 SHA-256 只能绑定 host-local 副本（由 INDEX 校验），不能从仓库读取或复跑。
+
+在该目录执行 `sha256sum -c INDEX.sha256`，结果 **12/12 OK**。INDEX 没有自哈希；其中包含 `scripts/probe.py` 的 SHA-256（`01dcfc7aedd805f56c6c397cb2b62b3a2c53ef28bd3e998d01a6068f72684af7`），但 probe 报告本身没有打印源码 digest。INDEX 只对所列文件作校验，不构成执行真实性证明。本文档不记录绝对 home 路径；`f07-stage-b-plan.md` 的“禁止绝对 home paths”规则作用域是 Stage B typed JSONL 证据输出，不改变本研究文档以仓库中立占位引用 host-local 目录的方式。
 
 | 路径 | SHA-256 |
 |---|---|
@@ -35,17 +37,17 @@
 
 `out/probe.log` 原文汇总为 `00-preflight PASS`、`p1-netns PASS`、`p2-loopback PASS-relay`、`p4c-afunix PASS`、`p5-peercred PASS`、`p7-unauthorized INC`、`p9-teardown PASS`；与各 JSON verdict 一致，D4 之外未见摘要把这些 verdict 改写。报告没有打印 `probe.py` 源码 digest；源码哈希只能由 INDEX 校验得到。
 
-1. **D4 的 PASS 不是系统测量。** `total-972.json` 来自静态 `scripts/total.py` 枚举：`combinations=972`，断言 `sum=972`、`T1-T14 match`、`R8/R11=W2-UNDECIDED`、`w2 empty iff R6`；规则 counts 为 R1=324、R2=324、R3=81、R4=81、R5=81、R6=9、R7=18、R8=15、R9=9、R10=3、R11=15、R12=9、R13=3。**标签：STATIC FUNCTION ENUMERATION**。不把该结果称为系统测量，也不据此声称未测条件 PASS。
-2. `probe.py:170` 对 `setns_*` 预期 `errno==1`（EPERM）。原始记录显示实际失败发生在打开 namespace 文件：`errno=13`（EACCES，`stage="open"`），还没有执行 setns syscall。因此此处 predicate 不可满足；probe 最终记 `INC` 是忠实的，但报告未指出 expectation mismatch。不得把 EACCES 改写成预期 EPERM，也不能称为 setns 测试。
+1. **D4 的 PASS 不是系统测量。** `total-972.json` 来自静态 `scripts/total.py` 枚举：`combinations=972`，断言 `sum=972`、`T1-T14 match`、`R8/R11=W2-UNDECIDED`、`w2 empty iff R6`；规则 counts 为 R1=324、R2=324、R3=81、R4=81、R5=81、R6=9、R7=18、R8=15、R9=9、R10=3、R11=15、R12=9、R13=3。**标签：STATIC FUNCTION ENUMERATION**（证据种类标签，不是仓库固定状态词汇；对应固定证据等级 `EXECUTED` 的静态函数枚举输出，系统隔离含义仍为 `UNVERIFIED`/非实测）。不把该结果称为系统测量，也不据此声称未测条件 PASS。
+2. 外部/历史脚本 `scripts/probe.py`（不在本仓库；其 host-local 副本 SHA-256 见上表，仅由 INDEX 绑定，不能从仓库读取复跑）的 `probe.py:170` 对 `setns_*` 预期 `errno==1`（EPERM）。原始记录显示实际失败发生在打开 namespace 文件：`errno=13`（EACCES，`stage="open"`），还没有执行 setns syscall。因此此处 predicate 不可满足；probe 最终记 `INC` 是忠实的，但报告未指出 expectation mismatch。不得把 EACCES 改写成预期 EPERM，也不能称为 setns 测试。
 3. **P3、P4a、P4b、P5b、P5c、P6、P8 均 NOT RUN，无 verdict。** 不把缺失视为 PASS/FAIL。
-4. **D3 与 D6 INCONCLUSIVE**；B1、B3、B4 均 open；C4 unverified。P2 的 variant 字段也明确 `not-run`。
+4. **D3 与 D6 INCONCLUSIVE**（固定状态词汇 `UNVERIFIED`，证据等级 `NOT-RUN`；gate 分类见 `f07-stage-b-plan.md` 的「blocker 分类」：D3 `RESIDUAL_RISK`、D6 `REQUIRED_FOR_STAGE_B`）；**B1、B3、B4 均 open**（`UNVERIFIED`；定义、gate 分类与来源引用见 `f07-stage-b-plan.md` 的「blocker 分类」）；C4 unverified（`BLOCKED-by-design`，直到另行授权的 runtime 验证）。P2 的 variant 字段也明确 `not-run`。
 5. `probe.py` / `total.py` 及其 raw outputs 保持只读；没有由此文档派生新的测量结论。
 
 ## 未封存的额外运行（非独立 Verify）
 
-以下两组没有 INDEX/seal，属 **UNSEALED provenance**，记录哈希仅便于识别文件，**不作为独立 Verify 证据**：
+以下两组没有 INDEX/seal，属 **UNSEALED provenance**（对应证据等级 `DIGEST-REPORTED`/`SELF-REPORTED`，不是独立 Verify 证据），记录哈希仅便于识别文件，**不作为独立 Verify 证据**。与上文相同，这些目录为 host-local evidence（`~` 为该主机 home），不在仓库内、不能由仓库复验：
 
-`/home/feisama/.local/state/molt/work/f07-b2-verify.ImGHfn/out/`
+`~/.local/state/molt/work/f07-b2-verify.ImGHfn/out/`
 
 | 文件 | SHA-256 |
 |---|---|
@@ -57,7 +59,7 @@
 | `p7-unauthorized.json` | `6139e7b33f32f78ac2062a321cd319d0aa73fc9c44dc4672c61b4af2910b983a` |
 | `p9-teardown.json` | `14af508d4db8f28e9e30efb5bb4d59a88eb8273e1368e86d10a135efb21210fa` |
 
-`/home/feisama/.local/state/molt/work/f07-b2-verify.ImGHfn/out-run1/`
+`~/.local/state/molt/work/f07-b2-verify.ImGHfn/out-run1/`
 
 | 文件 | SHA-256 |
 |---|---|

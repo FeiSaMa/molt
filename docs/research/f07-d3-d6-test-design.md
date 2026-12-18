@@ -1,6 +1,6 @@
 # F07 D3 / D6 测试设计（prepared, not executed）
 
-这些用例目前只是设计和 guarded test preparation。**D3、D6 仍 INCONCLUSIVE，直到在单独授权下执行并独立核验证据。** 不修改 B2 原始 evidence，不重跑、不补写原始 verdict。不得执行本文件所描述的 namespace 实验作为当前任务的一部分。
+这些用例目前只是**手工设计记录**（manual procedures only），没有自动化测试模块，也不会被 `pytest` 收集。**D3、D6 仍 INCONCLUSIVE，直到在单独授权下执行并独立核验证据**（固定状态词汇 `UNVERIFIED`，证据等级 `NOT-RUN`；gate 分类见 `f07-stage-b-plan.md` 的「blocker 分类」：D3 `RESIDUAL_RISK`、D6 `REQUIRED_FOR_STAGE_B`）。不修改 B2 原始 evidence，不重跑、不补写原始 verdict。不得执行本文件所描述的 namespace 实验作为当前任务的一部分。先前的 inert pytest skip/fail 桩文件已删除以避免伪覆盖；本文件不声明任何 opt-in 环境变量或测试入口。若后续要自动化，必须先另行定义并文档化 opt-in marker/授权契约，且设置开关不得导致普通套件失败或声称执行了 lab 程序。
 
 ## D3：loopback / user namespace 变化
 
@@ -28,4 +28,4 @@
 
 ## 执行授权与结论
 
-以上执行不属于本次任务。D3/D6 在实际执行并由独立 Verify 核对之前一律 INCONCLUSIVE；不可用 B2 报告的 INC 或额外未封存运行替代新实验。
+以上执行不属于本次任务。D3/D6 在实际执行并由独立 Verify 核对之前一律 INCONCLUSIVE；不可用 B2 报告的 INC 或额外未封存运行替代新实验。本文件只保留手工步骤，不附带 pytest 用例；不得用 skip/fail 桩、环境变量开关或文档声明伪作覆盖。
