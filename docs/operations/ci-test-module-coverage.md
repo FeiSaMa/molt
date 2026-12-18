@@ -13,7 +13,8 @@ PYTHONDONTWRITEBYTECODE=1 uv run --extra dev --python 3.12.13 \
   pytest -q --collect-only tests -p no:cacheprovider
 ```
 
-整树共收集 1060 个测试，其中下列 19 个模块合计 178 个。
+整树共收集 1060 个测试（`dae1f6f` 基线；新增
+`tests/test_adapter_import_isolation.py` 后为 1065 个），其中下列 19 个模块合计 178 个。
 
 ## 此前未被引用的 19 个模块
 
@@ -50,16 +51,17 @@ PYTHONDONTWRITEBYTECODE=1 uv run --extra dev --python 3.12.13 \
 
 分类只决定"由谁负责修订"，不改变执行：整树入口运行其中 18 个模块，`test_controlled_versions.py` 由同作业的 report-only 步骤运行（原因见下一节）。
 
-## 防静默跳过：一条阻塞门禁 + 一条 report-only 步骤
+## 防静默跳过：两条阻塞门禁 + 一条 report-only 步骤
 
-整树运行允许合法跳过（见下一节的主机能力门禁），所以不能用一条全局断言要求"零 skipped"，否则 hosted runner 上必然误报。`full-suite` 作业在整树之后追加一条定向阻塞门禁（`set -o pipefail`，环境为 `MOLT_KERNEL_BIN=target/debug/molt-kernel`、`PYTHONDONTWRITEBYTECODE=1`）：
+整树运行允许合法跳过（见下一节的主机能力门禁），所以不能用一条全局断言要求"零 skipped"，否则 hosted runner 上必然误报。`full-suite` 作业在整树之后追加两条定向阻塞门禁（`set -o pipefail`、`PYTHONDONTWRITEBYTECODE=1`；synthetic harness 另设 `MOLT_KERNEL_BIN=target/debug/molt-kernel`）：
 
 | 步骤 | 命令 | 判定 |
 | --- | --- | --- |
 | synthetic harness | `uv run pytest -q -rs tests/test_harness_conformance.py -k synthetic_harness_conformance \| tee /tmp/harness.log` | 阻塞：`! grep -qi skipped /tmp/harness.log` |
+| adapter import isolation | `uv run pytest -q -rs tests/test_adapter_import_isolation.py \| tee /tmp/adapter-isolation.log` | 阻塞：`! grep -qi skipped /tmp/adapter-isolation.log` |
 | controlled versions（report-only） | `uv run pytest -q -rs tests/test_controlled_versions.py \| tee /tmp/controlled.log` | `continue-on-error: true`，只留日志，不判定 |
 
-**只有 synthetic harness 门禁是阻塞的。** `test_controlled_versions.py` 在沙箱改为 distro-neutral 之前一律 report-only：它的隔离 worker 绑定 Arch 专用挂载布局（`molt/version_workers.py` 把 `/usr/lib` 绑进去并把 `/lib64` 链到 `usr/lib`），在 hosted Ubuntu 上 worker 直接非零退出，属于已知主机能力缺口，而不是回归。沙箱中性化是独立的产品变更，完成后可把该模块并入阻塞运行。
+**synthetic harness 与 adapter import isolation 是阻塞门禁。** `test_controlled_versions.py` 在沙箱改为 distro-neutral 之前一律 report-only：它的隔离 worker 绑定 Arch 专用挂载布局（`molt/version_workers.py` 把 `/usr/lib` 绑进去并把 `/lib64` 链到 `usr/lib`），在 hosted Ubuntu 上 worker 直接非零退出，属于已知主机能力缺口，而不是回归。沙箱中性化是独立的产品变更，完成后可把该模块并入阻塞运行。
 
 **规则：永远不要新增全局零跳过断言。** 需要防静默跳过时，新增同形态的定向门禁（指定模块或 `-k` 选择器），让"合法跳过"和"意外跳过"分开判定。report-only 步骤不得被当成阻塞门禁引用。
 
@@ -77,7 +79,12 @@ The full-suite job runs on ubuntu-22.04; test_controlled_versions.py is deselect
 
 `adapters/` 下的测试共 88 个（opencode L1 7 + L2 21，codex L1 7 + L2 21，共享 conformance 32）。
 
-唯一入口是 `tests/test_harness_conformance.py::test_adapter_v0_offline`：它先逐个套件核对收集数，再整体跑一遍并断言零跳过。CI 中不另设 adapter job 或步骤，也不直接以 `adapters/` 为目标——因此这 88 个用例**只被执行两次**：`kernel` 作业的 wrapper 步骤一次，`full-suite` 整树一次。不是三次。
+adapter v0 一致性套件的唯一入口是 `tests/test_harness_conformance.py::test_adapter_v0_offline`：它先逐个套件核对收集数，再整体跑一遍并断言零跳过。CI 中不另设 adapter job 或步骤，也不直接以 `adapters/` 为目标——因此这 88 个用例**只被执行两次**：`kernel` 作业的 wrapper 步骤一次，`full-suite` 整树一次。不是三次。
+
+V8R-14 的静态隔离检查 `tests/test_adapter_import_isolation.py` 是独立的
+`tests/` 模块，不直接运行 `adapters/` 测试套件，也不新增 adapter job；它由
+`full-suite` 整树和同作业的定向阻塞步骤执行，后者以 `! grep -qi skipped`
+防止静默跳过。
 
 ## 维护
 

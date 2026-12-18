@@ -5,7 +5,8 @@ name: ci
 # kernel 包含 Rust 故障注入、真实 UDS 与仓库外安装包验证。
 # full-suite 跑整个 tests/ 树（test_controlled_versions.py 以 report-only 步骤单独运行）；
 # adapter 一致性覆盖只有一个 wrapper 入口
-# （tests/test_harness_conformance.py::test_adapter_v0_offline），不另设 job 或步骤。
+# （tests/test_harness_conformance.py::test_adapter_v0_offline）；
+# adapter 静态隔离检查在 full-suite 中以定向阻塞步骤执行，不另设 adapter job。
 
 on:
   push:
@@ -320,6 +321,14 @@ jobs:
           uv run pytest -q -rs tests/test_harness_conformance.py \
             -k synthetic_harness_conformance | tee /tmp/harness.log
           ! grep -qi skipped /tmp/harness.log
+      - name: adapter import isolation（不得静默跳过）
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -o pipefail
+          uv run pytest -q -rs tests/test_adapter_import_isolation.py \
+            | tee /tmp/adapter-isolation.log
+          ! grep -qi skipped /tmp/adapter-isolation.log
       - name: controlled versions（host-capability，report-only）
         continue-on-error: true
         env:
@@ -332,7 +341,9 @@ jobs:
         if: failure()
         with:
           name: full-suite-log
-          path: /tmp/full-suite.log
+          path: |
+            /tmp/full-suite.log
+            /tmp/adapter-isolation.log
           if-no-files-found: warn
 
   secret-scan:
