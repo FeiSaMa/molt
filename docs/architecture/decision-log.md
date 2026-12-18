@@ -1,0 +1,218 @@
+---
+as_of: 2026-12-13
+baseline: "dae1f6f7ac7336fdf2c66e12c5653a40a64af53f"
+method: "Read every file under docs/decisions/ and the code each one cites. A decision is recorded only if a file states it; behaviour that the code fixes but no ADR states is listed separately with the evidence that fixes it. Git history was read to explain numbering gaps, not to infer intent."
+scope: "The twelve accepted or draft ADRs present at baseline, the competition-era ADRs removed before baseline, seven decisions implied by code but never recorded, and the decisions still open."
+does_not_own:
+  - "State transitions and persistence boundaries → [state model](state-model.md)"
+  - "Invariant statements and test gaps → [invariant map](invariant-map.md)"
+  - "Phase gates and scheduling → [long-term architecture](../roadmap/long-term-architecture.md)"
+  - "Dated delivery and audit records → [recovery records](../recovery/)"
+---
+
+# Decision Log
+
+## Purpose
+
+Two failure modes motivate this file. The first is a decision that exists only in code: the
+behaviour is fixed, tests depend on it, but no ADR states it, so a later change has no
+recorded rationale to weigh. The second is a decision that exists only in a document but not
+in code: a reader cites it as if it were implemented. The ADR index below keeps the first
+case visible by listing what each accepted ADR actually decides; the unrecorded-decisions
+section keeps the second case visible by naming the behaviour the code fixes with no ADR
+behind it.
+
+The rule applied throughout: a decision is *recorded* when a file under `docs/decisions/`
+states it. An inference from code is labelled as such.
+
+**Path shorthand.** `state.rs` and `main.rs` mean `crates/molt-kernel/src/<name>`;
+`versioning.py` means `molt/versioning.py`; `opencode-digest` means
+`feisama-base@5221491 scripts/opencode-digest`.
+
+## ADR index
+
+All twelve files present at baseline, in numeric order. "Recorded status" is the status the
+ADR states; "implementation token" is the closed-set assessment of what the code does.
+
+| ADR | Decision (one line) | Recorded status | Implementation token |
+| --- | --- | --- | --- |
+| [0002](../decisions/0002-protocol-v1.md) | Freeze v1 wire fields and comparison semantics; v1 remains the historical field authority | Decided, historical | `IMPLEMENTED` (schemas and `molt/core/types.py`; new writes retired by 0019) |
+| [0015](../decisions/0015-v2-kernel.md) | A kernel becomes the durable transaction backend; migration is bounded and v1 stays read-only during the window | Architecture accepted | `IMPLEMENTED` |
+| [0018](../decisions/0018-agent-snapshots-and-audit-digests.md) | Versioned agent config/tools with named branches and re-chainable model summaries | Design record (v1 conventions superseded by 0019) | `PARTIAL` (local example; summary generation failure keeps raw evidence) |
+| [0019](../decisions/0019-retire-v1-compatibility.md) | New source and artefacts exit v1 reads, re-computation, and migration; v1 source is archived | Implemented | `IMPLEMENTED` |
+| [0020](../decisions/0020-v3-layering.md) | v3 layering and process boundaries: TUI / agent / broker / kernel | Draft | `PARTIAL` (entry and TUI exist; TS agent and TS broker do not) |
+| [0021](../decisions/0021-ts-broker.md) | A TypeScript broker would share the kernel transaction contract and golden vectors | Draft | `UNVERIFIED` (no TS broker; the Python `VersionSandbox` is the only broker) |
+| [0022](../decisions/0022-session-tree.md) | Session tree, fork, and rollback semantics | Draft | `PARTIAL` (session tree not implemented as specified; forward recovery exists) |
+| [0023](../decisions/0023-permissions-sandbox.md) | Permission, approval, and sandbox model | Draft | `UNVERIFIED` (no permission engine or tool executor; mock approval UI only) |
+| [0024](../decisions/0024-memory-system.md) | Memory system design | Archived | `DEFERRED` |
+| [0025](../decisions/0025-config-dag-routing.md) | Unified config model, config tree, and automatic routing | Draft | `UNVERIFIED` (no config DAG or routing) |
+| [0026](../decisions/0026-cross-request-id-dedup.md) | Deduplicate commit intent by `(manifest_hash, ts)` across request IDs | Accepted | `IMPLEMENTED` |
+| [0027](../decisions/0027-project-mode-and-advise.md) | Project-level policy, deterministic advise, save-mode routing, sidecar, draft/promote | Draft (local core implemented; kernel extension, GC, independent trial remain) | `PARTIAL` |
+
+The statuses above are the ADRs' own; the implementation tokens are this audit's and are not
+ADR amendments.
+
+### Why 0016 and 0017 are absent
+
+The numbering gap is intentional, not a lost file. Both ADRs existed and were removed with
+the competition-era cleanup in PR #23 (`7230823`):
+
+- `0016-independent-judge.md` was deleted in commit `7230823` itself.
+- `0017-retire-competition-design.md` was added in `71b2baa` and deleted in `e6d1bc6`, a
+  commit inside the same PR.
+
+Numbers are not reused. The same PR removed `0001` and `0003`-`0014`; `0002` and `0015`
+survived because they still describe the protocol and the kernel. A reader encountering
+`0016`/`0017` in an older checkout should treat them as retired competition-era records, not
+as pending decisions.
+
+## Decisions implied by code but never recorded
+
+Each entry states the context, the problem, the alternatives that were available, the
+decision the code actually encodes, why it is defensible, what it costs, what follows from
+it, and where it is visible. None of these has an ADR.
+
+### a. Kernel holds no generation CAS
+
+| Field | Content |
+| --- | --- |
+| Context | `generation.commit` takes only `request_id`, `manifest_hash`, `ts`; the generation is derived from confirmed history (`crates/molt-kernel/src/state.rs:333`, signature `:346`). |
+| Problem | A caller that read generation `N` cannot make its commit conditional on `N`. Two callers can commit sequentially without either noticing the other's move. |
+| Alternatives | (i) add `expected_generation` to the commit RPC; (ii) compare-and-swap in the application broker; (iii) rely on caller discipline. |
+| Decision | (ii). The broker compares the journal's `current` against the kernel and the caller's expectation before committing (`molt/versioning.py:47-50`, `:192-199`, `:623-627`; the pre-commit generation check is `:219-223`). |
+| Rationale | The protocol is frozen v1; the single-writer log already serialises writes, and a generation precondition is workflow policy rather than storage semantics. |
+| Trade-off | Any caller that bypasses the broker loses the guard. The check and the commit are two operations, so the window is not covered by an atomic precondition. |
+| Consequence | A stale commit is possible at kernel level and is rejected only as `VersionConflict` one layer up. No test exercises the CAS emulation directly; the stale-generation behaviour is tested through the CLI. |
+| Evidence | `crates/molt-kernel/src/state.rs:333`, `:346`; `molt/versioning.py:47-50`, `:192-199`, `:219-223`, `:623-627`; `tests/test_project_cli.py` (stale generation path). |
+
+### b. Kernel GC has no lease
+
+| Field | Content |
+| --- | --- |
+| Context | Objects are uploaded before a manifest exists, and a manifest before a commit. GC marks roots from log payloads, commit manifests, archive manifests, and their file objects (`crates/molt-kernel/src/state.rs:432-544`). |
+| Problem | Between upload and commit, an object is not reachable from any root. A concurrent `gc` can delete it. |
+| Alternatives | (i) a lease or reservation table in the state; (ii) reference-pinning files; (iii) mark-and-sweep only. |
+| Decision | (iii). There is no lease, reservation, or pin anywhere in the kernel; the plan is written to `audit/gc-plan.json` before deletion (`state.rs:531-541`). |
+| Rationale | A lease is business state and would make the kernel interpret upload intent. Mark-and-sweep keeps the kernel a store. |
+| Trade-off | GC is only safe when no upload is in flight; the caller must serialise upload-then-commit against GC. Deletion is also not journaled, so the audit cannot say what GC removed (`state.rs:534-541`). |
+| Consequence | Any future "protect this object" feature must be designed outside the kernel; adding one here would cross the boundary asserted in `AGENTS.md` §2. |
+| Evidence | `state.rs:432-544`; no lease/reservation identifier exists in `crates/molt-kernel/src`. |
+
+### c. Abort is implicit, with no RPC
+
+| Field | Content |
+| --- | --- |
+| Context | The journal records intent before the log append (`state.rs:334-336`); recovery deletes it after use (`:274`, `:341`). |
+| Problem | A caller that decides not to proceed has no call that clears its intent, and there is no way to ask "was this aborted?". |
+| Alternatives | (i) an abort RPC that deletes the journal; (ii) an expiry; (iii) recovery-only cleanup. |
+| Decision | (iii). "Aborted" is the absence of a confirmed record: recovery unlinks the journal when no record matches and `current == previous == latest` (`state.rs:271-275`). |
+| Rationale | An explicit aborted state could disagree with the log; deleting the journal leaves the log as the only authority. |
+| Trade-off | `aborted` is never observable, so an operator cannot distinguish "never started" from "started and abandoned". ADR-0015's state table still lists `preparing`/`prepared`/`aborted` (`docs/decisions/0015-v2-kernel.md:67-70`) although the code has none of them; [state model](state-model.md#sm3--kernel-transaction-journal) records the correction. |
+| Consequence | The only abort-like RPC in the code base is `object.upload.abort` for chunked uploads (`crates/molt-kernel/src/main.rs:400-411`), which is unrelated to transactions. |
+| Evidence | `state.rs:271-275`, `:341-342`; `main.rs:400-411`; `docs/decisions/0015-v2-kernel.md:67-70`. |
+
+### d. Adapters are checkout-only, and codex re-exports opencode
+
+| Field | Content |
+| --- | --- |
+| Context | Two harness adapters, `adapters/opencode` and `adapters/codex`, run from a source checkout and speak only to the public CLI (`docs/operations/adapter-v0-contract.md:9-12`). |
+| Problem | Duplicating the CLI wrapper, error type, and record schema in both adapters would drift. |
+| Alternatives | (i) a shared installed package; (ii) copy the helpers; (iii) re-export from codex. |
+| Decision | (iii). `adapters/codex/errors.py:3` re-exports `AdapterError`, and `adapters/codex/molt_cli.py:3-4` re-exports `MoltCLI` and `classify_failure` from `adapters.opencode`. Codex keeps its own orchestrator and transport. |
+| Rationale | One parsing path for molt CLI output; no SDK or install step, as the v0 contract requires. |
+| Trade-off | Codex depends on opencode module paths; an opencode refactor silently changes codex behaviour. The "codex adapter" is a transport and orchestration variant, not an independent client. |
+| Consequence | Any divergence between the two harnesses is confined to transport and record fields, not to CLI interpretation. |
+| Evidence | `adapters/codex/errors.py:3`; `adapters/codex/molt_cli.py:3-4`; `docs/operations/adapter-v0-contract.md:9-12`. |
+
+### e. Adapter v0 excludes SDK, lifecycle, and model calls
+
+| Field | Content |
+| --- | --- |
+| Context | The v0 adapters exercise pinning, one fixture dispatch, and a separately authorised local write. |
+| Problem | A harness integration naturally wants SDK calls, long-lived sessions, and model turns; each would introduce state molt cannot verify. |
+| Alternatives | (i) integrate the harness SDKs; (ii) implement a production lifecycle; (iii) standard library only, public CLI only, no model calls. |
+| Decision | (iii), stated as a non-goal: no SDK, no production lifecycle, no Run lifecycle, no new CLI, no kernel/schema/protocol change, no model call (`docs/operations/adapter-v0-contract.md:12-14`); L3 is opt-in and runs with zero model calls (`:111`). |
+| Rationale | Model calls and SDK sessions cannot be made verifiable by the artefacts molt holds; admitting them would create unverifiable claims. |
+| Trade-off | The adapters cannot prove real-harness behaviour end to end; native capability rows C1-C10 remain unverified (`docs/operations/harness-adapters.md:352-357`). |
+| Consequence | Any "adapter works with the real harness" claim is bounded by the synthetic fixture evidence tier (`docs/operations/adapter-v0-contract.md:131`). |
+| Evidence | `docs/operations/adapter-v0-contract.md:12-14`, `:111`, `:131`. |
+
+### f. Evidence-receipt identity is content-scoped and lives outside molt
+
+| Field | Content |
+| --- | --- |
+| Context | A separate digest tool records review dispatches and acceptances. Its receipts were bound to HEAD and absolute paths, so identity could not be reproduced after HEAD moved. |
+| Problem | A receipt whose identity changes when HEAD advances cannot be reconciled, and the tool lives in another repository. |
+| Alternatives | (i) keep HEAD-based identity and re-derive on demand; (ii) content-scoped identity (`CONTENT_V1`) in the same external tool; (iii) move the receipt lifecycle into molt. |
+| Decision | (ii). Identity becomes content-scoped with a declared scope and an explicit residual for no-path dispatches; the lifecycle stays in `scripts/opencode-digest` (`feisama-base@5221491`). |
+| Rationale | Receipts belong to the review workflow; molt has no decision or Run entity to attach them to, and adding one would expand the kernel's business surface. |
+| Trade-off | Split authority: the design is discussed on a molt branch, the behaviour is in another repository, and neither is verified here. Migration from schema v3 to v4 is required, and legacy rows must stay `LEGACY_HEAD_V1`. |
+| Consequence | Every F09 claim in molt documentation is `SELF-REPORTED`; the audit's own E1-E8 table is the only statement of what is enforced (`origin/feat/f09-receipt-lifecycle:docs/research/evidence-receipt-lifecycle-audit.md:95-108`). |
+| Evidence | `docs/recovery/architecture-understanding-register.md:75`, `:87-89`; `docs/recovery/implementation-documentation-audit.md:32-33`; `feisama-base@5221491 scripts/opencode-digest:178-179`, `:278`. |
+
+### g. M3 stays `ready_for_independent_trial`
+
+| Field | Content |
+| --- | --- |
+| Context | Candidate artefacts exist and the maintainer re-ran the receiver steps under a clean cache; the participant column is empty. |
+| Problem | Implementer re-execution looks like acceptance but is not independent verification. |
+| Alternatives | (i) mark the candidate verified on the strength of the maintainer's re-run; (ii) keep it ready until a non-implementer returns feedback; (iii) withdraw the candidate. |
+| Decision | (ii). The status remains `ready_for_independent_trial`; the metadata and feedback fields stay blank. |
+| Rationale | The audit vocabulary reserves `INDEPENDENTLY_VERIFIED` for non-implementer runs; no such run exists for any molt contract. |
+| Trade-off | The milestone stays open, and native capability rows are not upgraded. |
+| Consequence | Phase progression is decided by the roadmap's gates, not by this status; see [long-term architecture](../roadmap/long-term-architecture.md) for the gate and [independent trial](../operations/independent-trial.md) for the candidate record. |
+| Evidence | `docs/operations/independent-trial.md:93`, `:114`, `:123`; `docs/operations/harness-adapters.md:374`. |
+
+## Superseded and retired
+
+- **Removed with PR #23 (`7230823`)**: `0001-orchestrator`, `0003-scoring`,
+  `0004-shell-and-dims`, `0005-proposer`, `0006-isolation`, `0007-svc-config`, `0008-demo`,
+  `0009-scope-and-redundancy`, `0010-probe-bench-exception`, `0011-verifier-startup-hardening`,
+  `0012-local-agent-api`, `0013-chat-lab`, `0014-upper-memory-graph`, `0016-independent-judge`,
+  and (via `e6d1bc6` in the same PR) `0017-retire-competition-design`.
+  The cleanup is split across `7230823` (PR #23, "Codex/product cleanup") and `e6d1bc6`
+  ("退出比赛残留与过程文档"); the removed ADRs belong to the competition-era design that
+  0019 and 0017 ended.
+- **Superseded in scope, retained as history**: 0002 and 0015 are still the protocol and
+  kernel authorities, but the v1 *product* surface they describe is retired by 0019.
+- **Archived**: 0024 (memory system) is marked archived and has no implementation.
+- **Draft, partially delivered**: 0020, 0022, 0027. Draft, not delivered: 0021, 0023, 0025.
+- **Retained as a design record**: 0018, whose v1 conventions are superseded by 0019 while
+  its snapshot/branch example remains the basis of the version workflow.
+
+## Open decisions
+
+The following are not decisions and must not be cited as such.
+
+1. **M4 Run Contract.** `docs/research/run-contract.md` is a research draft whose fields,
+   encoding, storage, and API are undecided (`run-contract.md:3`). It is not recorded here as
+   a decision; it is open. Its invariants are mapped, with their gaps, in the
+   [invariant map](invariant-map.md#run-contract-r1-r16).
+2. **Kernel extension for project trees.** ADR-0027 lists kernel extension, tree GC, and the
+   independent trial as remaining (`docs/decisions/0027-project-mode-and-advise.md:9`). The
+   tree-lifecycle proposal is explicitly a proposal with GC and deletion unimplemented
+   (`docs/research/tree-lifecycle.md:3-6`), not a decision.
+3. **Capability enforcement coverage.** `require_capability` exists
+   (`adapters/opencode/orchestrator.py:463`) but native C1-C10 rows remain unverified
+   (`docs/operations/harness-adapters.md:352-357`); whether to gate recovery on verified
+   capability rows is unresolved.
+4. **Evidence-receipt migration.** Adopting the external v4 schema and migrating v3 rows is
+   an open cross-repository action, not a molt decision.
+
+## How to add a decision
+
+1. Create `docs/decisions/NNNN-slug.md` with the next unused number. The highest present is
+   `0027`; `0016` and `0017` are retired and must not be reused.
+2. Include the status table used by the recent ADRs (status, date, baseline; add
+   implementation status when the ADR is a draft that has partial delivery).
+3. State the decision, the alternatives considered, the consequences, and the alternatives
+   rejected with reasons — the pattern of
+   [ADR-0026](../decisions/0026-cross-request-id-dedup.md):12-27.
+4. Link the ADR from the document that consumes it, and from the row above once it is
+   accepted. Do not silently amend an accepted ADR: supersede it and say so in both files.
+5. Ownership: `docs/decisions/` is the contract domain owned by `@FeiSaMa`
+   (`.github/CODEOWNERS:19`; `AGENTS.md` §6). A schema-touching decision additionally needs
+   the schema co-owners.
+
+This log is an index, not an authority. If this file and an ADR disagree, the ADR wins and
+this file is wrong.
