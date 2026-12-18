@@ -25,6 +25,17 @@ def _worker(tmp_path, body, name="worker"):
     return ScriptWorker(script)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def require_isolated_worker(tmp_path_factory):
+    """Probe bubblewrap once per module; skip only if it cannot launch."""
+    probe = _worker(tmp_path_factory.mktemp("probe"), "print(json.dumps({'ok': True}))", "probe")
+    try:
+        result = probe.generate("probe", {})
+    except (RuntimeError, TimeoutError) as exc:
+        pytest.skip(f"bwrap or unprivileged userns unavailable: {exc}")
+    assert result == {"ok": True}
+
+
 def _staged(config=None, tool=None):
     return {
         "config": config or {"reply_format": "plain", "prefix": "synthetic: "},
