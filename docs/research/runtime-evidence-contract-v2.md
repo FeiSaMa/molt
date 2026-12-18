@@ -14,10 +14,12 @@ future synthetic runtime evidence. It is not an implementation report or an acce
   artifacts and adds application-layer coordination, receipts, sidecars, and offline evaluation.
 - Historical F07/F08 evidence retains its original contract and verdict. It is neither
   retroactively invalidated nor relabeled as v2 evidence.
-- The F07 witness design is the source for role identity, endpoint generations, and closure
-  intent; the F08 calibration plan is the source for observer/watchdog artifact roles and CP
-  predicate limitations. The cross-review identifies unresolved joins and independence gaps.
-  These are design anchors, not runtime corroboration.
+- Design anchors are pinned by branch, commit, and full path in Source anchors. Those commits
+  are unmerged and not reachable from `main`. The F07 witness design is the source for role
+  identity, endpoint generations, and closure intent; the F08 calibration plan is the source
+  for observer/watchdog artifact roles and CP predicate limitations. The cross-review
+  identifies unresolved joins and independence gaps. These are design anchors, not runtime
+  corroboration.
 
 ## 2. Identity model
 
@@ -33,9 +35,19 @@ contains role and socket ownership context; F08 ID-1 contains event-observer pro
 and namespace-view context. Equality of a PID pair does not prove that event rows belong to a
 particular role, connection, or lifetime.
 
-The F07 identity tuple follows `runtime-isolation-witness-architecture.md` §5, “Identity model.” F08's ID-1
-identity and the cross-domain attribution limits are described in the F08 design as analyzed by
-`runtime-isolation-observer-cross-review.md` §§3–4.
+The F07 identity tuple follows `docs/research/runtime-isolation-witness-architecture.md` §5,
+“Identity model,” at `feat/codex-wire-admission@64ca182` (unmerged; not on `main`). F08's ID-1
+identity follows `docs/research/f08-synthetic-calibration-plan.md` §8 at
+`feat/m3-offline-receiver@bcd62bd` (unmerged; not on `main`). The cross-domain attribution
+limits are analyzed in `docs/research/runtime-isolation-observer-cross-review.md` §§3–4 at
+`feat/codex-wire-admission@64ca182` (unmerged; not on `main`): the only shared join key is
+`(pid, start_ticks)`; F08 event rows carry no payload-scoped namespace tuple, so a stable role
+interval join remains undecidable with current evidence.
+
+The §2 table reproduces the minimal identity fields needed by this contract, so the tuple
+semantics do not depend on network access to an unmerged branch. If a pinned anchor commit is
+unavailable, the inlined definitions govern and any detail not inlined is undecidable rather
+than substituted from a moved branch head.
 
 ## D1 — Prerelease run-spec anchor
 
@@ -55,7 +67,7 @@ The run spec has these required fixed fields:
 | `clock_ref` | Opaque alias and declared clock basis used to interpret event times and deadlines. |
 | Role aliases and scope aliases | Closed mapping of synthetic role aliases to their declared scope aliases; aliases only, with no unallowlisted host identifiers. |
 | Relay placement | Fixed declared placement of each relay relative to role, cgroup scope, and mount/PID domain. This is a required spec field, not deferred to later design. |
-| Expected writers and expected evidence files | Closed roster of writer IDs and each expected native artifact and F12 sidecar, including ownership. |
+| Expected writers and expected evidence files | Closed roster of writer IDs and each expected native artifact and F12 sidecar. Each entry declares the proposed §5.1 ownership fields (`writer_id`, `role_alias`, `namespace_view_ref`, and declared canonical path or path template) and its expected state; §5.1 is a design proposal pending review, not an existing contract. |
 | Observation query | Exact synthetic query or predicate being evaluated, including the match definition and required evidence sources. |
 | Observation window and deadlines | Explicit start/end boundaries and applicable release, observation, shutdown, and evidence deadlines, with their clock reference. |
 | Reproduction provenance requirements | Required provenance fields and references for reproducing the run, including observer/watchdog/harness/verifier/toolchain identities and versions, configuration and policy inputs, and runtime-environment references. Missing provenance remains explicit. |
@@ -148,7 +160,10 @@ unallowlisted host identifiers or infer missing identity from a digest.
 
 These boundaries retain F07's pre-exec/closure intent while accounting for the cross-review's
 finding that F07 snapshots and F08 event identity do not by themselves establish a shared
-continuous role interval (`runtime-isolation-observer-cross-review.md` §§3–4).
+continuous role interval (`docs/research/runtime-isolation-observer-cross-review.md` §§3–4 at
+`feat/codex-wire-admission@64ca182`). Inlined corollary: the only cross-domain join field is
+`(pid, start_ticks)`; F08 lacks a payload-scoped namespace tuple, and mounting scope plus
+mount/PID domain coverage remains a per-run requirement, not an established property.
 
 ## 5. Writer ownership
 
@@ -175,6 +190,98 @@ The F12 Offline Verifier is not a runtime writer or coordinator. It reads a froz
 produces a separate verification result, and does not modify, complete, or seal the inputs. Its
 absence or inability to read inputs leaves dependent verification undecidable.
 
+### 5.1 Ownership key, namespace views, and path rules (design proposal — pending review)
+
+**Status:** this subsection is a design proposal pending review. It is not an accepted contract,
+does not describe existing implementation, and does not authorize execution. It refines the
+ownership table above into checkable predicates; if rejected or left unapproved, the table and
+the reviewable conflict rules below remain proposed rather than frozen.
+
+#### 5.1.1 Ownership predicate
+
+An artifact instance is owned only when its key matches exactly one preregistered run-spec
+roster entry:
+
+```text
+ownership_key = (run_id, life_ref, role_alias, writer_id, namespace_view_ref, canonical_relative_path)
+```
+
+- `run_id`: run identifier from §2, bound to the frozen `spec_hash`.
+- `life_ref`: registered lifetime identifier (§3.1); ownership never transfers to a
+  replacement lifetime or task.
+- `role_alias`: closed synthetic alias from the run-spec role/scope mapping; no raw host IDs.
+- `writer_id`: closed run-spec roster identifier for the sole writer.
+- `namespace_view_ref`: opaque alias declared by the run-spec for the writer's mount/PID
+  namespace view (plus declared cgroup scope view where applicable). It is not inferred from
+  host paths or process metadata at verification time.
+- `canonical_relative_path`: normalized relative path within that namespace view, defined below.
+
+The proposed run-spec roster entry fields (aligning §2 "Expected writers and expected evidence
+files") are:
+
+```text
+{ writer_id, role_alias, namespace_view_ref, owned_paths[], artifact_kinds[] }
+```
+
+Each writer has exactly one roster entry; `owned_paths` is a closed list of canonical relative
+paths or templates matching the templates in §5.1.3; `artifact_kinds` marks `native` and/or
+`f12-sidecar`. A writer must not create, append to, or claim a sidecar for a path not assigned
+to its `(writer_id, role_alias, namespace_view_ref)` scope. The run-spec also declares the
+closed mapping of `namespace_view_ref` aliases to their declared view identity; undeclared
+views are invalid.
+
+#### 5.1.2 Path resolution and namespace-view rules
+
+- Record paths as `(namespace_view_ref, canonical_relative_path)` pairs, never as host
+  absolute paths. Host path strings are not portable across mount namespaces and are not
+  recorded in evidence.
+- `canonical_relative_path` uses `/` separators, has no leading `/`, no trailing `/` for a
+  file, and no empty, `.` or `..` segments. Resolution stays inside the declared
+  `namespace_view_ref` root; symlink traversal outside the root, a loop, or an ambiguous
+  resolution is `undecidable`.
+- The same `canonical_relative_path` under two different `namespace_view_ref` values does not
+  denote one artifact; each is a separate instance requiring its own owner and key. The
+  verifier must not merge or compare them by path string alone.
+- The same `canonical_relative_path`/view under two different `life_ref` values also denotes
+  distinct per-lifetime instances. A writer cannot inherit, append to, or rebind a previous
+  lifetime's path.
+- An artifact or manifest row without a decidable `(namespace_view_ref, life_ref)` resolves to
+  `incomplete-observation` (`undecidable`), never to "shared" or "distinct by default."
+
+#### 5.1.3 Artifact and sidecar path templates (proposed)
+
+Templates are relative to the declaring `namespace_view_ref` root. F07 has no pinned native
+filenames in the anchor, so its templates are proposals; F08 keeps its native filenames from
+§9.1 of the pinned F08 plan. Placeholder values are closed aliases from the run-spec.
+
+| Artifact | Proposed template | Sole owner |
+| --- | --- | --- |
+| F07 witness event artifact | `<run_id>/<life_ref>/f07/<role_alias>/witness-events.jsonl` | F07 witness |
+| F07 fixed-edge declaration | `<run_id>/<life_ref>/f07/<role_alias>/fixed-edges.json` | F07 witness |
+| F07 watchdog closure artifact | `<run_id>/<life_ref>/f07/<role_alias>/watchdog.jsonl` | F07 watchdog |
+| F08 observer `main.jsonl` | `<run_id>/<life_ref>/f08/<role_alias>/main.jsonl` | F08 observer |
+| F08 watchdog `witness.jsonl` | `<run_id>/<life_ref>/f08/<role_alias>/witness.jsonl` | F08 watchdog |
+| F08 harness `run-summary.json` | `<run_id>/<life_ref>/f08/<role_alias>/run-summary.json` | F08 harness |
+| F12 sidecar (one per writer) | `<run_id>/<life_ref>/sidecars/<writer_id>.json` | That writer |
+
+The F12 sidecar carries the writer's `(run_id, spec_hash, writer_id)` anchor and references
+its owned artifacts by key; a writer may not write or repair another writer's sidecar. The
+roster may add writer-owned F12 sidecars for F07/F08 native roles; their ownership is still
+the single `writer_id` in the roster entry.
+
+#### 5.1.4 Conflict and ownership decisions
+
+Evaluated under §8 precedence:
+
+| Condition | Outcome |
+| --- | --- |
+| Two distinct `writer_id` or `role_alias` roster entries claim the same `(run_id, life_ref, namespace_view_ref, canonical_relative_path)` | Ownership conflict: `fail` (contradictory anchor); release aborts and evidence is preserved. |
+| A proven write/append by a writer to a path assigned to another writer, or a sidecar written by a non-owner | Mandatory-control breach: `fail` with reason code. |
+| Same `canonical_relative_path` under different declared `namespace_view_ref` values, each with its own roster owner | Distinct artifacts; each checked independently under its own key (not a conflict). |
+| Same `canonical_relative_path`/view under different `life_ref` values, each registered | Distinct per-lifetime artifacts; cross-lifetime transfer or append is `fail` if proven. |
+| Same path string with a missing, undeclared, or unverifiable `namespace_view_ref` or `life_ref`, or ambiguous resolution | `incomplete-observation` (undecidable); never silently merged, split, or assigned an owner. |
+| Writer, path, or sidecar not present in the frozen run-spec roster | Mandatory-control failure: `fail` if proven; otherwise `incomplete-observation`. |
+
 ## 6. Failure independence
 
 Any independence matrix is scoped to explicitly distinct watchdog processes, supervision/kill
@@ -191,10 +298,12 @@ The matrix does not claim that these common dependencies are independent or surv
 
 The F12 Offline Verifier is **not guaranteed** to survive dual-writer death. If required artifacts
 or the verifier are unavailable, C8 and/or CP-3 re-verification is **UNDECIDABLE**. Unavailable
-verification is neither evidence of success nor evidence of failure. The F08 cross-review notes
-that CP-5 ②③④ rely on watchdog self-report without a second artifact; no empirical confirmation
-of separated failure domains is established here (`runtime-isolation-observer-cross-review.md`
-§§6, 9).
+verification is neither evidence of success nor evidence of failure. CP-5 ②③④ rely on watchdog
+single-writer self-report without a second artifact (`docs/research/f08-synthetic-calibration-plan.md`
+§9.6 at `feat/m3-offline-receiver@bcd62bd`), and the cross-review at
+`feat/codex-wire-admission@64ca182` §§6, 9 notes no empirically confirmed separated failure
+domain and treats watchdog/observer failure independence as `NOT_RUN` / undecidable. No
+empirical confirmation of separated failure domains is established here.
 
 ## 7. Evidence manifest
 
@@ -267,9 +376,11 @@ unavailable verification implies undecidability, not an inferred pass or fail.
 | Relay/domain coverage gap | **NOT_RUN** | Relay placement must be stated in the prerelease run spec; actual launch and continuous cgroup plus mount/PID-domain coverage still require separate Stage B authorization and runtime evidence. |
 | Shared verifier/storage | **Undecidable** | Common failure or tampering may remove both source evidence and independent verification; this is out of the independence matrix. |
 
-The first two residuals align with the F08 plan's explicit trust limits and the cross-review's
-independence analysis. The remaining entries are not promoted to measured properties by inclusion
-in this register.
+The first two residuals align with the F08 plan's explicit trust limits
+(`docs/research/f08-synthetic-calibration-plan.md` §9.6 at `feat/m3-offline-receiver@bcd62bd`)
+and the cross-review's independence analysis (`docs/research/runtime-isolation-observer-cross-review.md`
+§§6, 9 at `feat/codex-wire-admission@64ca182`). The remaining entries are not promoted to
+measured properties by inclusion in this register.
 
 ## 10. What this does NOT establish
 
@@ -280,7 +391,28 @@ implementation and verification evidence.
 
 ## Source anchors
 
-- F07 design: `runtime-isolation-witness-architecture.md`, especially §5 (Identity model) and §§8–10.
-- F07 × F08 cross-review: `runtime-isolation-observer-cross-review.md`, especially §§3–9.
-- F08 synthetic calibration plan: `f08-synthetic-calibration-plan.md`, especially the CP tables,
-  §9.6 trust residual, and §15 execution status.
+All three anchor commits are **unmerged and not reachable from `main`**. A reader on `main`
+cannot resolve them from a branch tip; verify the exact blob at the pinned commit with
+`git show <commit>:<path>`. Branch tips may move, so do not substitute a later head. Blob
+SHA-256 is computed over the exact bytes of that path at that commit.
+
+| Anchor document | Branch | Commit | Full path | Blob SHA-256 |
+| --- | --- | --- | --- | --- |
+| F07 witness architecture | `feat/codex-wire-admission` | `64ca182` (unmerged, not on `main`) | `docs/research/runtime-isolation-witness-architecture.md` | `c4a867bdda06a405cbb61bc56ba7aa2a2c6f2b47020fa514c21010023d520018` |
+| F07 × F08 cross-review | `feat/codex-wire-admission` | `64ca182` (unmerged, not on `main`) | `docs/research/runtime-isolation-observer-cross-review.md` | `8bf0245c2830116c7ed13f503dc7f4ae1c9837ec8ab8ba7cc16fda2118010003` |
+| F08 synthetic calibration plan | `feat/m3-offline-receiver` | `bcd62bd` (unmerged, not on `main`) | `docs/research/f08-synthetic-calibration-plan.md` | `b39b217d8d88a826cd7a97132c4bac4d58fa96b35742caaf946c2cc052602555` |
+
+Pinned section anchors:
+
+- F07 design (`feat/codex-wire-admission@64ca182`): §5 (Identity model), §§8–10 (mechanism
+  comparison, lifecycle/race, evidence format), and closure/trust intent in §§5–7.
+- Cross-review (`feat/codex-wire-admission@64ca182`): §§3–4 (identity attribution and join
+  limits), §§6, 9 (failure independence and unproven residuals).
+- F08 plan (`feat/m3-offline-receiver@bcd62bd`): §8 (identity classes), §9.1 (artifact
+  authorship), §9.3/§9.5/§9.6 (CP table, CP-5 single-arm substitute and trust residual), §15
+  (Stage B BLOCKED, execution not authorized).
+
+If a pinned anchor blob is unavailable or its SHA-256 does not match, the anchor is undecidable:
+do not fall back to an unpinned branch copy. The minimal definitions inlined in this document
+(§2 identity tuples, §4 membership/lifetime boundaries, §5 ownership, §6 CP-5 limitation)
+continue to govern.
