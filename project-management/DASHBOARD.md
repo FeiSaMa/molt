@@ -36,9 +36,9 @@ verified_at: 2026-12-19
 
 ## Since last update
 
-2026-12-19 — reconciled against `bff5eb6`. #88–#92 merged the v7 research artifacts; #94 added the full-suite job and fixed the dead ledger link; #95 added the static isolation check and its blocking step; #96 and #97 merged draft ADRs. [Decision log](../docs/architecture/decision-log.md#v7-and-v8-delivery-decisions) · [CI coverage](../docs/operations/ci-test-module-coverage.md)
+2026-12-13 — execution index, dashboard, and both backlogs created on `docs/v8-recovery-audit` at `dae1f6f`; no repository code, CI, or status document changed.
 
-2026-12-13 — execution index, dashboard, and both backlogs created at `dae1f6f`.
+2026-12-19 — reconciled against `bff5eb6`. #88–#92 merged the v7 research artifacts. #93 (`2804045`) published the v8 recovery, architecture, and Phase 1 readiness audit based on `dae1f6f`. #94 added the full-suite job and replaced the dead Markdown link with a maintainer-held ledger reference. V8R-01 remains `TODO` because the literal path remains, the Dashboard link is absent, and #94 changed other files. #95 added the static isolation check and its blocking CI step. #96 and #97 merged draft ADRs. [Decision log](../docs/architecture/decision-log.md#v7-and-v8-delivery-decisions) · [CI coverage](../docs/operations/ci-test-module-coverage.md)
 
 ## Evidence index
 
@@ -56,6 +56,6 @@ No row on this page is `INDEPENDENTLY_VERIFIED`. Tiers used elsewhere in this tr
 ## Health warnings
 
 - **M3 overclaim.** Trial material readiness is not a trial result. Closing this row requires a participant record in the participant's own words. See [V8R-11](tasks/phase-1-backlog.md#l1-integration-tasks).
-- **Phase 0 evidence.** The [status source](../docs/roadmap.md) records the Phase 0 gate as satisfied. The acceptance ledger is maintainer-held, per [AGENTS.md](../AGENTS.md).
+- **Phase 0 evidence.** The [status source](../docs/roadmap.md) (`docs/roadmap.md:7`) records the Phase 0 gate as satisfied. The acceptance ledger is maintainer-held and outside the repository, per [AGENTS.md](../AGENTS.md). Do not cite repository files as proof of Phase 0 acceptance. See [V8R-01](tasks/phase-1-backlog.md#l0-tasks).
 - **CI coverage.** `full-suite` has a blocking tree run and a report-only controlled-versions step. Hosted real-harness checks may skip. The adapter wrapper has a 180-second subprocess timeout in source; occurrence and frequency at this baseline are unverified. [CI coverage](../docs/operations/ci-test-module-coverage.md) · [adapter wrapper](../tests/test_harness_conformance.py)
 - **Capability rows.** No C1–C10 row may be upgraded by a test ID alone, by fixture turns, or by endpoint counts.

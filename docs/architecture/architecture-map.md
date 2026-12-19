@@ -1,6 +1,7 @@
 ---
 as_of: 2026-12-13
 baseline: "dae1f6f7ac7336fdf2c66e12c5653a40a64af53f"
+post_baseline_reconciliation: "2026-12-19 / bff5eb6. Limited to dependency direction, check coverage, and the CI citation. The audit method and baseline observations below are from 2026-12-13."
 method: "Read each cited file at baseline; AST import closure over molt/** and adapters/** with module-prefix resolution and DFS cycle check; in-process equivalents of molt doctor --deps (core_import_violations) and --repo-policy (repo_policy_missing), both empty; rg for kernel business term leakage and for lease/reservation/rotation terms."
 scope: "The repository as it runs at baseline: crates/molt-kernel, crates/molt-tui, molt/**, adapters/**, schemas/v1, examples/, packaging/. Third-party behavior, external harnesses, and out-of-repo consumers are out of scope."
 does_not_own:
@@ -24,7 +25,7 @@ Authority splits three ways. [docs/architecture.md](../architecture.md) is the
 entry-point overview and owns the short path table. The frozen wire contract is
 [schemas/v1](../../schemas) plus generated [docs/protocol.md](../protocol.md), which
 is produced by `molt/schema.py` and diff-checked in CI
-(`.github/workflows/ci.yml:55-59`). The layering intent for v3 is
+(`.github/workflows/ci.yml:59-65` at `bff5eb6`). The layering intent for v3 is
 [ADR-0020](../decisions/0020-v3-layering.md); it is a constraint on future work, not
 a description of the baseline (ADR-0020 §D1a, lines 35-47).
 
@@ -110,7 +111,7 @@ in kernel" limitation below.
 allows imports toward `core`. Current harness adapters under `adapters/` cross
 the molt boundary via the public CLI. The blocking static check added in #95
 (`cd2598b`) complements `doctor --deps`, which walks `molt/core`. See
-[dependency checks](module-dependency-map.md#policy-check-coverage).
+the [coverage and limits of both dependency checks](module-dependency-map.md#policy-check-coverage).
 
 **TUI boundary.** The TUI never opens the kernel socket. Its Versions panel spawns
 `molt version` (`crates/molt-tui/src/version_workspace.rs:296`) and the Python broker

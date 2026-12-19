@@ -1,6 +1,7 @@
 ---
 as_of: 2026-12-13
 baseline: "dae1f6f7ac7336fdf2c66e12c5653a40a64af53f"
+post_baseline_reconciliation: "2026-12-19 / bff5eb6. Limited to the CI wiring and dependency-check coverage. The import graph and policy-check execution results come from the 2026-12-13 audit."
 method: "AST import closure over every .py under molt/ and adapters/ (relative imports resolved against the importing package, prefixes normalized to module files, DFS cycle check); in-process molt doctor --deps and --repo-policy equivalents; rg for subprocess, exec, and socket call sites; pyproject.toml read for artifact membership."
 scope: "Python module graph for molt/** and adapters/**, the internal Rust module graph of crates/molt-kernel, and the process edges from Python to the kernel binary. Test modules are excluded from the graph and listed separately under testability."
 does_not_own:
@@ -13,7 +14,7 @@ does_not_own:
 
 ## Method
 
-Three checks produced this map, all read-only.
+Three read-only checks produced the baseline map.
 
 1. **AST closure.** Each `.py` under `molt/` and `adapters/` was parsed; `ast.Import`
    and `ast.ImportFrom` nodes were collected, relative imports were resolved against
@@ -24,15 +25,14 @@ Three checks produced this map, all read-only.
    modules under `molt/core/`.
 2. **Policy checks.** `molt/cli.py:135-161` (`core_import_violations`) and
    `molt/cli.py:185-195` (`repo_policy_missing`) were executed in-process; both
-   returned an empty list. The dependency check also runs in CI and exits 0 there
-   (`.github/workflows/ci.yml:75`).
-
-#95 (`cd2598b`) adds a separate static adapter check in the blocking `full-suite` job.
-It checks statically detectable molt imports, Unix/kernel socket use and broker-state
-references, with a scoped network allowance for named L3 files. See [CI coverage](../operations/ci-test-module-coverage.md). It covers `molt/core/**` only; the repo-policy
-   check verifies file presence, not edges.
+   returned an empty list at the audit baseline. `doctor --deps` covers only
+   `molt/core/**` and is wired into CI (`.github/workflows/ci.yml:79` at
+   `bff5eb6`). `doctor --repo-policy` verifies required file presence.
 3. **Process edges.** `rg` located every `subprocess`, `os.execv`, and socket
    construction site, because process edges do not appear in the AST graph.
+
+The 2026-12-19 reconciliation at `bff5eb6` adds source evidence for the
+separate static adapter check from #95 (`cd2598b`). See [Policy check coverage](#policy-check-coverage).
 
 ## Allowed edges
 
@@ -51,8 +51,10 @@ never the reverse (`AGENTS.md` §三). Concretely:
 - The kernel has no dependency on Python or adapters
   (`crates/molt-kernel/src/main.rs:1-2`, `crates/molt-kernel/src/state.rs:5-10`).
 
-Nothing enforces the last three rules mechanically; only the `molt/core` slice is
-automated.
+`doctor --deps` enforces the `molt/core` import rule. The #95 static check
+enforces specific adapter isolation rules for imports, sockets, and broker-state
+references. These checks leave the application-module direction and the kernel's
+dependency direction outside their scope.
 
 ## Actual edge list
 
@@ -224,18 +226,23 @@ running server.
 
 ## Policy check coverage
 
-`doctor --deps` walks
-`molt/core` (`molt/cli.py:139`) and asserts stdlib plus `molt.core.*`
-(`molt/cli.py:137-160`). It does not inspect `molt/*.py`, does not inspect
-`adapters/`, and does not detect the six anomalies above. `doctor --repo-policy`
-checks only file presence (`molt/cli.py:185-195`), not edges. CI runs the
-dependency check through `uv run python -m molt doctor --deps`
-(`.github/workflows/ci.yml:75`).
-
-Consequently, the anomalies in item 1 (private symbol as port), item 2
-(advise → versioning), and item 3 (project_state → version_files) are permitted by
-the current check even though they cross layer boundaries; they are invisible to
-`doctor --deps` because that check never leaves `molt/core`.
+- **Core imports.** `doctor --deps` walks only `molt/core/**` and allows stdlib
+  and `molt.core.*` imports (`molt/cli.py:135-161`). CI runs it at
+  `.github/workflows/ci.yml:79`. Application-module edges such as advise →
+  versioning and project_state → version_files, and all harness adapter imports,
+  fall outside its scope.
+- **Harness adapter isolation.** #95 (`cd2598b`) adds a blocking `full-suite`
+  step that runs [the static isolation suite](../../tests/test_adapter_import_isolation.py)
+  and fails if its output reports skips (`.github/workflows/ci.yml:324-331`).
+  The AST checks scan Python files under `adapters/**` (including
+  `adapters/conformance/**`) and `conformance/**` when present. They flag
+  statically detectable molt imports, Unix/kernel socket use, and broker-state
+  references. Named L3 files may import network modules for loopback probes.
+  The check covers source patterns only. Runtime network behavior and C-3
+  evidence about changes to the integrated harness's source require separate evidence.
+  See [CI coverage](../operations/ci-test-module-coverage.md).
+- **Required files.** `doctor --repo-policy` checks file presence
+  (`molt/cli.py:185-195`). Dependency edges are outside its scope.
 
 ## Graph
 

@@ -1,8 +1,8 @@
 ---
 as_of: 2026-12-19
 baseline: "bff5eb6365c00b2e3b87515f423a8190610723f0"
-method: "Reconciled the 2026-12-13 audit at dae1f6f against the merged #88–#97 tree. Original audit: read every file under docs/decisions/ and the code each one cites. A decision is recorded only if a file states it; behaviour that the code fixes but no ADR states is listed separately with the evidence that fixes it. Git history was read to explain numbering gaps, not to infer intent."
-scope: "The fourteen ADRs present at baseline, v7 and v8 delivery decisions, the competition-era ADRs removed before baseline, seven decisions implied by code but never recorded, and the decisions still open."
+method: "The 2026-12-13 audit at dae1f6f read the ADRs and their cited code, and used history to explain numbering gaps. The 2026-12-19 source reconciliation at bff5eb6 updates the affected entries from the merged #88–#97 changes and checks their status and scope. The original audit still supplies the rest of the entries. Runtime and external implementation acceptance were outside the reconciliation."
+scope: "The fourteen ADRs present at bff5eb6, v7 and v8 delivery decisions, retired competition-era ADRs, six decisions implied by code, and open proposals."
 does_not_own:
   - "State transitions and persistence boundaries → [state model](state-model.md)"
   - "Invariant statements and test gaps → [invariant map](invariant-map.md)"
@@ -17,10 +17,9 @@ does_not_own:
 Two failure modes motivate this file. The first is a decision that exists only in code: the
 behaviour is fixed, tests depend on it, but no ADR states it, so a later change has no
 recorded rationale to weigh. The second is a decision that exists only in a document but not
-in code: a reader cites it as if it were implemented. The ADR index below keeps the first
-case visible by listing what each accepted ADR actually decides; the unrecorded-decisions
-section keeps the second case visible by naming the behaviour the code fixes with no ADR
-behind it.
+in code: a reader cites it as if it were implemented. The unrecorded-decisions section
+traces behaviour fixed by code to its evidence. The ADR index records document status
+and implementation status, and Open decisions tracks proposals still awaiting a ruling.
 
 The rule applied throughout: a decision is *recorded* when a file under `docs/decisions/`
 states it. An inference from code is labelled as such.
@@ -139,19 +138,6 @@ it, and where it is visible. None of these has an ADR.
 | Consequence | Any "adapter works with the real harness" claim is bounded by the synthetic fixture evidence tier (`docs/operations/adapter-v0-contract.md:131`). |
 | Evidence | `docs/operations/adapter-v0-contract.md:12-14`, `:111`, `:131`. |
 
-### f. Evidence-receipt identity is content-scoped and lives outside molt
-
-| Field | Content |
-| --- | --- |
-| Context | A separate digest tool records review dispatches and acceptances. Its receipts were bound to HEAD and absolute paths, so identity could not be reproduced after HEAD moved. |
-| Problem | A receipt whose identity changes when HEAD advances cannot be reconciled, and the tool lives in another repository. |
-| Alternatives | (i) keep HEAD-based identity and re-derive on demand; (ii) content-scoped identity (`CONTENT_V1`) in the same external tool; (iii) move the receipt lifecycle into molt. |
-| Proposed decision | (ii). The F09 proposal specifies declared content scope. The pinned external implementation has residual identity gaps for no-path dispatches and explicit evidence. |
-| Rationale | Receipts belong to the review workflow; molt has no decision or Run entity to attach them to, and adding one would expand the kernel's business surface. |
-| Trade-off | Split authority: the audit is merged here and the tool remains external. The audit pins a source snapshot for comparison. The proposed migration uses schema v4 and retains legacy rows as `LEGACY_HEAD_V1`. |
-| Consequence | The E1–E8 table identifies the inspected tool snapshot and labels the proposed resolution approval-pending. See the [merged F09 audit](../research/evidence-receipt-lifecycle-audit.md). |
-| Evidence | `docs/recovery/architecture-understanding-register.md:75`, `:87-89`; `docs/recovery/implementation-documentation-audit.md:32-33`; `feisama-base@5221491 scripts/opencode-digest:178-179`, `:278`. |
-
 ### g. M3 stays `ready_for_independent_trial`
 
 | Field | Content |
@@ -214,10 +200,23 @@ The following are not decisions and must not be cited as such.
    (`docs/operations/harness-adapters.md:352-357`); whether to gate recovery on verified
    capability rows is unresolved.
 4. **Evidence-receipt migration.** Adopting the external v4 schema and migrating v3 rows is
-   an open cross-repository action.
+   an open cross-repository action. See the [approval-pending proposal](#f-proposed-external-content-scoped-receipt-identity-approval-pending).
 5. **C-1 evidence scope.** ADR-0028 awaits a maintainer ruling on the observer and narrowing
    routes. C-1 remains unmet, Phase 1 remains in progress, and native capability evidence
    retains its recorded bounds. [Draft ADR-0028](../decisions/0028-c1-native-evidence-scope.md)
+
+### f. Proposed external content-scoped receipt identity (approval pending)
+
+| Field | Content |
+| --- | --- |
+| Context | A separate digest tool records review dispatches and acceptances. Its receipts were bound to HEAD and absolute paths, so identity could not be reproduced after HEAD moved. |
+| Problem | A receipt whose identity changes when HEAD advances cannot be reconciled, and the tool lives in another repository. |
+| Alternatives | (i) keep HEAD-based identity and re-derive on demand; (ii) content-scoped identity (`CONTENT_V1`) in the same external tool; (iii) move the receipt lifecycle into molt. |
+| Proposed decision | (ii). The F09 proposal specifies declared content scope. The pinned external snapshot still has identity gaps for no-path dispatches and explicit evidence. Acceptance of an external implementation of the proposed contract remains pending. |
+| Rationale | Receipts belong to the review workflow; molt has no decision or Run entity to attach them to, and adding one would expand the kernel's business surface. |
+| Trade-off | Split authority: the audit is merged here and the tool remains external. The audit pins a source snapshot for comparison. The proposed migration uses schema v4 and retains legacy rows as `LEGACY_HEAD_V1`. |
+| Consequence | The E1–E8 table identifies the inspected tool snapshot and labels the proposed resolution approval-pending. See the [merged F09 audit](../research/evidence-receipt-lifecycle-audit.md). |
+| Evidence | `docs/recovery/architecture-understanding-register.md:59-60`, `:89-92`; `docs/recovery/implementation-documentation-audit.md:32-33`; `feisama-base@5221491 scripts/opencode-digest:178-179`, `:278`. |
 
 ## How to add a decision
 

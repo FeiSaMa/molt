@@ -91,7 +91,6 @@ The participant record and the ADR-0028 ruling are separate dependencies.
 | V8R-06 | `docs/roadmap/long-term-architecture.md` (append only) |
 | V8R-07 | PR review requests and merge actions |
 | V8R-08 | Ledger location held by the maintainer |
-| V8R-13 | New ADR file under `docs/decisions/` |
 
 ## Human-decision-required
 
