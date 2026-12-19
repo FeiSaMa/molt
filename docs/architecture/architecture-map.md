@@ -106,12 +106,11 @@ the expected generation and branch head are compared in Python before publicatio
 (`molt/versioning.py:386-390`). This split is the source of the "no generation CAS
 in kernel" limitation below.
 
-**Dependency direction.** Shell and adapter code may import `core`, never the reverse
-(`AGENTS.md` §三). The
-enforced slice of that rule covers only `molt/core`: `doctor --deps` walks
-`molt/core` and nothing else (`molt/cli.py:135-161,198-216`). `adapters/` is outside
-that check, and its absolute imports are recorded as anomalies in the
-[module dependency map](module-dependency-map.md#anomalies).
+**Dependency direction.** The historical shell/adapter rule in `AGENTS.md` §三
+allows imports toward `core`. Current harness adapters under `adapters/` cross
+the molt boundary via the public CLI. The blocking static check added in #95
+(`cd2598b`) complements `doctor --deps`, which walks `molt/core`. See
+[dependency checks](module-dependency-map.md#policy-check-coverage).
 
 **TUI boundary.** The TUI never opens the kernel socket. Its Versions panel spawns
 `molt version` (`crates/molt-tui/src/version_workspace.rs:296`) and the Python broker

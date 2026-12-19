@@ -482,6 +482,7 @@ repository, so no local test path exists.
 No implementation. The lifecycle is defined in
 [run contract](../research/run-contract.md):60-66 and is explicitly a research draft whose
 fields, encoding, storage, and API are undecided (`run-contract.md:3`).
+[Draft ADR-0029](../decisions/0029-run-snapshot-binding.md) proposes the binding semantics and awaits formal ruling.
 
 | State | Meaning | Where |
 | --- | --- | --- |
@@ -517,38 +518,24 @@ claim (`run-contract.md:70`, `:82`).
 
 ## SM11 — F08 seal / partial tail (synthetic only)
 
-**No runtime.** The reference checker exists only at commit `870f18b` on branch
-`feat/f11-f08-plan-integrity` (`tests/f08_integrity_reference.py`, 185 lines, docstring:
-"Offline-only synthetic reference checks"). It is not imported by `molt/` or `crates/`.
+**Scope.** #91 (`c07cf80`) merged `tests/f08_integrity_reference.py` and
+`tests/test_f08_evidence_integrity.py`. The reference evaluates supplied synthetic
+inputs. [F08 design](../research/f08-plan-integrity-design.md)
 
-| State | Meaning | Where |
+| Check | Meaning | Where |
 | --- | --- | --- |
-| `sealed` | canonical manifest digest matches the recorded seal | `tests/f08_integrity_reference.py:16-18` |
-| `partial_tail` | a required evidence file is missing at the tail | `tests/f08_integrity_reference.py:14-18` (`REQUIRED` tuple) |
-| `secret_rejected` | a `SECRET:`/`CANARY:` value appears in evidence | `tests/f08_integrity_reference.py:24-27` |
+| Seal frame and final digest | Classify framing, identity, and digest match | `parse_seal_frame`, `check_final_seal_digest` |
+| Evidence closure | Check the declared members and receipt bindings | `closure` |
+| Partial tail | Classify a supplied record as incomplete, bytes-only, complete, or contradicted by its digest | `partial_tail` |
 
-| From → to | Trigger | Owner | Persistence write |
-| --- | --- | --- | --- |
-| sealed → partial_tail | a required file disappears | reference checker | none |
-| any → secret_rejected | secret marker in a manifest | reference checker | none |
+**Persistence boundary.** Publication and interruption are fixture classifications.
+`interrupt_publication` returns a verdict and copies the supplied survivors without backfill.
+The checker has no production persistence or recovery path.
 
-**Persistence boundary.** None: the checker reads files and returns a verdict. It creates no
-durable state.
+**Tests.** The merged offline suite exercises synthetic evidence integrity. Runtime observer
+calibration and custody remain open.
 
-**Illegal transitions.** A `sealed` verdict with a missing required file is excluded because
-the required set is fixed at `tests/f08_integrity_reference.py:14-18`; a secret marker is
-rejected before canonicalisation (`:24-27`).
-
-**Failure states.** `partial_tail` and `secret_rejected` are verdicts, not persisted states;
-the evidence files are left unchanged.
-
-**Recovery.** None. The checker is re-run; there is no state to recover and no repair path.
-
-**Tests.** The reference file contains its own checks; the branch claims 17 tests. None was
-executed against the baseline. See the audit row for F08:
-`docs/recovery/implementation-documentation-audit.md:34`.
-
-**Status:** `DESIGN_ONLY` (synthetic reference, not runtime). **Tier:** SELF-REPORTED.
+**Status:** `DESIGN_ONLY` for runtime. **Tier:** SOURCE-READ for the merged fixture code.
 
 ## Reconciliation
 
@@ -568,8 +555,8 @@ ordering). This is the boundary stated in [architecture map](architecture-map.md
 [architecture](../architecture.md):44-52.
 
 **SM9, SM10, and SM11 have no owner in this repository.** SM9 lives in another repository;
-SM10 is an unimplemented design; SM11 is a branch-only synthetic reference. None may be
-cited as a molt state machine that a reader can inspect at baseline.
+SM10 is an unimplemented design; SM11 is an in-tree offline synthetic reference.
+All three are outside the production state machine.
 
 ## Empty cells
 

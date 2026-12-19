@@ -246,16 +246,22 @@ evidence for one of them.
    state root, not a hardware or operator identity (`state.rs:598-610`). A checkpoint proves
    "this prefix existed in a state with this id at export time" to a party that trusts the
    exporter, and nothing more.
-3. **Seals are synthetic-only.** The F08 integrity reference lives on a branch and reads
-   files; it produces a verdict, not a signed seal, and nothing in the runtime calls it
-   (`tests/f08_integrity_reference.py` at `870f18b`). Any "sealed" claim is a claim about a
-   synthetic artefact.
+3. **Seals are synthetic-only.** #91 (`c07cf80`) merged the F08 test reference,
+   which evaluates synthetic inputs and has no runtime caller. [F08 design](../research/f08-plan-integrity-design.md)
+   bounds the checks to offline integrity and leaves observer calibration open.
 4. **Local idempotency is not external exactly-once.** The kernel can guarantee that one
    request ID yields one generation. It cannot guarantee that an external system executed the
    corresponding action once; local state and external systems share no atomic transaction
    (`docs/operations/kernel-cli.md:39-40`;
    [external integration](../operations/external-integration.md):49). A rollback likewise
    does not cancel an external action.
+
+## Adapter CLI boundary
+
+#95 (`cd2598b`) adds a blocking static check for molt imports, Unix/kernel socket use,
+and broker-state references, with a scoped network allowance for named L3 files.
+Its scope is statically detectable source patterns. C-3 also requires evidence about
+modification of the integrated party’s code. **Tier:** SOURCE-READ. [CI coverage](../operations/ci-test-module-coverage.md)
 
 ## Gap summary
 

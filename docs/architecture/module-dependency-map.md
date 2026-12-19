@@ -25,7 +25,11 @@ Three checks produced this map, all read-only.
 2. **Policy checks.** `molt/cli.py:135-161` (`core_import_violations`) and
    `molt/cli.py:185-195` (`repo_policy_missing`) were executed in-process; both
    returned an empty list. The dependency check also runs in CI and exits 0 there
-   (`.github/workflows/ci.yml:75`). It covers `molt/core/**` only; the repo-policy
+   (`.github/workflows/ci.yml:75`).
+
+#95 (`cd2598b`) adds a separate static adapter check in the blocking `full-suite` job.
+It checks statically detectable molt imports, Unix/kernel socket use and broker-state
+references, with a scoped network allowance for named L3 files. See [CI coverage](../operations/ci-test-module-coverage.md). It covers `molt/core/**` only; the repo-policy
    check verifies file presence, not edges.
 3. **Process edges.** `rg` located every `subprocess`, `os.execv`, and socket
    construction site, because process edges do not appear in the AST graph.
@@ -220,7 +224,7 @@ running server.
 
 ## Policy check coverage
 
-`doctor --deps` is the only automated dependency check. Its implementation walks
+`doctor --deps` walks
 `molt/core` (`molt/cli.py:139`) and asserts stdlib plus `molt.core.*`
 (`molt/cli.py:137-160`). It does not inspect `molt/*.py`, does not inspect
 `adapters/`, and does not detect the six anomalies above. `doctor --repo-policy`
