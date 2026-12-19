@@ -1,7 +1,7 @@
 # Future Research Backlog
 
-as_of: 2026-12-13
-baseline: dae1f6f
+as_of: 2026-12-19
+baseline: bff5eb6
 scope: Deferred research tracks that are explicitly out of Phase 1 scope, each gated by a phase it may not start before.
 does_not_own: Gate text — [long-term-architecture.md](../../docs/roadmap/long-term-architecture.md); current status — [docs/roadmap.md](../../docs/roadmap.md); phase index — [ROADMAP.md](../ROADMAP.md); Phase 1 exit work — [phase-1-backlog.md](phase-1-backlog.md).
 
@@ -18,27 +18,27 @@ This file holds work that is real, recorded, and unauthorized. Nothing here is a
 
 ## F07 runtime isolation
 
-F07 is design-only at `dae1f6f`: no code, no privileged namespace probe. Any probe touches the host namespace boundary and requires separate authorization.
+The [F07 Stage B plan](../../docs/research/f07-stage-b-plan.md) merged in #92 (`bff5eb6`) with a synthetic, offline acceptance ceiling of PARTIAL / BLOCKED-by-design. Privileged namespace probes still require separate authorization.
 
 | ID | Title | Description | Rationale | Priority | Status | Estimate | Dependencies | Deliverable | Acceptance criteria | Evidence | Next action | not_before |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| V8R-31 | F07 privileged namespace probes D3/D6 | Design and, if authorized, run privileged namespace probes covering the D3 and D6 isolation questions. | Owner goal: deferred research track F07. Isolation claims cannot be made from unprivileged observation alone. | P2 | DEFERRED | L | Phase 2 entry; separate privilege authorization | Probe design plus an authorization request; results only if approved. | Design distinguishes privileged from unprivileged evidence; no probe runs without its own approval record; results name kernel, cgroup, and namespace configuration. | SOURCE-READ · [assessment §F07/F08](../../docs/recovery/v7-architecture-integration-assessment.md#relationship-to-f07f08-design-only-no-code) | Nothing until Phase 2 entry; then draft the design only. | Phase 2 |
+| V8R-31 | F07 privileged namespace probes D3/D6 | Design and, if authorized, run privileged namespace probes covering the D3 and D6 isolation questions. | Owner goal: deferred research track F07. Isolation claims cannot be made from unprivileged observation alone. | P2 | DEFERRED | L | Phase 2 entry; separate privilege authorization | Probe design plus an authorization request; results only if approved. | Design distinguishes privileged from unprivileged evidence; no probe runs without its own approval record; results name kernel, cgroup, and namespace configuration. | SOURCE-READ · [F07 Stage B plan](../../docs/research/f07-stage-b-plan.md) | Nothing until Phase 2 entry; then draft the design only. | Phase 2 |
 
 ## F08 execution observer
 
-F08 is design-only. It is the candidate answer to the missing descendant observer, but no launcher or observer exists in the repository.
+#91 (`c07cf80`) merged the [F08 design](../../docs/research/f08-plan-integrity-design.md) and offline synthetic checks. Launcher and observer implementation, runtime validation, and calibration remain deferred.
 
 | ID | Title | Description | Rationale | Priority | Status | Estimate | Dependencies | Deliverable | Acceptance criteria | Evidence | Next action | not_before |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| V8R-32 | F08 runtime separation/launcher | Research a runtime separation and launcher design that could host a syscall-level descendant observer without the `clone3` entry-snapshot race. | Owner goal: deferred research track F08. The observer gap blocks native L3 evidence; F08 is the recorded design candidate. | P2 | DEFERRED | L | Phase 2 entry; V8R-12 context | Design note covering launcher boundary, observer attach point, and failure semantics. | Note states where the observer attaches, what it can prove, and what it cannot; addresses the entry-snapshot race explicitly; no implementation. | SOURCE-READ · [assessment §F07/F08](../../docs/recovery/v7-architecture-integration-assessment.md#relationship-to-f07f08-design-only-no-code); [observer requirements](../../docs/operations/l3-observer-requirements.md) | Nothing until Phase 2 entry. | Phase 2 |
+| V8R-32 | F08 runtime separation/launcher | Research a runtime separation and launcher design that could host a syscall-level descendant observer without the `clone3` entry-snapshot race. | Owner goal: deferred research track F08. The observer gap blocks native L3 evidence; F08 is the recorded design candidate. | P2 | DEFERRED | L | Phase 2 entry; V8R-12 context | Design note covering launcher boundary, observer attach point, and failure semantics. | Note states where the observer attaches, what it can prove, and what it cannot; addresses the entry-snapshot race explicitly; no implementation. | SOURCE-READ · [F08 design](../../docs/research/f08-plan-integrity-design.md); [observer requirements](../../docs/operations/l3-observer-requirements.md) | Nothing until Phase 2 entry. | Phase 2 |
 
 ## F12 evidence contract
 
-F12 is design-only. The evidence contract for runtime records is not implemented, and no runtime evidence is produced today.
+The [F12 v2 design](../../docs/research/runtime-evidence-contract-v2.md) merged in #90 (`6ddda10`). Contract implementation and production of runtime evidence remain deferred.
 
 | ID | Title | Description | Rationale | Priority | Status | Estimate | Dependencies | Deliverable | Acceptance criteria | Evidence | Next action | not_before |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| V8R-33 | F12 runtime-evidence implementation | Implement the runtime-evidence contract once the evidence layer has an agreed shape. | Owner goal: deferred research track F12. Runtime evidence is a Phase 3 concern; implementing it earlier would fix a shape before evaluation semantics exist. | P3 | DEFERRED | L | Phase 3 entry; M6 evidence semantics | Implementation bound to the M6 evidence semantics. | Contract states provenance and recomputation rules; storage does not imply trust; no runtime evidence claimed before the producing runtime exists. | SOURCE-READ · [closure §F12 + dangling citations](../../docs/recovery/v7-delivery-closure.md#f12--dangling-citations) | Nothing until Phase 3 entry. | Phase 3 |
+| V8R-33 | F12 runtime-evidence implementation | Implement the runtime-evidence contract once the evidence layer has an agreed shape. | Owner goal: deferred research track F12. Runtime evidence is a Phase 3 concern; implementing it earlier would fix a shape before evaluation semantics exist. | P3 | DEFERRED | L | Phase 3 entry; M6 evidence semantics | Implementation bound to the M6 evidence semantics. | Contract states provenance and recomputation rules; storage does not imply trust; no runtime evidence claimed before the producing runtime exists. | SOURCE-READ · [F12 v2 design](../../docs/research/runtime-evidence-contract-v2.md) | Nothing until Phase 3 entry. | Phase 3 |
 
 ## F09 tooling residuals
 
@@ -46,7 +46,7 @@ F09's code lives outside this repository. The residual is a tooling identity bug
 
 | ID | Title | Description | Rationale | Priority | Status | Estimate | Dependencies | Deliverable | Acceptance criteria | Evidence | Next action | not_before |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| V8R-34 | F09 `--evidence` content-scoped identity fix | Fix the `--evidence` identity so it is scoped to content rather than to a path or invocation, in the external repository that owns the code. | Owner goal: deferred research track F09. The defect is real but cross-repo; it cannot be fixed from this tree. | P3 | DEFERRED | M | Phase 2 entry; external repo authorization | Change in the owning repository, with this repo recording the decision and the reference. | Identity derivation is content-scoped and documented; the owning repo's tests cover the change; this repo links the fix rather than duplicating the code. | SOURCE-READ · [closure §F09 cross-repo analysis](../../docs/recovery/v7-delivery-closure.md#f09-cross-repo-analysis) | Nothing until Phase 2 entry; then request authorization in the owning repo. | Phase 2 |
+| V8R-34 | F09 `--evidence` content-scoped identity fix | Fix the `--evidence` identity so it is scoped to content rather than to a path or invocation, in the external repository that owns the code. | Owner goal: deferred research track F09. The defect is real but cross-repo; it cannot be fixed from this tree. | P3 | DEFERRED | M | Phase 2 entry; external repo authorization | Change in the owning repository, with this repo recording the decision and the reference. | Identity derivation is content-scoped and documented; the owning repo's tests cover the change; this repo links the fix rather than duplicating the code. | SOURCE-READ · [F09 receipt audit](../../docs/research/evidence-receipt-lifecycle-audit.md) | Nothing until Phase 2 entry; then request authorization in the owning repo. | Phase 2 |
 
 ## Kernel scaling/GC
 

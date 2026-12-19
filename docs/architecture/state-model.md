@@ -1,8 +1,9 @@
 ---
 as_of: 2026-12-13
 baseline: "dae1f6f7ac7336fdf2c66e12c5653a40a64af53f"
-method: "Read every cited function at baseline and separate stored state from computed predicates. A machine is listed only when the baseline contains the code (or the out-of-repo artifact) that writes its states. For each transition the table names the function that performs it and the write that makes it durable; a transition with no durable write is labelled as visibility-only. State names are this document's labels, not identifiers in the code."
-scope: "Eleven state machines that hold or publish molt state: workspace edit session, generation/branch pointer, kernel transaction journal, unknown-result recovery, tree slot publication, project mode, project drafts, adapter dispatch claim, external evidence receipt, the M4 Run binding design, and the synthetic F08 seal reference."
+post_baseline_reconciliation: "2026-12-19 / bff5eb6. Limited to the merged F09 audit citations, Run binding semantics accepted 2026-12-19 (ADR-0029; draft merged in #97), the F08 synthetic reference (#91), and the corresponding scope and test summaries. Original runtime observations retain the 2026-12-13 audit basis."
+method: "The original audit traced cited functions and external artifacts, separating stored state from computed predicates. Transition tables name the function and any durable write. External, proposed, and synthetic cases state their evidence scope separately."
+scope: "Eleven entries covering workspace edit sessions, generation/branch pointers, the kernel transaction journal, unknown-result recovery, tree slot publication, project mode, project drafts, adapter dispatch claims, external evidence receipts, the M4 Run binding design, and the synthetic F08 seal reference."
 does_not_own:
   - "Phase gates, thresholds, and phase status → [long-term architecture](../roadmap/long-term-architecture.md)"
   - "Dated audit and status records → [recovery records](../recovery/)"
@@ -22,8 +23,7 @@ Two distinctions govern every table below.
    death. A *computed* condition is derived at read time and has no durable representation.
    Conflating the two produces false recovery claims, because a computed condition cannot
    be reconciled after a crash. The same split is made for the external receipt tool in the
-   F09 audit, `origin/feat/f09-receipt-lifecycle:docs/research/evidence-receipt-lifecycle-audit.md:55-72`
-   ("State model: computed values versus stored state").
+   [F09 audit's state model](../research/evidence-receipt-lifecycle-audit.md#2-state-model-computed-values-versus-stored-state).
 2. **Kernel versus application.** A kernel state is one whose transition writes a file under
    the kernel state root and is performed under the writer lock
    (`crates/molt-kernel/src/log.rs:29-41`). Everything under `molt/` and `adapters/` is an
@@ -36,9 +36,7 @@ without a directory mean `crates/molt-kernel/src/<name>`; `ipc_e2e.rs` means
 `crates/molt-kernel/tests/ipc_e2e.rs`; `claim.py` means `adapters/conformance/claim.py`;
 `orchestrator.py`, `record.py`, and `transport.py` mean `adapters/opencode/<name>` unless the
 sentence names the codex adapter; `run-contract.md` means `docs/research/run-contract.md`;
-`opencode-digest` means `feisama-base@5221491 scripts/opencode-digest`;
-`evidence-receipt-lifecycle-audit.md` means
-`origin/feat/f09-receipt-lifecycle:docs/research/evidence-receipt-lifecycle-audit.md`. Every
+`opencode-digest` means `feisama-base@5221491 scripts/opencode-digest`. Every
 shorthand expands to one file, so each citation is a single `path:line`.
 
 Status tokens use the closed vocabulary; `IMPLEMENTED` means the transition code exists and
@@ -443,8 +441,8 @@ design, not a missing feature. **Tier:** SOURCE-READ + EXECUTED.
 
 ## SM9 — Evidence receipt (external)
 
-**No owner in this repository.** The lifecycle belongs to `scripts/opencode-digest` in
-`feisama-base` at commit `5221491`, not to molt. States are computed from columns of a
+**External implementation.** This section describes `scripts/opencode-digest` in
+`feisama-base` at commit `5221491`. States are computed from columns of a
 sqlite `dispatch` row: `revoked` if `revoked`, else `accepted` if `receipt`, else `bound` if
 `session`, else `unbound` (`feisama-base@5221491 scripts/opencode-digest:178-179`).
 
@@ -468,12 +466,12 @@ sqlite `dispatch` row: `revoked` if `revoked`, else `accepted` if `receipt`, els
 is refused (`opencode-digest:298-299`, `:145-148`). `status` is the recovery entry point by design.
 
 **Failure states.** `accepted` with a lost output is recovered through `status`; there is no
-receipt for a commit failure because commit is not a gate (F09 audit, `evidence-receipt-lifecycle-audit.md:95-108`, rows E5/E6).
+receipt for a commit failure because commit is not a gate (rows E5/E6 in the
+[F09 audit](../research/evidence-receipt-lifecycle-audit.md#4-e1e8-invariant-results-and-proposed-resolution-approval-pending)).
 
 **Recovery.** Status-first; never re-mint a ticket for an existing stage/revision.
 
-**Tests.** 25 tests are claimed at the external commit; none was re-run here. Not in this
-repository, so no local test path exists.
+**Tests.** The reported 25 tests are external to molt and were not rerun here.
 
 **Status:** `UNVERIFIED`. **Tier:** SELF-REPORTED.
 
@@ -482,6 +480,7 @@ repository, so no local test path exists.
 No implementation. The lifecycle is defined in
 [run contract](../research/run-contract.md):60-66 and is explicitly a research draft whose
 fields, encoding, storage, and API are undecided (`run-contract.md:3`).
+[ADR-0029](../decisions/0029-run-snapshot-binding.md) has accepted the minimum binding semantics: a Run binds to one definite committed Snapshot, the binding does not drift with the active pointer, and its initial binding fact is independently reviewable. Run binding remains unimplemented; fields, encoding, storage, and API remain open for M4.
 
 | State | Meaning | Where |
 | --- | --- | --- |
@@ -517,38 +516,24 @@ claim (`run-contract.md:70`, `:82`).
 
 ## SM11 — F08 seal / partial tail (synthetic only)
 
-**No runtime.** The reference checker exists only at commit `870f18b` on branch
-`feat/f11-f08-plan-integrity` (`tests/f08_integrity_reference.py`, 185 lines, docstring:
-"Offline-only synthetic reference checks"). It is not imported by `molt/` or `crates/`.
+**Scope.** #91 (`c07cf80`) merged `tests/f08_integrity_reference.py` and
+`tests/test_f08_evidence_integrity.py`. The reference evaluates supplied synthetic
+inputs. [F08 design](../research/f08-plan-integrity-design.md)
 
-| State | Meaning | Where |
+| Check | Meaning | Where |
 | --- | --- | --- |
-| `sealed` | canonical manifest digest matches the recorded seal | `tests/f08_integrity_reference.py:16-18` |
-| `partial_tail` | a required evidence file is missing at the tail | `tests/f08_integrity_reference.py:14-18` (`REQUIRED` tuple) |
-| `secret_rejected` | a `SECRET:`/`CANARY:` value appears in evidence | `tests/f08_integrity_reference.py:24-27` |
+| Seal frame and final digest | Classify framing, identity, and digest match | `parse_seal_frame`, `check_final_seal_digest` |
+| Evidence closure | Check the declared members and receipt bindings | `closure` |
+| Partial tail | Classify a supplied record as incomplete, bytes-only, complete, or contradicted by its digest | `partial_tail` |
 
-| From → to | Trigger | Owner | Persistence write |
-| --- | --- | --- | --- |
-| sealed → partial_tail | a required file disappears | reference checker | none |
-| any → secret_rejected | secret marker in a manifest | reference checker | none |
+**Persistence boundary.** Publication and interruption are fixture classifications.
+`interrupt_publication` returns a verdict and copies the supplied survivors without backfill.
+The checker has no production persistence or recovery path.
 
-**Persistence boundary.** None: the checker reads files and returns a verdict. It creates no
-durable state.
+**Tests.** [The merged offline suite](../../tests/test_f08_evidence_integrity.py) exercises
+synthetic evidence integrity. Runtime observer calibration and custody remain open.
 
-**Illegal transitions.** A `sealed` verdict with a missing required file is excluded because
-the required set is fixed at `tests/f08_integrity_reference.py:14-18`; a secret marker is
-rejected before canonicalisation (`:24-27`).
-
-**Failure states.** `partial_tail` and `secret_rejected` are verdicts, not persisted states;
-the evidence files are left unchanged.
-
-**Recovery.** None. The checker is re-run; there is no state to recover and no repair path.
-
-**Tests.** The reference file contains its own checks; the branch claims 17 tests. None was
-executed against the baseline. See the audit row for F08:
-`docs/recovery/implementation-documentation-audit.md:34`.
-
-**Status:** `DESIGN_ONLY` (synthetic reference, not runtime). **Tier:** SELF-REPORTED.
+**Status:** `DESIGN_ONLY` for runtime. **Tier:** SOURCE-READ for the merged fixture code.
 
 ## Reconciliation
 
@@ -567,13 +552,12 @@ as kernel states, and a kernel commit does not imply their transition completed 
 ordering). This is the boundary stated in [architecture map](architecture-map.md) and
 [architecture](../architecture.md):44-52.
 
-**SM9, SM10, and SM11 have no owner in this repository.** SM9 lives in another repository;
-SM10 is an unimplemented design; SM11 is a branch-only synthetic reference. None may be
-cited as a molt state machine that a reader can inspect at baseline.
+**SM9, SM10, and SM11 have no production implementation in molt.** The external digest
+tool owns SM9, SM10 is an accepted semantic design without implementation (ADR-0029), and the in-tree SM11 reference runs in offline tests.
 
 ## Empty cells
 
-The following cells are blank on purpose, not overlooked: SM4 and SM10 have no persistence
-write because neither holds durable state; SM9 and SM11 have no in-repo test path because
-neither is executed from this repository; SM5 has no recovery behaviour because no code
-reclaims or repairs tree slots.
+SM4 and SM10 have no persistence write because neither holds durable state. SM9 has an
+external test path only. SM11 has an in-repo offline synthetic test path
+(`tests/test_f08_evidence_integrity.py`) and no production runtime path. SM5 has no
+recovery behaviour because no code reclaims or repairs tree slots.

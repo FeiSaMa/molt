@@ -1,8 +1,8 @@
 ---
-as_of: 2026-12-13
-baseline: "dae1f6f7ac7336fdf2c66e12c5653a40a64af53f"
-method: "Read every file under docs/decisions/ and the code each one cites. A decision is recorded only if a file states it; behaviour that the code fixes but no ADR states is listed separately with the evidence that fixes it. Git history was read to explain numbering gaps, not to infer intent."
-scope: "The twelve accepted or draft ADRs present at baseline, the competition-era ADRs removed before baseline, seven decisions implied by code but never recorded, and the decisions still open."
+as_of: 2026-12-19
+baseline: "bff5eb6365c00b2e3b87515f423a8190610723f0"
+method: "The 2026-12-13 audit at dae1f6f read the ADRs and their cited code, and used history to explain numbering gaps. The 2026-12-19 source reconciliation at bff5eb6 updates the affected entries from the merged #88–#97 changes and checks their status and scope. The original audit still supplies the rest of the entries. Runtime and external implementation acceptance were outside the reconciliation."
+scope: "The fourteen ADRs present at bff5eb6, v7 and v8 delivery decisions, retired competition-era ADRs, six decisions implied by code, and open proposals."
 does_not_own:
   - "State transitions and persistence boundaries → [state model](state-model.md)"
   - "Invariant statements and test gaps → [invariant map](invariant-map.md)"
@@ -17,10 +17,9 @@ does_not_own:
 Two failure modes motivate this file. The first is a decision that exists only in code: the
 behaviour is fixed, tests depend on it, but no ADR states it, so a later change has no
 recorded rationale to weigh. The second is a decision that exists only in a document but not
-in code: a reader cites it as if it were implemented. The ADR index below keeps the first
-case visible by listing what each accepted ADR actually decides; the unrecorded-decisions
-section keeps the second case visible by naming the behaviour the code fixes with no ADR
-behind it.
+in code: a reader cites it as if it were implemented. The unrecorded-decisions section
+traces behaviour fixed by code to its evidence. The ADR index records document status
+and implementation status, and Open decisions tracks proposals still awaiting a ruling.
 
 The rule applied throughout: a decision is *recorded* when a file under `docs/decisions/`
 states it. An inference from code is labelled as such.
@@ -31,7 +30,7 @@ states it. An inference from code is labelled as such.
 
 ## ADR index
 
-All twelve files present at baseline, in numeric order. "Recorded status" is the status the
+All fourteen files present at baseline, in numeric order. "Recorded status" is the status the
 ADR states; "implementation token" is the closed-set assessment of what the code does.
 
 | ADR | Decision (one line) | Recorded status | Implementation token |
@@ -48,6 +47,8 @@ ADR states; "implementation token" is the closed-set assessment of what the code
 | [0025](../decisions/0025-config-dag-routing.md) | Unified config model, config tree, and automatic routing | Draft | `UNVERIFIED` (no config DAG or routing) |
 | [0026](../decisions/0026-cross-request-id-dedup.md) | Deduplicate commit intent by `(manifest_hash, ts)` across request IDs | Accepted | `IMPLEMENTED` |
 | [0027](../decisions/0027-project-mode-and-advise.md) | Project-level policy, deterministic advise, save-mode routing, sidecar, draft/promote | Draft (local core implemented; kernel extension, GC, independent trial remain) | `PARTIAL` |
+| [0028](../decisions/0028-c1-native-evidence-scope.md) | C-1 native-observer and bounded-narrowing route decision | Accepted (2026-12-19, maintainer B2 ruling; draft merged in #96, `eda6e73`) | `UNVERIFIED` (C-1 unmet; qualified native evidence unavailable) |
+| [0029](../decisions/0029-run-snapshot-binding.md) | Fixed Snapshot identity at Run start and independent review of the initial binding | Accepted (2026-12-19, revised per five review items; draft merged in #97, `4d4293f`) | `UNVERIFIED` (Run binding unimplemented; M4 fields, encoding, storage, and API open) |
 
 The statuses above are the ADRs' own; the implementation tokens are this audit's and are not
 ADR amendments.
@@ -137,19 +138,6 @@ it, and where it is visible. None of these has an ADR.
 | Consequence | Any "adapter works with the real harness" claim is bounded by the synthetic fixture evidence tier (`docs/operations/adapter-v0-contract.md:131`). |
 | Evidence | `docs/operations/adapter-v0-contract.md:12-14`, `:111`, `:131`. |
 
-### f. Evidence-receipt identity is content-scoped and lives outside molt
-
-| Field | Content |
-| --- | --- |
-| Context | A separate digest tool records review dispatches and acceptances. Its receipts were bound to HEAD and absolute paths, so identity could not be reproduced after HEAD moved. |
-| Problem | A receipt whose identity changes when HEAD advances cannot be reconciled, and the tool lives in another repository. |
-| Alternatives | (i) keep HEAD-based identity and re-derive on demand; (ii) content-scoped identity (`CONTENT_V1`) in the same external tool; (iii) move the receipt lifecycle into molt. |
-| Decision | (ii). Identity becomes content-scoped with a declared scope and an explicit residual for no-path dispatches; the lifecycle stays in `scripts/opencode-digest` (`feisama-base@5221491`). |
-| Rationale | Receipts belong to the review workflow; molt has no decision or Run entity to attach them to, and adding one would expand the kernel's business surface. |
-| Trade-off | Split authority: the design is discussed on a molt branch, the behaviour is in another repository, and neither is verified here. Migration from schema v3 to v4 is required, and legacy rows must stay `LEGACY_HEAD_V1`. |
-| Consequence | Every F09 claim in molt documentation is `SELF-REPORTED`; the audit's own E1-E8 table is the only statement of what is enforced (`origin/feat/f09-receipt-lifecycle:docs/research/evidence-receipt-lifecycle-audit.md:95-108`). |
-| Evidence | `docs/recovery/architecture-understanding-register.md:75`, `:87-89`; `docs/recovery/implementation-documentation-audit.md:32-33`; `feisama-base@5221491 scripts/opencode-digest:178-179`, `:278`. |
-
 ### g. M3 stays `ready_for_independent_trial`
 
 | Field | Content |
@@ -176,18 +164,35 @@ it, and where it is visible. None of these has an ADR.
 - **Superseded in scope, retained as history**: 0002 and 0015 are still the protocol and
   kernel authorities, but the v1 *product* surface they describe is retired by 0019.
 - **Archived**: 0024 (memory system) is marked archived and has no implementation.
-- **Draft, partially delivered**: 0020, 0022, 0027. Draft, not delivered: 0021, 0023, 0025.
+- **Draft, partially delivered**: 0020, 0022, 0027. Draft, not delivered: 0021, 0023, 0025. ADRs 0028 and 0029 are accepted; their implementation/evidence status remains as recorded in the index.
 - **Retained as a design record**: 0018, whose v1 conventions are superseded by 0019 while
   its snapshot/branch example remains the basis of the version workflow.
 
+## v7 and v8 delivery decisions
+
+| Merge | Recorded outcome |
+| --- | --- |
+| #88 `a8c4416` | F09 source-pinned receipt audit and proposed content-scoped identity. Implementation and migration belong to the external tool. [Audit](../research/evidence-receipt-lifecycle-audit.md) |
+| #89 `c342f96` | Append-only ledger with a dated erratum distinguishing delivery, run verification, and acceptance. [Ledger](../research/v7-run-ledger.md) |
+| #90 `6ddda10` | F12 runtime evidence v2 design. Ownership key and namespace rules await review. [Design](../research/runtime-evidence-contract-v2.md) |
+| #91 `c07cf80` | F08 offline synthetic integrity checks merged. Observer calibration and runtime custody are still unverified. [Design](../research/f08-plan-integrity-design.md) |
+| #92 `bff5eb6` | F07 B2 reconciliation and Stage B design, with inert prep tests omitted. Stage B remains PARTIAL / BLOCKED-by-design. [Plan](../research/f07-stage-b-plan.md) |
+| #94 `ece5f32` | Maintainer-held ledger reference, 19-module classification, and blocking full-suite tree run with controlled versions report-only. [CI coverage](../operations/ci-test-module-coverage.md) |
+| #95 `cd2598b` | Blocking static adapter isolation check with a scoped L3 network exception. [CI coverage](../operations/ci-test-module-coverage.md) |
+| #96 `eda6e73` | Draft ADR-0028 merged (C-1 narrowing routes). Maintainer B2 ruling recorded 2026-12-19: C-1 remains unmet and no observer probing is authorized. [ADR-0028](../decisions/0028-c1-native-evidence-scope.md) |
+| #97 `4d4293f` | Draft ADR-0029 merged (minimum Run–Snapshot binding semantics). Revised per five review items and accepted 2026-12-19; implementation and M4 representation decisions remain open. [ADR-0029](../decisions/0029-run-snapshot-binding.md) |
+
+The local history records all five v7 merges. It records review-related corrections, with named
+non-author approval for each PR still unverified from this checkout. The [task backlog](../../project-management/tasks/phase-1-backlog.md)
+tracks the outstanding acceptance checks.
+
 ## Open decisions
 
-The following are not decisions and must not be cited as such.
+The following record what remains open or is not a decision. Where an ADR has been accepted, only its accepted scope is a decision; the open remainder below must not be cited as decided.
 
-1. **M4 Run Contract.** `docs/research/run-contract.md` is a research draft whose fields,
-   encoding, storage, and API are undecided (`run-contract.md:3`). It is not recorded here as
-   a decision; it is open. Its invariants are mapped, with their gaps, in the
-   [invariant map](invariant-map.md#run-contract-r1-r16).
+1. **M4 Run Contract.** ADR-0029 has accepted the minimum Run–Snapshot binding semantics.
+   Run binding remains unimplemented; fields, encoding, storage, and API remain open for M4.
+   See the [invariant map](invariant-map.md#run-contract-r1-r16) for coverage gaps.
 2. **Kernel extension for project trees.** ADR-0027 lists kernel extension, tree GC, and the
    independent trial as remaining (`docs/decisions/0027-project-mode-and-advise.md:9`). The
    tree-lifecycle proposal is explicitly a proposal with GC and deletion unimplemented
@@ -197,19 +202,33 @@ The following are not decisions and must not be cited as such.
    (`docs/operations/harness-adapters.md:352-357`); whether to gate recovery on verified
    capability rows is unresolved.
 4. **Evidence-receipt migration.** Adopting the external v4 schema and migrating v3 rows is
-   an open cross-repository action, not a molt decision.
+   an open cross-repository action. See the [approval-pending proposal](#f-proposed-external-content-scoped-receipt-identity-approval-pending).
+5. **C-1 evidence scope.** ADR-0028 records the maintainer's 2026-12-19 B2 ruling.
+   C-1 remains unmet and Phase 1 remains DOING until a qualified route A observer or equivalent native evidence is complete. No observer probing is authorized, and C1–C10 remain unchanged. [ADR-0028](../decisions/0028-c1-native-evidence-scope.md)
+
+### f. Proposed external content-scoped receipt identity (approval pending)
+
+| Field | Content |
+| --- | --- |
+| Context | A separate digest tool records review dispatches and acceptances. Its receipts were bound to HEAD and absolute paths, so identity could not be reproduced after HEAD moved. |
+| Problem | A receipt whose identity changes when HEAD advances cannot be reconciled, and the tool lives in another repository. |
+| Alternatives | (i) keep HEAD-based identity and re-derive on demand; (ii) content-scoped identity (`CONTENT_V1`) in the same external tool; (iii) move the receipt lifecycle into molt. |
+| Proposed decision | (ii). The F09 proposal specifies declared content scope. The pinned external snapshot still has identity gaps for no-path dispatches and explicit evidence. Acceptance of an external implementation of the proposed contract remains pending. |
+| Rationale | Receipts belong to the review workflow; molt has no decision or Run entity to attach them to, and adding one would expand the kernel's business surface. |
+| Trade-off | Split authority: the audit is merged here and the tool remains external. The audit pins a source snapshot for comparison. The proposed migration uses schema v4 and retains legacy rows as `LEGACY_HEAD_V1`. |
+| Consequence | The E1–E8 table identifies the inspected tool snapshot and labels the proposed resolution approval-pending. See the [merged F09 audit](../research/evidence-receipt-lifecycle-audit.md). |
+| Evidence | `docs/recovery/architecture-understanding-register.md:59-60`, `:89-92`; `docs/recovery/implementation-documentation-audit.md:32-33`; `feisama-base@5221491 scripts/opencode-digest:178-179`, `:278`. |
 
 ## How to add a decision
 
 1. Create `docs/decisions/NNNN-slug.md` with the next unused number. The highest present is
-   `0027`; `0016` and `0017` are retired and must not be reused.
+   `0029`; `0016` and `0017` are retired and must not be reused.
 2. Include the status table used by the recent ADRs (status, date, baseline; add
    implementation status when the ADR is a draft that has partial delivery).
 3. State the decision, the alternatives considered, the consequences, and the alternatives
    rejected with reasons — the pattern of
    [ADR-0026](../decisions/0026-cross-request-id-dedup.md):12-27.
-4. Link the ADR from the document that consumes it, and from the row above once it is
-   accepted. Do not silently amend an accepted ADR: supersede it and say so in both files.
+4. Link the ADR from the document that consumes it, and record its current status in the index above. Do not silently amend an accepted ADR: supersede it and say so in both files.
 5. Ownership: `docs/decisions/` is the contract domain owned by `@FeiSaMa`
    (`.github/CODEOWNERS:19`; `AGENTS.md` §6). A schema-touching decision additionally needs
    the schema co-owners.
