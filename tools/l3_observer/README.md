@@ -52,3 +52,140 @@ verify.py:KINDS。valid_bits 从低位按 l3_payload 声明顺序标记，仅适
 
 证据仅覆盖以上合成模型。M2+ 的真实探针、逐挂点实测、清场、网络与 HTTP 字节解析、
 共享对象、异步及原生交接证明、资格矩阵与 adapter 接入均未实现。
+
+# L3 observer M2 · 生命周期、独立清场与丢失计数原型
+
+M2 是独立于 M1 的真实探针原型（event schema 2，C 布局见 `l3_m2_event.h`），
+只服务合成 producer 验证，不修改 M1 的 `event.h` / `verify.py` 行为。
+M2 生成的证据不能当作 C-1/L3 或 req4–7 的通过证据。
+
+## 组成
+
+- `observer.bpf.c`：单 ringbuf 事件流。挂点：
+  `kprobe/kernel_clone`（读内核 `struct kernel_clone_args.flags` 与 `exit_signal`，
+  非竞态副本）、`kretprobe/kernel_clone`（返回 pid 或负 errno）、
+  `raw_syscalls/sys_enter`、`sys_exit`（仅过滤 clone=56, fork=57, vfork=58,
+  clone3=435，用于捕获提前拒绝）、`raw_tp/sched_process_fork`（parent/child
+  pid/tgid/comm 与子 ns level）、`raw_tp/sched_process_exec`（old_pid、filename）、
+  `raw_tp/sched_process_exit`（group_dead）。
+- 可选树过滤：`tracked` hash + `l3_config{armed,filter_tree}`。collector 在
+  attach 完成后把 root pid 放入 `tracked`、设置 armed=1 并创建 ready 文件；
+  watchdog 在 ready 文件出现前用管道闸门挡住子进程 exec，因此不会被系统其他
+  进程的事件污染。不删除 tracked pid（支撑非首线程 exec 的 pid 交换）；M2 不做
+  PID 重用代次隔离。
+- 计数：每次过滤后命中先计 `eligible`；取 per-CPU seq（`__sync_fetch_and_add`）
+  后 `ringbuf_reserve`，失败计 `reserve_fail`；读/字段错误随事件提交并计
+  `read_err`/`map_err`；pre-reserve 失败计 `discard`。per-CPU stats 与 seq map
+  供 collector 读末值。ringbuf 为 64 KiB（便于撑满负控）。
+- `collector.c`：libbpf 加载对象、attach 所有 program、消费 ringbuf 写
+  `<out>/events.jsonl`，处理 SIGINT/SIGTERM/stdin 字节停止；先撤 armed，
+  轮询消费到提交水位稳定，再读 stats map，写 `<out>/seal.json`（含事件流
+  SHA-256）。不自行提权。
+- `watchdog.c`：`PR_SET_CHILD_SUBREAPER`；可选 `--gate-file` 闸门与 `--pidfile`
+  登记子 pid；`pidfd_open` 绑定子进程；等待子进程退出、deadline 或
+  `--abort-fd` 可读（如 collector 死亡/控制端断开）；触发后
+  `pidfd_send_signal(SIGKILL)`，扫描 `/proc/<pid>/task/<tid>/children` 杀直属
+  后代并循环 `waitpid(-1)` 直到 `ECHILD`（最多 10 s 防挂死），写
+  `<out>/watchdog.json`。不使用 cgroup（cgroup.kill 留待后续）。
+- `synth/task.c`：模式 `fork`、`clone3_bad`（非法 flags=1<<63 期望 EINVAL）、
+  `peer_modify [loops]`（pthread 并发改写 clone3 args 的 flags 的尽力版）、
+  `vfork`、`pthread_exec`（非首线程 exec `/bin/true`）、`pidns_reparent`
+  （先父退出让孙进程 reparent，再 `unshare(CLONE_NEWPID)` 后嵌套 fork）。
+  不联网；stdout 输出关联用 JSON 标记。
+- `verify_lifecycle.py`：stdlib 离线判定（见下）。
+- `build.sh`：在仓库外构建目录生成 `vmlinux.h`，不提交该文件。
+
+## 构建与 root 运行
+
+```sh
+bash tools/l3_observer/build.sh /tmp/molt-l3-observer-m2
+# 产物：vmlinux.h、observer.bpf.o、collector、watchdog、synth/task
+```
+
+M2 已验证的非特权部分（构建、合成模式、verifier 单元测试）可直接跑；BPF
+attach/root E2E 由外层授权人工执行，本仓库脚本不调用 pkexec/sudo：
+
+```sh
+# 以 root，在仓库外准备目录
+B=/tmp/molt-l3-observer-m2
+W=$(mktemp -d /tmp/l3-m2-run.XXXXXX)
+# 1) 启动 watchdog：子进程停在闸门，写出 root pid
+"$B/watchdog" --deadline-ms 8000 --out "$W/watchdog.json" \
+    --pidfile "$W/root.pid" --gate-file "$W/go" -- "$B/synth/task" fork &
+while [ ! -s "$W/root.pid" ]; do sleep 0.05; done
+ROOT_PID=$(cat "$W/root.pid")
+# 2) collector attach + arm 后创建 --ready-file 放行闸门；stdin 收到字节后封盘
+( sleep 3; echo x ) | "$B/collector" --object "$B/observer.bpf.o" --out "$W" \
+    --duration-ms 15000 --root-pid "$ROOT_PID" --ready-file "$W/go"
+wait
+python3 tools/l3_observer/verify_lifecycle.py "$W"
+```
+
+`--abort-fd` 由外层控制脚本提供（例如 collector 继承写端、watchdog 持读端；
+collector 死亡时写端关闭使读端可读）。负控与并发流程见下方 E2E 测试。
+
+实际 E2E 测试由 Python 管理 stdin 与 abort 管道，流程为：watchdog 起在闸门、
+写 pidfile；collector 带 `--root-pid`/`--ready-file` attach 并 arm；watchdog
+放行并行完命令；collector 收到 stdin 字节后封盘；最后运行 verifier。负控：
+杀 collector → 其继承的 abort 管道写端关闭 → watchdog abort 清场且无 seal；
+SIGSTOP collector 停消费 → ringbuf 撑满 → `reserve_fail > 0` 且拒签；
+deadline 到期 → watchdog 杀 root/后代并清场。root E2E 门控：
+
+```sh
+MOLT_L3_OBSERVER_E2E=1 uv run --offline --extra dev --python 3.12.13 \
+    pytest -q tests/test_l3_observer_lifecycle.py -p no:cacheprovider
+```
+
+未设置 `MOLT_L3_OBSERVER_E2E=1` 或非 root 时 E2E 明确 skip；默认测试仍跑
+编译冒烟、合成模式与 verifier 正负向契约测试。
+
+## M2 JSON schema（schema=2）
+
+`events.jsonl` 每行一个对象，禁止重复键/额外字段：
+
+- 公共字段：`schema, kind, cpu, seq, ktime_ns, pid, tgid, ppid, ns_level, comm,
+  read_error_bits, read_errors`。`kind` 小写：`sys_enter, sys_exit,
+  kclone_enter, kclone_return, fork, exec, exit`。`read_errors` 是错误位名数组
+  （`task_id, ppid, comm, ns_level, flags, exit_signal, child, filename,
+  trace_arg, map`），非空即拒签。
+- `sys_enter`：`syscall_nr, arg0, arg1`；`sys_exit`：`syscall_nr, ret`。
+- `kclone_enter`：`flags, exit_signal`；`kclone_return`：`ret`。
+- `fork`：`parent_pid, parent_tgid, parent_comm, child_pid, child_tgid,
+  child_comm, child_ns_level`（同时公共字段为 parent）。
+- `exec`：`old_pid, filename`；`exit`：`group_dead`。
+
+`seal.json`：`schema, complete, collector{pid,stop_reason,exit_code},
+filter{mode,root_pid}, possible_cpus, cpus, counters{eligible,submitted,
+reserve_fail,other_errors,read_err,map_err,discard,consumed,bad_records,
+stable,lost,per_cpu{...}}, events{file,bytes,lines,sha256}`；
+`eligible = submitted + reserve_fail + discard`，
+`other_errors = read_err + map_err + discard`，`consumed` 必须等于
+`submitted`，`lost` 为任一丢失/异常或不稳定时为 true。
+
+`watchdog.json`：`schema, child_pid, exit_code, signal, timed_out,
+abort_triggered, reaped, elapsed_ms, cleanup_confirmed`。
+
+## 判定规则（拒签 = BLOCKED，退出码 3；PASS 退出码 0）
+
+- 缺 `seal.json`/`events.jsonl`/`watchdog.json`、JSON 重复键/畸形/字段不符、
+  seal `complete != true`、collector exit 非 0、`filter.mode != tree` 或 root pid
+  缺失、watchdog 与 collector root pid 不一致、事件字节/行数/SHA-256 或
+  `consumed/submitted` 不符、per-CPU 计数和/事件错误计数不符、序号非 1 连续 →
+  BLOCKED（缺行绝不按零处理；空事件流也不能 PASS）。
+- `reserve_fail>0`、`other_errors>0`、`read_err/map_err/discard/bad_records>0`、
+  `lost=true`、`stable=false`、任何事件 `read_error_bits != 0` → BLOCKED。
+- 生命周期对账：每次 create syscall（56/57/58/435）必须与 enter/exit 配对并
+  对应一个 `kernel_clone` enter/return；成功返回必须恰有一个 `sched_process_fork`
+  birth（enter/return 时间窗内，parent 匹配；init ns level 时 child_pid 还必须
+  等于返回 pid）；`kernel_clone` 负返回不得有 birth；非法 flags（bit63）拒签；
+  只有 clone3 的负 errno 且无 enter/return/birth 可作为提前拒绝；其它 syscall
+  的早拒绝或未配对 kprobe 拒签；重复 birth/kcall/seq/exit 拒签。
+- `exec`/`exit`：root 必须有 exec 与最终 exit；每个 birth 要么有唯一 exit，
+  要么在非首线程 exec 情形下由该 exec 前 `group_dead=false` 的旧 leader exit
+  接替（此时 `old_pid` 必须是已知线程 birth）；缺 exit/多 exit/未知 pid 拒签。
+- watchdog 必须 `cleanup_confirmed=true`、`reaped>=1`、`timed_out=false`、
+  `abort_triggered=false`、`exit_code=0` 且无 signal；否则 BLOCKED。
+
+实现边界：M3+（socket/stream/HTTP 字节、范围旁路、交接、矩阵与 adapter 接入）、
+req4–7、34-leg 全部未做；cgroup.kill 清场、PID 重用代次、多 UID 隔离、固定对象
+哈希校验、长时间运行与真实业务证据均未实现。合成原型通过不等于 C-1/L3 资格。
