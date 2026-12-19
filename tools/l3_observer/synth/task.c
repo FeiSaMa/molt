@@ -258,12 +258,26 @@ static int mode_pidns_reparent(void)
     return 0;
 }
 
+static int mode_hold(int ms)
+{
+    if (ms <= 0)
+        ms = 1000;
+    printf("{\"mode\":\"hold\",\"ok\":true,\"ms\":%d}\n", ms);
+    fflush(stdout);
+    while (ms > 0) {
+        int step = ms > 100 ? 100 : ms;
+        usleep((useconds_t)step * 1000);
+        ms -= step;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr,
                 "usage: %s fork|clone3_bad|peer_modify [loops]|vfork|"
-                "pthread_exec|pidns_reparent\n",
+                "pthread_exec|pidns_reparent|hold [ms]\n",
                 argv[0]);
         return 2;
     }
@@ -279,6 +293,8 @@ int main(int argc, char **argv)
         return mode_pthread_exec();
     if (strcmp(argv[1], "pidns_reparent") == 0)
         return mode_pidns_reparent();
+    if (strcmp(argv[1], "hold") == 0)
+        return mode_hold(argc > 2 ? atoi(argv[2]) : 1000);
     fprintf(stderr, "unknown mode: %s\n", argv[1]);
     return 2;
 }

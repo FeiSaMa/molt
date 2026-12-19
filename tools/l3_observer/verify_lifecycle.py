@@ -678,6 +678,14 @@ def verify(outdir: Path, expect_seal_sha256: str | None = None) -> dict:
             ret = call.ret_ev["ret"]
             t0 = call.enter["ktime_ns"]
             t1 = call.ret_ev["ktime_ns"]
+            # sched_process_fork is emitted from wake_up_new_task, which may run
+            # after copy_process returns; extend the window to the enclosing
+            # create syscall exit when one is available.
+            for att in attempts:
+                if (att.enter["pid"] == pid
+                        and att.enter["ktime_ns"] <= t0 <= att.exit["ktime_ns"]):
+                    t1 = max(t1, att.exit["ktime_ns"])
+                    break
             if t1 < t0:
                 gap(f"kclone_time_order:{pid}")
             window_births = [
@@ -732,7 +740,10 @@ def verify(outdir: Path, expect_seal_sha256: str | None = None) -> dict:
                     gap(f"kcall_reused_by_attempts:{pid}")
                 call.attempt = att
                 att.kcall = call
-                if call.ret_ev["ret"] != ret:
+                # In a nested PID namespace the syscall returns the pid as seen
+                # from the caller's namespace, while kretprobe/birth carry the
+                # global pid. Only require equality at namespace level 0.
+                if call.ret_ev["ns_level"] == 0 and call.ret_ev["ret"] != ret:
                     gap(f"kcall_ret_mismatch:{pid}")
                 if ret > 0:
                     attempts_counts["successful"] += 1

@@ -3,8 +3,9 @@
  * M2 synthetic lifecycle observer prototype for molt C-1.
  *
  * Hooks (one ringbuf stream, per-CPU seq and loss accounting):
- *   kprobe/kernel_clone      - non-racy kernel copy of clone args (flags)
- *   kretprobe/kernel_clone   - kernel_clone return value / -errno
+ *   kprobe/copy_process       - non-racy kernel copy of clone args (flags);
+ *                               common path for fork/vfork/clone/clone3
+ *   kretprobe/copy_process    - task_struct* -> child pid, or ERR_PTR errno
  *   raw_syscalls/sys_enter   - filtered create syscalls (clone/fork/vfork/clone3)
  *   raw_syscalls/sys_exit    - filtered create syscalls, including early rejects
  *   sched_process_fork       - birth (parent/child pid/tgid/comm)
@@ -268,8 +269,11 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
     return 0;
 }
 
-SEC("kprobe/kernel_clone")
-int BPF_KPROBE(on_kernel_clone, struct kernel_clone_args *args)
+/* copy_process is the common creation path for fork/vfork/clone/clone3.
+ * vfork on this kernel does not call the kernel_clone symbol (inlined). */
+SEC("kprobe/copy_process")
+int BPF_KPROBE(on_kernel_clone, void *p_pid, int p_trace, int p_node,
+               struct kernel_clone_args *args)
 {
     __u32 mode = capture_mode();
     __u64 pt;
@@ -307,7 +311,7 @@ int BPF_KPROBE(on_kernel_clone, struct kernel_clone_args *args)
     return 0;
 }
 
-SEC("kretprobe/kernel_clone")
+SEC("kretprobe/copy_process")
 int BPF_KRETPROBE(on_kernel_clone_ret, long ret)
 {
     __u32 mode = capture_mode();
@@ -326,7 +330,20 @@ int BPF_KRETPROBE(on_kernel_clone_ret, long ret)
     ev = ev_begin(&c, L3_M2_KCLONE_RETURN);
     if (!ev)
         return 0;
-    ev->ret = (__s64)ret;
+    if (ret < 0 && ret > -4096) {
+        /* ERR_PTR error code (e.g. -EINVAL) */
+        ev->ret = (__s64)ret;
+    } else if (ret != 0) {
+        /* Success: return value is struct task_struct *; record child pid. */
+        struct task_struct *child = (struct task_struct *)ret;
+        __u32 cpid = 0;
+        if (bpf_core_read(&cpid, sizeof(cpid), &child->pid) == 0)
+            ev->ret = (__s64)cpid;
+        else
+            ev->ret = (__s64)ret;
+    } else {
+        ev->ret = 0;
+    }
     ev->err_bits = read_current_common(ev);
     ev_submit(&c, ev);
     return 0;

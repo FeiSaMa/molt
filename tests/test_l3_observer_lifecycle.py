@@ -848,7 +848,7 @@ def test_e2e_clean_modes(built, tmp_path, mode_args):
 def test_e2e_kill_collector_aborts_and_cleans(built, tmp_path):
     _require_e2e()
     wd, col, out, _root_pid, gofile = _start_with_gate(
-        built, tmp_path, ["peer_modify", "20000"], deadline_ms=8000
+        built, tmp_path, ["hold", "30000"], deadline_ms=8000
     )
     try:
         _wait_file(gofile, col, timeout=5.0)
@@ -905,7 +905,7 @@ def test_e2e_stop_consumption_overflows_ring_and_blocks(built, tmp_path):
 def test_e2e_deadline_fences_and_reaps(built, tmp_path):
     _require_e2e()
     wd, col, out, _root_pid, gofile = _start_with_gate(
-        built, tmp_path, ["peer_modify", "30000"], deadline_ms=800
+        built, tmp_path, ["hold", "30000"], deadline_ms=800
     )
     try:
         _wait_file(gofile, col, timeout=5.0)

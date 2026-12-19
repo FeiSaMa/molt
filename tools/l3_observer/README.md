@@ -62,8 +62,11 @@ M2 生成的证据不能当作 C-1/L3 或 req4–7 的通过证据。
 ## 组成
 
 - `observer.bpf.c`：单 ringbuf 事件流。挂点：
-  `kprobe/kernel_clone`（读内核 `struct kernel_clone_args.flags` 与 `exit_signal`，
-  非竞态副本）、`kretprobe/kernel_clone`（返回 pid 或负 errno）、
+  `kprobe/copy_process`（所有创建路径的公共内核点，读第 4 参
+  `struct kernel_clone_args *` 的 `flags` 与 `exit_signal`，非竞态副本；本内核上
+  `vfork` 走 `__do_sys_vfork` 内联版、不经过 `kernel_clone` 符号，因此不用
+  `kprobe/kernel_clone`）、`kretprobe/copy_process`（成功返回 `task_struct *` 时读
+  `task->pid` 记全局 pid；ERR_PTR 记负 errno）、
   `raw_syscalls/sys_enter`、`sys_exit`（仅过滤 clone=56, fork=57, vfork=58,
   clone3=435，用于捕获提前拒绝）、`raw_tp/sched_process_fork`（parent/child
   pid/tgid/comm 与子 ns level）、`raw_tp/sched_process_exec`（old_pid、filename）、
@@ -90,7 +93,8 @@ M2 生成的证据不能当作 C-1/L3 或 req4–7 的通过证据。
 - `synth/task.c`：模式 `fork`、`clone3_bad`（非法 flags=1<<63 期望 EINVAL）、
   `peer_modify [loops]`（pthread 并发改写 clone3 args 的 flags 的尽力版）、
   `vfork`、`pthread_exec`（非首线程 exec `/bin/true`）、`pidns_reparent`
-  （先父退出让孙进程 reparent，再 `unshare(CLONE_NEWPID)` 后嵌套 fork）。
+  （先父退出让孙进程 reparent，再 `unshare(CLONE_NEWPID)` 后嵌套 fork）、
+  `hold [ms]`（打印 ready 后睡眠，供 kill-collector/deadline 负控）。
   不联网；stdout 输出关联用 JSON 标记。
 - `verify_lifecycle.py`：stdlib 离线判定（见下）。
 - `build.sh`：在仓库外构建目录生成 `vmlinux.h`，不提交该文件。
@@ -175,9 +179,11 @@ abort_triggered, reaped, elapsed_ms, cleanup_confirmed`。
 - `reserve_fail>0`、`other_errors>0`、`read_err/map_err/discard/bad_records>0`、
   `lost=true`、`stable=false`、任何事件 `read_error_bits != 0` → BLOCKED。
 - 生命周期对账：每次 create syscall（56/57/58/435）必须与 enter/exit 配对并
-  对应一个 `kernel_clone` enter/return；成功返回必须恰有一个 `sched_process_fork`
-  birth（enter/return 时间窗内，parent 匹配；init ns level 时 child_pid 还必须
-  等于返回 pid）；`kernel_clone` 负返回不得有 birth；非法 flags（bit63）拒签；
+  对应一个 `copy_process` enter/return；成功返回必须恰有一个 `sched_process_fork`
+  birth（时间窗从 enter 到 enclosing syscall exit——`sched_process_fork` 在
+  `wake_up_new_task` 发出、可能晚于 `copy_process` 返回；parent 匹配；init ns
+  level 时 child_pid 还必须等于返回 pid，ns_level>0 时 syscall 返回的是命名空间
+  pid、不强制等于全局 pid）；`copy_process` 负返回不得有 birth；非法 flags（bit63）拒签；
   只有 clone3 的负 errno 且无 enter/return/birth 可作为提前拒绝；其它 syscall
   的早拒绝或未配对 kprobe 拒签；重复 birth/kcall/seq/exit 拒签。
 - `exec`/`exit`：root 必须有 exec 与最终 exit；每个 birth 要么有唯一 exit，
