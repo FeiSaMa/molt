@@ -1,24 +1,16 @@
----
-as_of: 2026-12-19
-baseline: bff5eb6365c00b2e3b87515f423a8190610723f0
-method: source and path inspection; no implementation changes
-scope: planned remediation for the remaining V8R-15 conformance-entry and packaging anomalies
-does_not_own: implementation authorization, V8R-03 classification decisions, or Phase 1 acceptance
----
-
 # V8R-15 Dependency Anomaly Remediation Plan
 
-This is a plan only. No source, test, CI, or packaging configuration is changed by this document.
-The inventory below reflects the current checkout at `bff5eb6` and narrows the work to issues still
-observable after #94 and #95.
+The inventory reflects source and path inspection at `bff5eb6` on 2026-12-19 and covers the
+conformance-entry and packaging anomalies still observable after #94 and #95. Implementation
+authorization, V8R-03 classification, and Phase 1 acceptance remain separate decisions.
 
 ## Current anomaly inventory
 
 | Anomaly | Current evidence | State after #94 / #95 | Proposed remedy |
 | --- | --- | --- | --- |
-| Shared conformance package has no root `conformance/` entry point | `rg --files conformance` finds no root directory; shared implementation and tests are under `adapters/conformance/`. `tests/test_harness_conformance.py:20-61` hardcodes adapter suite paths and directly starts pytest subprocesses. | Still present. #94 added the full-suite CI flow and #95 added a static source-isolation test, but neither creates a reusable shared CLI wrapper. The V8R-14 test conditionally scans root `conformance/` only when it exists (`tests/test_adapter_import_isolation.py:35-39`). | Add a small shared CLI wrapper under `conformance/` that provides a stable entry point for collecting/running the shared conformance suites. Keep suite ownership under `adapters/conformance/` and make wrapper behavior explicit for paths, environment, timeout, exit status, and skip reporting. |
+| Shared conformance package has no root `conformance/` entry point | `rg --files conformance` finds no root directory; shared implementation and tests are under `adapters/conformance/`. In `tests/test_harness_conformance.py:19-58`, `test_adapter_v0_offline` hardcodes adapter suite paths at `tests/test_harness_conformance.py:26-32` and starts pytest subprocesses at `tests/test_harness_conformance.py:36` and `tests/test_harness_conformance.py:49`. | Still present. #94 added the full-suite CI flow and #95 added a static source-isolation test, but neither creates a reusable shared CLI wrapper. The V8R-14 test conditionally scans root `conformance/` only when it exists (`tests/test_adapter_import_isolation.py:27-29`). | Add a small shared CLI wrapper under `conformance/` that provides a stable entry point for collecting/running the shared conformance suites. Keep suite ownership under `adapters/conformance/` and make wrapper behavior explicit for paths, environment, timeout, exit status, and skip reporting. |
 | Test imports rely on pytest's top-level `tests/` path behavior | `tests/test_harness_conformance.py:12-14` imports `test_kernel_transactions`, `test_project_cli`, and `test_version_cli` as top-level modules. `adapters/conformance/tests/test_contract.py:13-29` imports via absolute `adapters.conformance.*`; shared package implementation itself uses relative package imports, for example `adapters/conformance/write_ledger.py:13-14`. | Still present as an entry-point fragility. #94 changes CI invocation, not import semantics. #95 does not cover these test imports. | Convert tests to explicit package-relative imports where test packages can support them, and use the shared wrapper's package-aware invocation for conformance tests. Preserve direct pytest entry points supported by contributors and avoid adding `sys.path` mutation as an implicit dependency. |
-| Dangling Hatch build exclude | `pyproject.toml:31-33` contains `"/molt/adapters"`, while the adapter tree is `adapters/` at repository root and no `molt/adapters/` path exists. | Still present. Neither #94 nor #95 changes packaging configuration. | Remove the unmatched `/molt/adapters` exclusion after confirming the intended wheel/sdist contents and build output. Keep exclusions that correspond to existing paths unchanged. |
+| Dangling Hatch build exclude | `pyproject.toml:32` contains `"/molt/adapters"`, while the adapter tree is `adapters/` at repository root and no `molt/adapters/` path exists. | Still present. Neither #94 nor #95 changes packaging configuration. | Remove the unmatched `/molt/adapters` exclusion after confirming the intended wheel/sdist contents and build output. Keep exclusions that correspond to existing paths unchanged. |
 
 ## Proposed order and V8R-02 connection
 
