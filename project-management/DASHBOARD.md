@@ -20,7 +20,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | # | Blocker | Evidence | Task | verified_at |
 | --- | --- | --- | --- | --- |
 | 1 | Independent participant still missing; trial material is available and participant fields are empty | [trial record](../docs/operations/independent-trial.md) | [V8R-11](tasks/phase-1-backlog.md#l1-integration-tasks) | 2026-12-19 |
-| 2 | Native evidence remains blocked on a qualified descendant observer; ADR-0028 awaits maintainer ruling | [Draft ADR-0028](../docs/decisions/0028-c1-native-evidence-scope.md) · [observer requirements](../docs/operations/l3-observer-requirements.md) | [V8R-12](tasks/phase-1-backlog.md#l1-integration-tasks) | 2026-12-19 |
+| 2 | C-1 remains unmet because qualified native log evidence is still unavailable; ADR-0028 B2 ruling recorded 2026-12-19 | [ADR-0028](../docs/decisions/0028-c1-native-evidence-scope.md) · [observer requirements](../docs/operations/l3-observer-requirements.md) | [V8R-12](tasks/phase-1-backlog.md#l1-integration-tasks) | 2026-12-19 |
 
 ## In-flight
 

@@ -480,7 +480,7 @@ receipt for a commit failure because commit is not a gate (rows E5/E6 in the
 No implementation. The lifecycle is defined in
 [run contract](../research/run-contract.md):60-66 and is explicitly a research draft whose
 fields, encoding, storage, and API are undecided (`run-contract.md:3`).
-[Draft ADR-0029](../decisions/0029-run-snapshot-binding.md) proposes the binding semantics and awaits formal ruling.
+[ADR-0029](../decisions/0029-run-snapshot-binding.md) has accepted the minimum binding semantics: a Run binds to one definite committed Snapshot, the binding does not drift with the active pointer, and its initial binding fact is independently reviewable. Run binding remains unimplemented; fields, encoding, storage, and API remain open for M4.
 
 | State | Meaning | Where |
 | --- | --- | --- |
