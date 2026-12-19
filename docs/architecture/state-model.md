@@ -1,7 +1,7 @@
 ---
 as_of: 2026-12-13
 baseline: "dae1f6f7ac7336fdf2c66e12c5653a40a64af53f"
-post_baseline_reconciliation: "2026-12-19 / bff5eb6. Limited to the merged F09 audit citations, draft Run binding (#97), the F08 synthetic reference (#91), and the corresponding scope and test summaries. Original runtime observations retain the 2026-12-13 audit basis."
+post_baseline_reconciliation: "2026-12-19 / bff5eb6. Limited to the merged F09 audit citations, Run binding semantics accepted 2026-12-19 (ADR-0029; draft merged in #97), the F08 synthetic reference (#91), and the corresponding scope and test summaries. Original runtime observations retain the 2026-12-13 audit basis."
 method: "The original audit traced cited functions and external artifacts, separating stored state from computed predicates. Transition tables name the function and any durable write. External, proposed, and synthetic cases state their evidence scope separately."
 scope: "Eleven entries covering workspace edit sessions, generation/branch pointers, the kernel transaction journal, unknown-result recovery, tree slot publication, project mode, project drafts, adapter dispatch claims, external evidence receipts, the M4 Run binding design, and the synthetic F08 seal reference."
 does_not_own:
@@ -553,7 +553,7 @@ ordering). This is the boundary stated in [architecture map](architecture-map.md
 [architecture](../architecture.md):44-52.
 
 **SM9, SM10, and SM11 have no production implementation in molt.** The external digest
-tool owns SM9, SM10 remains a draft design, and the in-tree SM11 reference runs in offline tests.
+tool owns SM9, SM10 is an accepted semantic design without implementation (ADR-0029), and the in-tree SM11 reference runs in offline tests.
 
 ## Empty cells
 

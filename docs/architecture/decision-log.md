@@ -47,8 +47,8 @@ ADR states; "implementation token" is the closed-set assessment of what the code
 | [0025](../decisions/0025-config-dag-routing.md) | Unified config model, config tree, and automatic routing | Draft | `UNVERIFIED` (no config DAG or routing) |
 | [0026](../decisions/0026-cross-request-id-dedup.md) | Deduplicate commit intent by `(manifest_hash, ts)` across request IDs | Accepted | `IMPLEMENTED` |
 | [0027](../decisions/0027-project-mode-and-advise.md) | Project-level policy, deterministic advise, save-mode routing, sidecar, draft/promote | Draft (local core implemented; kernel extension, GC, independent trial remain) | `PARTIAL` |
-| [0028](../decisions/0028-c1-native-evidence-scope.md) | C-1 native-observer and bounded-narrowing route decision | Accepted (2026-12-19, maintainer B2 ruling; #96, `eda6e73`) | `UNVERIFIED` (C-1 unmet; qualified native evidence unavailable) |
-| [0029](../decisions/0029-run-snapshot-binding.md) | Fixed Snapshot identity at Run start and independent review of the initial binding | Accepted (2026-12-19, revised per five review items; #97, `4d4293f`) | `UNVERIFIED` (Run binding unimplemented; M4 fields, encoding, storage, and API open) |
+| [0028](../decisions/0028-c1-native-evidence-scope.md) | C-1 native-observer and bounded-narrowing route decision | Accepted (2026-12-19, maintainer B2 ruling; draft merged in #96, `eda6e73`) | `UNVERIFIED` (C-1 unmet; qualified native evidence unavailable) |
+| [0029](../decisions/0029-run-snapshot-binding.md) | Fixed Snapshot identity at Run start and independent review of the initial binding | Accepted (2026-12-19, revised per five review items; draft merged in #97, `4d4293f`) | `UNVERIFIED` (Run binding unimplemented; M4 fields, encoding, storage, and API open) |
 
 The statuses above are the ADRs' own; the implementation tokens are this audit's and are not
 ADR amendments.
@@ -179,8 +179,8 @@ it, and where it is visible. None of these has an ADR.
 | #92 `bff5eb6` | F07 B2 reconciliation and Stage B design, with inert prep tests omitted. Stage B remains PARTIAL / BLOCKED-by-design. [Plan](../research/f07-stage-b-plan.md) |
 | #94 `ece5f32` | Maintainer-held ledger reference, 19-module classification, and blocking full-suite tree run with controlled versions report-only. [CI coverage](../operations/ci-test-module-coverage.md) |
 | #95 `cd2598b` | Blocking static adapter isolation check with a scoped L3 network exception. [CI coverage](../operations/ci-test-module-coverage.md) |
-| #96 `eda6e73` | ADR-0028 accepted with the maintainer's 2026-12-19 B2 ruling; C-1 remains unmet and no observer probing is authorized. [ADR-0028](../decisions/0028-c1-native-evidence-scope.md) |
-| #97 `4d4293f` | ADR-0029 accepted with the 2026-12-19 revised minimum Run–Snapshot binding semantics; implementation and M4 representation decisions remain open. [ADR-0029](../decisions/0029-run-snapshot-binding.md) |
+| #96 `eda6e73` | Draft ADR-0028 merged (C-1 narrowing routes). Maintainer B2 ruling recorded 2026-12-19: C-1 remains unmet and no observer probing is authorized. [ADR-0028](../decisions/0028-c1-native-evidence-scope.md) |
+| #97 `4d4293f` | Draft ADR-0029 merged (minimum Run–Snapshot binding semantics). Revised per five review items and accepted 2026-12-19; implementation and M4 representation decisions remain open. [ADR-0029](../decisions/0029-run-snapshot-binding.md) |
 
 The local history records all five v7 merges. It records review-related corrections, with named
 non-author approval for each PR still unverified from this checkout. The [task backlog](../../project-management/tasks/phase-1-backlog.md)
@@ -188,7 +188,7 @@ tracks the outstanding acceptance checks.
 
 ## Open decisions
 
-The following are not decisions and must not be cited as such.
+The following record what remains open or is not a decision. Where an ADR has been accepted, only its accepted scope is a decision; the open remainder below must not be cited as decided.
 
 1. **M4 Run Contract.** ADR-0029 has accepted the minimum Run–Snapshot binding semantics.
    Run binding remains unimplemented; fields, encoding, storage, and API remain open for M4.
