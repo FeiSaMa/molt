@@ -181,6 +181,9 @@ it, and where it is visible. None of these has an ADR.
 | #95 `cd2598b` | Blocking static adapter isolation check with a scoped L3 network exception. [CI coverage](../operations/ci-test-module-coverage.md) |
 | #96 `eda6e73` | Draft ADR-0028 merged (C-1 narrowing routes). Maintainer B2 ruling recorded 2026-12-19: C-1 remains unmet and no observer probing is authorized. [ADR-0028](../decisions/0028-c1-native-evidence-scope.md) |
 | #97 `4d4293f` | Draft ADR-0029 merged (minimum Run–Snapshot binding semantics). Revised per five review items and accepted 2026-12-19; implementation and M4 representation decisions remain open. [ADR-0029](../decisions/0029-run-snapshot-binding.md) |
+| #98 `7c293ce` | v8 program-doc reconciliation with merged #88–#97; ADR-0028 B2 ruling and revised ADR-0029 acceptance recorded. [Backlog](../../project-management/tasks/phase-1-backlog.md) |
+| #99 `1f5e2ca` | Phase-1 acceptance evidence table and V8R-15 dependency-anomaly remediation plan added. [Evidence table](../recovery/phase-1-acceptance-evidence-table.md) · [V8R-15 plan](../research/v8r15-dependency-anomaly-remediation-plan.md) |
+| #100 `177830b` | C-1 route-A observer prototype M1–M4 (synthetic lifecycle, socket stream, bypass coverage table) merged; M5/req6 offline assessment STOP-NO-AUDITABLE-EDGE under strict standard. No C-1/Phase-1 status change. [Observer tools](../../tools/l3_observer/README.md) |
 
 The local history records all five v7 merges. It records review-related corrections, with named
 non-author approval for each PR still unverified from this checkout. The [task backlog](../../project-management/tasks/phase-1-backlog.md)
