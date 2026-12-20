@@ -1,0 +1,248 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:molt:c1-ia:1:evidence",
+  "title": "C1-IA/1 isolation-attested native integration evidence (P1 skeleton)",
+  "description": "Independent evidence package format for C1-IA/1. Not part of schemas/v1. Synthetic packages are test fixtures for the verifier only; formal packages require native isolation evidence that P1 does not implement.",
+  "oneOf": [
+    {"$ref": "#/$defs/manifest"},
+    {"$ref": "#/$defs/event"},
+    {"$ref": "#/$defs/results"}
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "harness": {
+      "type": "string",
+      "enum": ["opencode", "codex"]
+    },
+    "behavior": {
+      "type": "string",
+      "enum": ["R", "W", "E1", "E2", "E3", "U1", "U2", "LK1", "LK2"]
+    },
+    "raw_ref": {
+      "type": "string",
+      "pattern": "^raw/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$"
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "schema_version", "package_id", "profile", "synthetic",
+        "candidate", "binaries", "isolation", "cases", "budget", "limits"
+      ],
+      "properties": {
+        "schema": {"const": "C1-IA/1"},
+        "schema_version": {"const": 1},
+        "package_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "profile": {"type": "string", "enum": ["synthetic", "formal"]},
+        "synthetic": {"type": "boolean"},
+        "candidate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "commit", "dirty"],
+          "properties": {
+            "id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+            "dirty": {"const": false}
+          }
+        },
+        "binaries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["harness", "path", "version", "sha256"],
+            "properties": {
+              "harness": {"$ref": "#/$defs/harness"},
+              "path": {"type": "string", "minLength": 1, "pattern": "^/"},
+              "version": {"type": "string", "minLength": 1, "maxLength": 64},
+              "sha256": {"$ref": "#/$defs/sha256"}
+            }
+          }
+        },
+        "isolation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["policy", "status", "receipt_ref", "receipt_sha256"],
+          "properties": {
+            "policy": {"type": "string", "minLength": 1, "maxLength": 256},
+            "status": {"type": "string", "enum": ["attested", "absent"]},
+            "receipt_ref": {"oneOf": [{"$ref": "#/$defs/raw_ref"}, {"type": "null"}]},
+            "receipt_sha256": {"oneOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]}
+          }
+        },
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "case_id", "harness", "candidate_id", "binary_sha256", "input_sha256"
+            ],
+            "properties": {
+              "case_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+              "harness": {"$ref": "#/$defs/harness"},
+              "candidate_id": {"type": "string", "minLength": 1, "maxLength": 128},
+              "binary_sha256": {"$ref": "#/$defs/sha256"},
+              "input_sha256": {"$ref": "#/$defs/sha256"}
+            }
+          }
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["limit_seconds", "used_seconds"],
+          "properties": {
+            "limit_seconds": {"type": "integer", "minimum": 0},
+            "used_seconds": {"type": "integer", "minimum": 0}
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_events", "max_cases"],
+          "properties": {
+            "max_events": {"type": "integer", "minimum": 1},
+            "max_cases": {"type": "integer", "minimum": 1}
+          }
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq", "case_id", "candidate_id", "binary_sha256", "role", "phase",
+        "kind", "behavior", "fault_point", "exit_code", "signal",
+        "raw_ref", "raw_sha256"
+      ],
+      "properties": {
+        "seq": {"type": "integer", "minimum": 1},
+        "case_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+        "candidate_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "binary_sha256": {"$ref": "#/$defs/sha256"},
+        "role": {
+          "type": "string",
+          "enum": ["harness", "caller", "gate", "kernel", "observer"]
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["setup", "read", "write", "error", "unknown", "cleanup"]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "start", "tool_call", "response", "submit", "fault", "exit",
+            "cleanup", "skip", "violation"
+          ]
+        },
+        "behavior": {
+          "oneOf": [{"$ref": "#/$defs/behavior"}, {"type": "null"}]
+        },
+        "fault_point": {
+          "oneOf": [
+            {"type": "string", "minLength": 1, "maxLength": 128},
+            {"type": "null"}
+          ]
+        },
+        "exit_code": {
+          "oneOf": [
+            {"type": "integer", "minimum": 0, "maximum": 255},
+            {"type": "null"}
+          ]
+        },
+        "signal": {
+          "oneOf": [
+            {"type": "integer", "minimum": 1, "maximum": 64},
+            {"type": "null"}
+          ]
+        },
+        "raw_ref": {"$ref": "#/$defs/raw_ref"},
+        "raw_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "results": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "package_id", "candidate_id", "formal", "rows",
+        "limitations", "untested"
+      ],
+      "properties": {
+        "schema": {"const": "C1-IA/1"},
+        "package_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "candidate_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "formal": {"type": "boolean"},
+        "rows": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/row"}
+        },
+        "limitations": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "untested": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attempts", "ingress"],
+          "properties": {
+            "attempts": {"type": "null"},
+            "ingress": {"type": "null"}
+          }
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id", "harness", "behavior", "candidate_id", "binary_sha256",
+        "verdict", "expected", "observed", "operation_status",
+        "evidence_refs", "violations", "limitations"
+      ],
+      "properties": {
+        "case_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+        "harness": {"$ref": "#/$defs/harness"},
+        "behavior": {"$ref": "#/$defs/behavior"},
+        "candidate_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "binary_sha256": {"$ref": "#/$defs/sha256"},
+        "verdict": {
+          "type": "string",
+          "enum": ["PASS", "FAIL", "BLOCKED", "SKIP"]
+        },
+        "expected": {"type": "string", "minLength": 1},
+        "observed": {"type": "string", "minLength": 1},
+        "operation_status": {
+          "type": "string",
+          "enum": ["completed", "stopped", "unknown", "skipped"]
+        },
+        "evidence_refs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sha256"],
+            "properties": {
+              "path": {"$ref": "#/$defs/raw_ref"},
+              "sha256": {"$ref": "#/$defs/sha256"}
+            }
+          }
+        },
+        "violations": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "limitations": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      }
+    }
+  }
+}

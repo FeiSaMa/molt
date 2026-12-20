@@ -1,0 +1,62 @@
+# C1-IA/1 隔离见证原生接入证据（P1 离线骨架）
+
+状态：**P1 离线骨架，未实现原生执行与隔离**。本页只描述独立证据格式与离线判定器，不构成 C-1 验收，也不改变任何历史结论。
+
+- 设计草案：`docs/decisions/0030-c1-equivalent-native-evidence.md`（ADR-0030，维护者分支 `c1-equiv-adr`，PR #118 尚未合入；当前仓以草案路径为准）
+- 实施计划：`~/.local/state/molt/work/2026-12-20-c1-equivalent-adr/IMPLEMENTATION-PLAN.md`（P1、P4）
+
+## P1 范围
+
+已实现（新增，不改既有 `adapters/`、`tools/l3_observer/`、`schemas/v1/` 或状态令牌）：
+
+- `tools/c1_equivalent/evidence.schema.json`：独立 schema `C1-IA/1`（`schema_version: 1`），不进入 `schemas/v1`。
+- `tools/c1_equivalent/collect.py`：合成证据包构造辅助；单调事件 `seq`、相对 `raw/` 路径、SHA-256、拒绝重复/越界/覆盖写。
+- `tools/c1_equivalent/gate.py`：fail-closed 判定聚合。
+- `tools/c1_equivalent/verify.py`：离线校验 CLI。
+- `tools/c1_equivalent/isolation.py`、`run.py`：占位入口，固定 `BLOCKED`（exit 3）。
+- 测试：`tests/test_c1_equivalent_offline.py`、`tests/test_c1_equivalent_native.py`（后者默认及当前均 skip）。
+
+未实现（P1 明确不做）：真实 harness 运行、隔离/netns/root/BPF、本地模型推理、正式双端任务矩阵、独立复跑与凭据/授权链路。
+
+## 证据包布局
+
+```
+EVIDENCE_DIR/
+  manifest.json
+  events.jsonl
+  results.json
+  raw/<seq>-<name>.log ...
+```
+
+- `manifest.json`：固定 `schema=C1-IA/1`、`schema_version=1`、`package_id`、`profile`（`synthetic`/`formal`）、`synthetic` 标记、候选源码 `candidate.id/commit/dirty=false`、逐端二进制身份 `binaries[]{harness,path,version,sha256}`、隔离声明 `isolation{policy,status,receipt_ref,receipt_sha256}`、案表 `cases[]{case_id,harness,candidate_id,binary_sha256,input_sha256}`、预算与上限。
+- `events.jsonl`：每行封闭字段，含 `seq`（从 1 严格递增）、`case_id`、候选/二进制绑定、`role`、`phase`、`kind`、`behavior`、`fault_point`、`exit_code`/`signal`（仅 `exit` 事件二选一）、`raw_ref`/`raw_sha256`。
+- `results.json`：封闭字段，含 `formal` 标记、`rows`（每案×行为一行，封闭字段、候选/二进制绑定、`verdict`、`expected`/`observed`、`operation_status`、`evidence_refs[]{path,sha256}`、`violations`、`limitations`）、`untested.attempts/ingress` 恒为 `null`。
+- 必需行为行常量：`R, W, E1, E2, E3, U1, U2, LK1, LK2`；须覆盖 `opencode` 与 `codex` 两端，每案每个行为恰好一行。
+
+## 命令
+
+在仓库根执行（均不联网、不 root）：
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
+  python -m tools.c1_equivalent.verify EVIDENCE_DIR [--out REPORT.json] \
+  [--expect-manifest-sha256 HEX]
+
+PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
+  python -m tools.c1_equivalent.run
+
+PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
+  pytest -q tests/test_c1_equivalent_offline.py tests/test_c1_equivalent_native.py \
+  -p no:cacheprovider
+```
+
+## 判定语义
+
+- `PASS`（exit 0）：仅当证据完整、字段封闭、引用/摘要一致、候选与二进制身份统一、必需行齐全且无任何缺口。**P1 只对明确标注 `synthetic: true` 且 `profile: synthetic` 的完整测试夹具给出 PASS**，用于检验 verifier 自身逻辑，不代表 C-1 证据。
+- `FAIL`（exit 1）：采到明确违规证据（结果行 `violations` 非空、行 `verdict=FAIL` 或事件 `kind=violation`）。
+- `BLOCKED`（exit 3）：缺 `manifest.json`/`events.jsonl`/`results.json`/raw 文件、解析或 JSON schema 错误、raw/SHA-256 不一致、缺失必需 case×行为行、重复 case/行、事件 `seq` 重复/乱序/删行、跨候选或跨二进制混用、复用 `input_sha256`、`skip` 却 `exit_code=0`、`operation_status` 为 `skipped`/`unknown`/`stopped`、观察 `ambiguous`、预算或数量超限、合成夹具冒充正式（`formal: true`/`synthetic: false`）、以及 **所有 `profile: formal` 包**（P1 恒加缺口 `native_isolation_not_implemented_in_p1`，隔离未声明再加 `isolation_unattested`）。
+- `run.py` 当前无条件返回 `BLOCKED`（exit 3）：`native isolation execution not implemented in P1`。
+
+## Non-claims
+
+本骨架不证明任何原生行为，不声称 C-1 已满足或 B2 解除，不改写 L3 历史、C1–C10、M1–M4 资产、v0 provenance 或 Phase 1 结论；不进入 `schemas/v1`。合成 pytest 夹具仅用于离线回归判定器，不能用于验收；正式证据仍需独立评审、真实隔离与维护者另行裁定。未测 attempts/ingress 保持 `null`。
