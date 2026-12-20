@@ -179,3 +179,9 @@ Execution status is recorded separately in `origin/feat/f10-f07-closure:docs/res
 ### Append-only and baseline note (N2)
 
 The original record is a historical snapshot dated 2026-12-09 with `origin/main` start SHA `dae1f6f7...`. At the 2026-12-18 review baseline `origin/main` had advanced to `ece5f32` (including #93/#94); that drift does not invalidate the historical snapshot. Future updates to this ledger must be appended as new dated entries or errata without rewriting existing entries; this erratum follows that convention.
+
+### Addendum — 2026-12-20（V8R-08 更正注记）
+
+- **F09**：实现代码属于跨仓库 `feisama-base@5221491`（`scripts/opencode-digest`，未并入该仓库 `master`）；molt 仓库只交付审计与文档，不包含 F09 的可执行实现，也不能据本记录把 F09 代码视为本仓库交付。参见 [v7 delivery closure](../recovery/v7-delivery-closure.md) 的 F09 cross-repo analysis。
+- **F10**：原记录中的“PASS”仅指 docs-only prep（文档准备工作）完成，不是实现或运行验收通过；Stage B 仍为 PARTIAL / BLOCKED-by-design。参见同一 closure 分析的 F10 / F07 节。
+- 原 2026-12-09 记录与 2026-12-18 erratum 原文保持不变；本注记只补充上述两项的归属与证据。
