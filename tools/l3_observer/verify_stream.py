@@ -3,12 +3,17 @@
 
 PASS (0): complete seals, zero loss counters, and the requested stream shape
 (single connect+submit+ingress with contiguous offsets, refused connect with
-zero ingress, or multi-connection reuse/aba/dup2/cross_process where every
+zero ingress, multi-connection reuse/aba/dup2/cross_process where every
 successful connect pairs uniquely with one accept, one submit and one request
-with contiguous recv offsets).  FAIL (1): observed data contradicts the stream
-shape (ingress/submit mismatch, replay/duplicate seq, length mismatch, offset
-hole, multi-match, unexpected ingress).  BLOCKED (3): missing seal/log,
-nonzero loss/read counters, parse errors, or missing required evidence.
+with contiguous recv offsets, or M4a bypass modes writev/sendmmsg/nonblock/
+scm_rights/clone_files where exactly one connect pairs with one accept, one
+submit and one request; shared/imported paths may differ in pid but must keep
+the same sock/file identity and client_port, and nonblock accepts
+-EINPROGRESS).  FAIL (1): observed data contradicts the stream shape
+(ingress/submit mismatch, replay/duplicate seq, length mismatch, offset hole,
+multi-match/ambiguous submit, unexpected ingress).  BLOCKED (3): missing
+seal/log, nonzero loss/read counters, parse errors, or missing required
+evidence.
 """
 
 from __future__ import annotations
@@ -24,6 +29,13 @@ SOCKET_SCHEMA = 3
 RECEIVER_SCHEMA = 1
 ZERO_COUNTERS = ("reserve_fail", "read_err", "map_err", "discard", "bad_records", "lost")
 MULTI_MODES = ("reuse", "aba", "dup2", "cross_process")
+# M4a bypass single-connection modes (writev/sendmmsg/nonblock/scm_rights/
+# clone_files).  Shared/imported paths may have submit.pid != connect.pid but
+# still require the same sock/file identity and client_port.
+BYPASS_MODES = ("writev", "sendmmsg", "nonblock", "scm_rights", "clone_files")
+SINGLE_MODES = ("single",) + BYPASS_MODES
+PID_DIFF_MODES = ("cross_process", "scm_rights", "clone_files")
+ALL_MODES = ("single", "refused") + MULTI_MODES + BYPASS_MODES
 
 
 def _sock_order_key(ev: dict[str, Any]) -> tuple[int, int]:
@@ -129,7 +141,7 @@ def _verify_multi(
                     and c.get("file") != s.get("file")
                 ):
                     failures.append("file_identity_mismatch")
-                if mode != "cross_process":
+                if mode not in PID_DIFF_MODES:
                     if (
                         isinstance(c.get("pid"), int)
                         and isinstance(s.get("pid"), int)
@@ -389,14 +401,18 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
                 failures.append("connect_errno_not_econnrefused")
         if submits:
             failures.append("unexpected_submit_on_refused")
-    elif mode == "single":
+    elif mode in SINGLE_MODES:
         if not connects:
             gaps.append("connect_event_missing")
         elif len(connects) != 1:
             failures.append("connect_count")
         else:
             conn = connects[0]
-            if conn.get("ret") != 0:
+            checks["connect_ret"] = conn.get("ret")
+            if mode == "nonblock":
+                if conn.get("ret") not in (0, -115):
+                    failures.append("connect_async_result")
+            elif conn.get("ret") != 0:
                 failures.append("connect_not_successful")
 
         if not accepts and not requests and not recvs:
@@ -425,6 +441,8 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
                 failures.append("ingress_without_submit")
             elif len(matching) > 1:
                 failures.append("multiple_submit")
+                if mode in BYPASS_MODES:
+                    failures.append("ambiguous_submit")
             else:
                 sub = matching[0]
                 if sub.get("ret") != sub.get("len"):
@@ -437,6 +455,16 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
                     failures.append("local_port_mismatch")
                 if connects and sub.get("sock") != connects[0].get("sock"):
                     failures.append("socket_identity_mismatch")
+                if mode in BYPASS_MODES and connects:
+                    c0 = connects[0]
+                    if (
+                        c0.get("file") is not None
+                        and sub.get("file") is not None
+                        and c0.get("file") != sub.get("file")
+                    ):
+                        failures.append("file_identity_mismatch")
+                    if sub.get("local_port") != client_port:
+                        failures.append("submit_local_port_mismatch")
                 # offset continuity of receiver stream chunks
                 crecvs = sorted(
                     (r for r in recvs if r.get("conn_id") == cid),
@@ -455,6 +483,8 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
                     failures.append("recv_total_len_mismatch")
                 if req.get("method") != "POST":
                     failures.append("method_not_post")
+            if mode in BYPASS_MODES and len(submits) != 1:
+                failures.append("submit_count")
     elif mode in MULTI_MODES:
         _verify_multi(
             mode, port, gaps, failures, checks,
@@ -483,11 +513,7 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir")
-    ap.add_argument(
-        "--mode",
-        choices=("single", "refused", "reuse", "aba", "dup2", "cross_process"),
-        required=True,
-    )
+    ap.add_argument("--mode", choices=ALL_MODES, required=True)
     ap.add_argument("--port", type=int, required=True)
     args = ap.parse_args(argv)
     result = verify(Path(args.out_dir), args.mode, args.port)

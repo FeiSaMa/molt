@@ -46,7 +46,11 @@ clang -target bpf -O2 -g -D__TARGET_ARCH_x86 -Wno-missing-declarations \
 "$cc" -O2 -g -Wall -Wextra -std=gnu11 \
     "$here/synth/producer.c" -o "$out/synth/producer"
 
+# M4a bypass-path stimulus.
+"$cc" -O2 -g -Wall -Wextra -std=gnu11 -pthread \
+    "$here/synth/bypass.c" -o "$out/synth/bypass"
+
 printf 'built: %s\n' "$out"
 printf '  %s\n' "$out/observer.bpf.o" "$out/collector" "$out/watchdog" \
     "$out/synth/task" "$out/socket.bpf.o" "$out/socket_collector" \
-    "$out/synth/producer"
+    "$out/synth/producer" "$out/synth/bypass"

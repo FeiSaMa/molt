@@ -313,3 +313,43 @@ M3b 在 M3a 单连接原型上增加多连接、共享 fd、fd 复用、跨进�
 req4 完整证据（M3b 仅为同步 loopback 原型，未覆盖异步/旁路）、流水线并发
 请求、req5 异步旁路与用户 buffer 字节摘要（实际发送值）、req6、req7 独立
 recorder /私有管道交接、HTTP chunked/边角解析、资格矩阵与原生集成。
+
+## M4a bypass coverage slice
+
+This section is a narrow, testable slice of DESIGN §C M4 (`req5`: async and
+import bypass, shared file table, batch writes, other paths). It is **not**
+completion of `req5` and does not by itself establish `C-1` or native
+eligibility.
+
+- Stimulus: `synth/bypass` (`synth/bypass.c`), comm forced to `producer` via
+  `prctl(PR_SET_NAME)`. Modes: `writev --port P` (three iovecs, one POST),
+  `sendmmsg --port P` (one mmsghdr/message carrying one POST), `nonblock
+  --port P` (non-blocking connect → EINPROGRESS → poll → SO_ERROR=0 → POST),
+  `scm_rights --port P` (parent connects, passes TCP fd over Unix socketpair to
+  child, child sends POST), `clone_files --port P` (thread A connects, thread
+  B submits on the shared file table).
+- Kernel hooks are unchanged from M3a/M3b (`inet_stream_connect`,
+  `tcp_sendmsg`, global `seq`, producer comm filter, schema 3). All five modes
+  end in `tcp_sendmsg`, so no new hook point was added; `sendfile`/`splice`
+  and io_uring are deliberately not hooked and remain **UNKNOWN**.
+- Verifier (`verify_stream.py`) adds modes `writev`, `sendmmsg`, `nonblock`,
+  `scm_rights`, `clone_files`. Shared/imported paths allow
+  `submit.pid != connect.pid` but require the same `sock`/`file` identity and
+  `client_port`; `nonblock` accepts connect return `-EINPROGRESS (-115)` (or
+  `0`); any multiple/ambiguous/unattributable submit is `FAIL`, never `PASS`.
+- Coverage table: [`coverage_table.md`](coverage_table.md) — per-path status
+  (OBSERVED / EXCLUDED_BY_DESIGN / UNKNOWN / UNVERIFIED) and fail-closed
+  rules. io_uring, SQPOLL, sendfile/splice and IPv6 are `UNKNOWN`; Unix/UDP
+  are `EXCLUDED_BY_DESIGN` (outside hook scope, not an exclusion of risk).
+- Commands:
+
+  ```bash
+  bash tools/l3_observer/build.sh /tmp/molt-l3-observer-m4
+  PYTHONDONTWRITEBYTECODE=1 uv run --python 3.12.13 pytest -q tests/test_l3_observer_scope.py
+  # root E2E (BPF load requires root):
+  MOLT_L3_OBSERVER_E2E=1 pytest -q tests/test_l3_observer_scope.py
+  ```
+
+Conclusion boundary: M4a only adds bypass-path stimuli, a per-path coverage
+table, and fail-closed verifier judgements. Any UNKNOWN/UNVERIFIED row must
+not be counted as excluded and blocks claiming `req5` done.
