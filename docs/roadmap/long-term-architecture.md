@@ -114,6 +114,9 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 
 2026-12-07 观察器可行性门更新：L3 观察器可行性门停在 OpenCode 多线程启动的 `clone3` 竞态，入口快照无法确定内核有效创建 flags，未建立可证明的后代覆盖，Codex 未启动；L3 仍为 partial/BLOCKED，`L3-ZERO-PROVIDER-R1` 已提出但**未采纳**。M3 制品已刷新为 `ac4eba4`（302/302 blob 匹配、11/11 负向样本拒绝），但其干净空缓存接收者复跑因国际出口不可用而 BLOCKED，`9f19712` 仍是最后完整验证候选，参与者字段留空。Phase 1 仍为 DOING；合并、制品或可行性门都不等于验收。见 [L3 观察器环境要求](../operations/l3-observer-requirements.md) 与 [M3 当前候选](../operations/independent-trial.md)。
 
+
+2026-12-20 状态：v8 恢复计划基线为 `dae1f6f`；其后 v7/v8 交付与当前执行状态、证据索引见 [project-management/DASHBOARD.md](../../project-management/DASHBOARD.md)。Phase 1 仍为 DOING；C-1 按 ADR-0028 B2 维持未满足，观察器原型 M1–M4 与 M5/req6 STOP 评估见 [Observer tools](../../tools/l3_observer/README.md)，独立参与者（V8R-11）与原生证据（V8R-12）仍为阻塞项。
+
 ### Phase 2 — Agent Platform
 
 **目标**：在核心与集成稳定后，提供可选的 Agent 平台能力；用户可以自带执行端，也可以使用 molt 提供的执行端。
