@@ -51,3 +51,28 @@ the rerun.
 
 No reviewer has been pre-filled or represented as having signed off. This evidence inventory does not
 change `docs/roadmap.md` status tokens, and it does not upgrade any C1–C10 row.
+
+## Exit review checklist (appended 2026-12-20)
+
+Status: working checklist only; no reviewer has signed. The evidence table above and its earlier content are unchanged. This checklist tells a future reviewer how to rebuild the five-condition judgment from the same candidate and tells an integration executor what C-3 evidence to preserve before starting an integration run.
+
+### Reviewer steps
+
+1. Bind every evidence row/gap to candidate identity, subject digests, environment, inputs, commands, raw results, evidence tier, accessible location, and uncovered scope; keep historical evidence versioned.
+2. C-1: for each harness list all four required paths (fixed-snapshot read, state submit, error handling, unknown-result handling). Any missing path keeps the condition not met; versions/inputs/commands/results and observer qualification records must be present.
+3. C-2: require public-material identity, the participant's non-implementer independence basis, and raw feedback in the participant's own words. Reject implementer-filled conclusions; a maintainer walkthrough is not a substitute.
+4. C-3 (executor, before integration): define the upstream tree, the adapter layer, and the writable state directory; record upstream version/source, patches, and the mapping from source to loaded artifacts.
+5. C-3: capture a before/after upstream-tree inventory covering untracked entries, file types, permissions, content digests, and symlink targets; record differences and any read-only guarantee or process log.
+6. C-3: a before/after match only shows no net difference. In-place rewrite-and-restore cannot be excluded; state that limitation. Binary-only artifacts without source mapping leave an evidence gap.
+7. C-3: when a change occurs, state whether it is an adapter-layer change or a contract gap for reviewer ruling. Static checks (V8R-14) and measured upstream-tree evidence are listed separately and cannot substitute for each other.
+8. C-4: cite the earlier command and mark old absolute paths as historical values. On rerun, bind the same-source kernel, Node, Python, and pin; verify the saved version identity and the Reader's actual output.
+9. C-5: list excluded materials and reasons (narrow trials, fixed-input reuse, synthetic evidence presented as native, etc.) so the reviewer can see the rule was applied rather than assumed.
+10. Keep every per-row decision, reviewer name, date, independence basis, and the overall Phase 1 decision blank until a real reviewer fills them.
+
+### Checklist acceptance and stop conditions
+
+- Paper exercise against this file: C-3 focused run `tests/test_adapter_import_isolation.py` 5 passed / 0 skipped; C-4 focused run `tests/test_workspace_reader_contract.py` 6 passed / 0 skipped; the earlier run with `MOLT_KERNEL_BIN` unset skipped four kernel-dependent Reader tests (exit 0 does not turn those skips into a pass).
+- Counterexamples must not yield a pass verdict: (a) key Reader test skipped while pytest exits 0; (b) only a static scan supplied for C-3; (c) upstream version mismatch; (d) implementer-filled participant feedback; (e) synthetic result presented as native.
+- The checklist must reproduce the current five assessments (C-1/C-2 not met; C-3/C-4 evidence present with sign-off pending; C-5 rule recorded) and leave every sign-off field blank. Unreachable links are marked missing or to verify; never write measured results from summaries.
+- Document diff is limited to appending this section to this file; `git diff --check` passes; every reference is locatable. Review of this checklist is not a stage sign-off.
+- Completion leaves V8R-18 `DOING`; an independent reviewer signs only after C-1/C-2/C-3 evidence is complete.
