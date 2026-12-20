@@ -74,6 +74,7 @@ def parse_one_request(buf: bytearray) -> tuple[dict | None, int, str]:
     except (UnicodeDecodeError, IndexError):
         return None, 0, "bad_request_line"
     cl = None
+    close_conn = False
     for raw in lines[1:]:
         try:
             line = raw.decode("ascii")
@@ -82,13 +83,16 @@ def parse_one_request(buf: bytearray) -> tuple[dict | None, int, str]:
         if ":" not in line:
             return None, 0, "bad_header"
         name, value = line.split(":", 1)
-        if name.strip().lower() == "content-length":
+        lname = name.strip().lower()
+        if lname == "content-length":
             try:
                 cl = int(value.strip())
             except ValueError:
                 return None, 0, "bad_content_length"
             if cl < 0:
                 return None, 0, "bad_content_length"
+        elif lname == "connection" and value.strip().lower() == "close":
+            close_conn = True
     if cl is None:
         return None, 0, "missing_content_length"
     total = head_end + cl
@@ -99,6 +103,7 @@ def parse_one_request(buf: bytearray) -> tuple[dict | None, int, str]:
         "method": method,
         "path": path,
         "sha256": hashlib.sha256(req).hexdigest(),
+        "close": close_conn,
     }, total, ""
 
 
@@ -115,11 +120,13 @@ def handle_conn(rx: Receiver, conn: socket.socket, client_port: int, server_port
     })
     conn.settimeout(0.5)
     buf = bytearray()
+    base_offset = 0
     offset = 0
     seq = 0
     request_seq = 0
-    responded = False
-    while True:
+    done = False
+    failed = False
+    while not done and not failed:
         if time.monotonic() >= stop_at or rx_stopped():
             break
         try:
@@ -144,7 +151,7 @@ def handle_conn(rx: Receiver, conn: socket.socket, client_port: int, server_port
         })
         seq += 1
         buf.extend(chunk)
-        while not responded:
+        while True:
             info, total, err = parse_one_request(buf)
             if info is None:
                 if err == "incomplete_headers" or err == "incomplete_body":
@@ -156,7 +163,7 @@ def handle_conn(rx: Receiver, conn: socket.socket, client_port: int, server_port
                     "conn_id": cid,
                     "reason": err,
                 })
-                responded = True
+                failed = True
                 break
             rx.counters["requests"] += 1
             rx.emit({
@@ -164,26 +171,29 @@ def handle_conn(rx: Receiver, conn: socket.socket, client_port: int, server_port
                 "kind": "request",
                 "conn_id": cid,
                 "request_seq": request_seq,
-                "offset": 0,
+                "offset": base_offset,
                 "len": total,
                 "method": info["method"],
                 "path": info["path"],
                 "sha256": info["sha256"],
             })
             request_seq += 1
+            base_offset += total
+            del buf[:total]
+            close_conn = bool(info.get("close"))
             try:
                 conn.sendall(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
-                    b"Connection: close\r\n\r\nOK"
+                    b"Connection: " + (b"close" if close_conn else b"keep-alive")
+                    + b"\r\n\r\nOK"
                 )
             except OSError:
+                failed = True
                 break
-            responded = True
-            break
-        if responded:
-            # Drain any extra bytes briefly is unnecessary for a single request.
-            break
-    if not responded and buf:
+            if close_conn:
+                done = True
+                break
+    if not done and not failed and buf:
         rx.counters["parse_errors"] += 1
         rx.emit({
             "schema": SCHEMA,
@@ -191,6 +201,14 @@ def handle_conn(rx: Receiver, conn: socket.socket, client_port: int, server_port
             "conn_id": cid,
             "reason": "eof_without_complete_request",
         })
+    rx.emit({
+        "schema": SCHEMA,
+        "kind": "eof",
+        "conn_id": cid,
+        "total_len": offset,
+        "requests": request_seq,
+        "complete": done or failed,
+    })
     try:
         conn.close()
     except OSError:

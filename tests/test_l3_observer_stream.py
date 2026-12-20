@@ -280,6 +280,174 @@ def test_refused_wrong_errno_fail(tmp_path):
     assert res["verdict"] == "FAIL"
 
 
+def _multi_records(
+    port: int,
+    n: int,
+    *,
+    same_identity: bool = False,
+    pid: int = 100,
+    submit_pid: int | None = None,
+    start_client_port: int = 40000,
+    sock_base: int = 1234,
+    request_len: int = 100,
+) -> tuple[list[dict], list[dict]]:
+    socket_records: list[dict] = []
+    receiver_records: list[dict] = []
+    for i in range(n):
+        cp = start_client_port if same_identity else start_client_port + i
+        sock = sock_base if same_identity else sock_base + i
+        fid = 1 if same_identity else 1 + i
+        seq = 1 + 2 * i
+        spid = pid if submit_pid is None else submit_pid
+        base = {
+            "schema": 3, "cpu": 0, "comm": "producer",
+            "sock": sock, "file": fid, "sk": 2, "sk_cookie": 3,
+            "family": 2, "type": 1, "peer_family": 2,
+            "peer_port": port, "peer_addr": "127.0.0.1",
+            "local_port": cp, "remote_port": port,
+            "sockaddr_len": 16, "read_error_bits": 0,
+        }
+        connect = {
+            **base, "kind": "connect", "seq": seq, "pid": pid,
+            "tgid": pid, "len": 0, "ret": 0,
+        }
+        submit = {
+            **base, "kind": "submit", "seq": seq + 1, "pid": spid,
+            "tgid": spid, "len": request_len, "ret": request_len,
+        }
+        socket_records.extend([connect, submit])
+        cid = i + 1
+        digest = hashlib.sha256(f"req-{i}".encode()).hexdigest()
+        receiver_records.extend([
+            {"schema": 1, "kind": "accept", "conn_id": cid,
+             "client_port": cp, "server_port": port},
+            {"schema": 1, "kind": "recv", "conn_id": cid, "seq": 0,
+             "offset": 0, "len": request_len, "sha256": digest},
+            {"schema": 1, "kind": "request", "conn_id": cid, "request_seq": 0,
+             "offset": 0, "len": request_len, "method": "POST", "path": "/l3",
+             "sha256": digest},
+        ])
+    return socket_records, receiver_records
+
+
+@pytest.mark.parametrize("mode", ["reuse", "aba"])
+def test_positive_multi_connections(tmp_path, mode):
+    port = 18080
+    sock, rx = _multi_records(port, 3)
+    out = _write_fixture(tmp_path, mode=mode, port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, mode, port)
+    assert res["verdict"] == "PASS", res
+    assert res["checks"]["attributable_connections"] == 3
+
+
+def test_positive_aba_reused_identity(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 3, same_identity=True)
+    out = _write_fixture(tmp_path, mode="aba", port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, "aba", port)
+    assert res["verdict"] == "PASS", res
+    assert res["checks"]["attributable_connections"] == 3
+
+
+def test_positive_dup2_single_ofd(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 1)
+    out = _write_fixture(tmp_path, mode="dup2", port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, "dup2", port)
+    assert res["verdict"] == "PASS", res
+
+
+def test_positive_cross_process_pid_diff(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 1, pid=100, submit_pid=200)
+    out = _write_fixture(tmp_path, mode="cross_process", port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, "cross_process", port)
+    assert res["verdict"] == "PASS", res
+
+
+def test_pid_mismatch_non_cross_process_fail(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 1, pid=100, submit_pid=200)
+    out = _write_fixture(tmp_path, mode="reuse", port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, "reuse", port)
+    assert res["verdict"] == "FAIL"
+    assert "pid_mismatch" in res["failures"]
+
+
+def test_submit_replay_duplicate_seq_fail(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 1)
+    sock.append(dict(sock[1]))
+    out = _write_fixture(tmp_path, mode="reuse", port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, "reuse", port)
+    assert res["verdict"] == "FAIL"
+    assert "submit_replay" in res["failures"]
+    assert "duplicate_socket_seq" in res["failures"]
+
+
+def test_submit_matched_two_conns_fail(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 2, same_identity=True)
+    # drop second submit: one submit cannot attribute two connections
+    sock = [sock[0], sock[1], sock[2]]
+    out = _write_fixture(tmp_path, mode="aba", port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, "aba", port)
+    assert res["verdict"] == "FAIL"
+    assert "submit_shared_by_multiple_conns" in res["failures"]
+
+
+def test_multi_missing_request_blocked(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 2)
+    rx = [r for r in rx if not (r.get("conn_id") == 2 and r.get("kind") == "request")]
+    out = _write_fixture(tmp_path, mode="reuse", port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, "reuse", port)
+    assert res["verdict"] == "BLOCKED"
+    assert "missing_request_boundary" in res["gaps"]
+
+
+def test_multi_missing_recv_fail(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 2)
+    rx = [r for r in rx if not (r.get("conn_id") == 2 and r.get("kind") == "recv")]
+    out = _write_fixture(tmp_path, mode="reuse", port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, "reuse", port)
+    assert res["verdict"] == "FAIL"
+    assert "recv_missing" in res["failures"]
+
+
+def test_multi_seal_counter_mismatch_blocked(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 2)
+    out = _write_fixture(tmp_path, mode="reuse", port=port,
+                         socket_records=sock, receiver_records=rx,
+                         receiver_counter_overrides={"accepts": 1})
+    res = verify_stream.verify(out, "reuse", port)
+    assert res["verdict"] == "BLOCKED"
+    assert "receiver_seal:accept_count_mismatch" in res["gaps"]
+
+
+def test_multi_duplicate_recv_seq_fail(tmp_path):
+    port = 18080
+    sock, rx = _multi_records(port, 1)
+    dup = dict(next(r for r in rx if r.get("kind") == "recv"))
+    rx.insert(2, dup)
+    out = _write_fixture(tmp_path, mode="dup2", port=port,
+                         socket_records=sock, receiver_records=rx)
+    res = verify_stream.verify(out, "dup2", port)
+    assert res["verdict"] == "FAIL"
+    assert "duplicate_recv_seq" in res["failures"]
+
+
 def test_compile_smoke(tmp_path):
     if not shutil.which("clang") or not shutil.which("bpftool") or not Path("/sys/kernel/btf/vmlinux").is_file():
         pytest.skip("clang/bpftool/kernel BTF unavailable")
@@ -382,3 +550,64 @@ def test_root_e2e_single_and_refused(tmp_path):
 
     run_case("single")
     run_case("refused")
+
+
+@pytest.mark.skipif(
+    os.environ.get("MOLT_L3_OBSERVER_E2E") != "1" or not hasattr(os, "geteuid") or os.geteuid() != 0,
+    reason="root E2E gated by MOLT_L3_OBSERVER_E2E=1 (requires root)",
+)
+@pytest.mark.parametrize("mode", ["dup2", "reuse", "cross_process", "aba"])
+def test_root_e2e_shared_reuse_replay_modes(tmp_path, mode):
+    build = Path(os.environ.get("MOLT_L3_OBSERVER_BUILD", str(tmp_path / "build")))
+    if not (build / "socket.bpf.o").is_file():
+        p = subprocess.run(["bash", str(OBS / "build.sh"), str(build)],
+                           capture_output=True, text=True, timeout=180)
+        assert p.returncode == 0, p.stderr[-2000:]
+
+    out = tmp_path / mode
+    out.mkdir()
+    port_file = out / "receiver.port"
+    ready_rx = out / "receiver.ready"
+    ready_col = out / "collector.ready"
+    receiver = subprocess.Popen([
+        sys.executable, str(OBS / "receiver.py"),
+        "--out", str(out), "--port-file", str(port_file),
+        "--ready-file", str(ready_rx), "--duration-ms", "15000",
+    ])
+    try:
+        _wait_file(ready_rx)
+        target = int(port_file.read_text().strip())
+        collector = subprocess.Popen(
+            [str(build / "socket_collector"), "--object", str(build / "socket.bpf.o"),
+             "--out", str(out), "--duration-ms", "10000",
+             "--ready-file", str(ready_col)],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            _wait_file(ready_col)
+            p = subprocess.run(
+                [str(build / "synth/producer"), mode, "--port", str(target)],
+                capture_output=True, text=True, timeout=20)
+            assert p.returncode == 0, p.stdout + p.stderr
+            summary = json.loads(p.stdout)
+            assert summary["ok"] is True
+            assert summary["mode"] == mode
+            assert collector.stdin is not None
+            collector.stdin.write(b"x\n")
+            collector.stdin.flush()
+            collector.wait(timeout=15)
+            assert collector.returncode == 0, collector.stderr.read().decode(errors="replace")
+        finally:
+            _stop(collector if collector.poll() is None else collector)
+        receiver.terminate()
+        receiver.wait(timeout=10)
+        assert receiver.returncode == 0
+        v = subprocess.run(
+            [sys.executable, str(OBS / "verify_stream.py"), str(out),
+             "--mode", mode, "--port", str(target)],
+            capture_output=True, text=True, timeout=20)
+        assert v.returncode == 0, v.stdout + v.stderr
+        assert json.loads(v.stdout)["verdict"] == "PASS"
+    finally:
+        _stop(receiver)

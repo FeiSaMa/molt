@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""M3a offline stream evidence verifier (stdlib only).
+"""M3a/M3b offline stream evidence verifier (stdlib only).
 
 PASS (0): complete seals, zero loss counters, and the requested stream shape
-(single connect+submit+ingress with contiguous offsets, or refused connect
-with zero ingress).  FAIL (1): observed data contradicts the stream shape
-(e.g. ingress without submit, length mismatch, offset hole, unexpected
-ingress).  BLOCKED (3): missing seal/log, nonzero loss/read counters, parse
-errors, or missing required evidence.
+(single connect+submit+ingress with contiguous offsets, refused connect with
+zero ingress, or multi-connection reuse/aba/dup2/cross_process where every
+successful connect pairs uniquely with one accept, one submit and one request
+with contiguous recv offsets).  FAIL (1): observed data contradicts the stream
+shape (ingress/submit mismatch, replay/duplicate seq, length mismatch, offset
+hole, multi-match, unexpected ingress).  BLOCKED (3): missing seal/log,
+nonzero loss/read counters, parse errors, or missing required evidence.
 """
 
 from __future__ import annotations
@@ -21,6 +23,183 @@ from typing import Any
 SOCKET_SCHEMA = 3
 RECEIVER_SCHEMA = 1
 ZERO_COUNTERS = ("reserve_fail", "read_err", "map_err", "discard", "bad_records", "lost")
+MULTI_MODES = ("reuse", "aba", "dup2", "cross_process")
+
+
+def _sock_order_key(ev: dict[str, Any]) -> tuple[int, int]:
+    seq = ev.get("seq")
+    ktime = ev.get("ktime_ns")
+    return (
+        seq if isinstance(seq, int) else -1,
+        ktime if isinstance(ktime, int) else 0,
+    )
+
+
+def _verify_multi(
+    mode: str,
+    port: int,
+    gaps: list[str],
+    failures: list[str],
+    checks: dict[str, Any],
+    connects: list[dict[str, Any]],
+    submits: list[dict[str, Any]],
+    accepts: list[dict[str, Any]],
+    requests: list[dict[str, Any]],
+    recvs: list[dict[str, Any]],
+) -> None:
+    ok_connects: list[dict[str, Any]] = []
+    for c in connects:
+        if c.get("ret") == 0:
+            ok_connects.append(c)
+        else:
+            failures.append("connect_failed")
+    if not ok_connects:
+        gaps.append("connect_event_missing")
+    if not accepts and not requests and not recvs:
+        failures.append("missing_ingress")
+
+    seen_cids: set[Any] = set()
+    for a in accepts:
+        cid = a.get("conn_id")
+        if not isinstance(cid, int):
+            gaps.append("accept_missing_conn_id")
+        elif cid in seen_cids:
+            failures.append("duplicate_conn_id")
+        else:
+            seen_cids.add(cid)
+        if a.get("server_port") != port:
+            failures.append("accept_server_port_mismatch")
+
+    conn_groups: dict[int, list[dict[str, Any]]] = {}
+    for c in ok_connects:
+        lp = c.get("local_port")
+        if not isinstance(lp, int):
+            gaps.append("connect_missing_local_port")
+            continue
+        conn_groups.setdefault(lp, []).append(c)
+    acc_groups: dict[int, list[dict[str, Any]]] = {}
+    for a in accepts:
+        cp = a.get("client_port")
+        if not isinstance(cp, int):
+            gaps.append("accept_missing_client_port")
+            continue
+        acc_groups.setdefault(cp, []).append(a)
+    sub_groups: dict[int, list[dict[str, Any]]] = {}
+    for s in submits:
+        lp = s.get("local_port")
+        if not isinstance(lp, int):
+            gaps.append("submit_missing_local_port")
+            continue
+        sub_groups.setdefault(lp, []).append(s)
+
+    all_ports = sorted(set(conn_groups) | set(acc_groups) | set(sub_groups))
+    pairs: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    for p in all_ports:
+        cs = sorted(conn_groups.get(p, []), key=_sock_order_key)
+        acs = sorted(acc_groups.get(p, []), key=lambda a: a.get("conn_id", 0))
+        ss = sorted(sub_groups.get(p, []), key=_sock_order_key)
+        if acs and not cs:
+            failures.append("accept_without_connect")
+        if cs and not acs:
+            failures.append("connect_without_accept")
+        elif cs and acs and len(cs) != len(acs):
+            failures.append("connect_accept_count_mismatch")
+        if (cs or acs) and not ss:
+            failures.append("ingress_without_submit")
+        elif ss and len(ss) != len(cs):
+            if len(ss) > len(cs):
+                failures.append("multiple_submit")
+            elif len(ss) >= 1:
+                failures.append("submit_shared_by_multiple_conns")
+            else:
+                failures.append("unmatched_submit")
+        if cs and len(cs) == len(acs) == len(ss):
+            for c, a, s in zip(cs, acs, ss, strict=True):
+                if c.get("local_port") != a.get("client_port"):
+                    failures.append("local_port_mismatch")
+                if s.get("ret") != s.get("len"):
+                    failures.append("submit_incomplete")
+                if not isinstance(s.get("len"), int) or s.get("len", 0) <= 0:
+                    failures.append("submit_len_invalid")
+                if c.get("sock") != s.get("sock"):
+                    failures.append("socket_identity_mismatch")
+                if (
+                    c.get("file") is not None
+                    and s.get("file") is not None
+                    and c.get("file") != s.get("file")
+                ):
+                    failures.append("file_identity_mismatch")
+                if mode != "cross_process":
+                    if (
+                        isinstance(c.get("pid"), int)
+                        and isinstance(s.get("pid"), int)
+                        and c["pid"] != s["pid"]
+                    ):
+                        failures.append("pid_mismatch")
+                pairs.append((c, a, s))
+    checks["attributable_connections"] = len(pairs)
+
+    req_by_cid: dict[Any, list[dict[str, Any]]] = {}
+    for r in requests:
+        req_by_cid.setdefault(r.get("conn_id"), []).append(r)
+    recv_by_cid: dict[Any, list[dict[str, Any]]] = {}
+    for r in recvs:
+        recv_by_cid.setdefault(r.get("conn_id"), []).append(r)
+    for cid in list(req_by_cid) + list(recv_by_cid):
+        if cid not in seen_cids:
+            failures.append("receiver_unknown_conn")
+            break
+
+    submit_for_acc = {id(a): s for (_c, a, s) in pairs}
+    for a in accepts:
+        cid = a.get("conn_id")
+        if cid not in seen_cids:
+            continue
+        reqs = req_by_cid.get(cid, [])
+        if not reqs:
+            gaps.append("missing_request_boundary")
+            continue
+        if len(reqs) > 1:
+            failures.append("duplicate_request")
+            continue
+        req = reqs[0]
+        if req.get("request_seq") != 0:
+            failures.append("request_seq_nonzero")
+        if req.get("offset") != 0:
+            failures.append("request_offset")
+        if req.get("method") != "POST":
+            failures.append("method_not_post")
+        sub = submit_for_acc.get(id(a))
+        if sub is not None and req.get("len") != sub.get("len"):
+            failures.append("len_mismatch")
+        crecvs = sorted(
+            recv_by_cid.get(cid, []),
+            key=lambda r: r.get("seq") if isinstance(r.get("seq"), int) else -1,
+        )
+        if not crecvs:
+            failures.append("recv_missing")
+            continue
+        seq_seen: set[Any] = set()
+        expect_off = 0
+        bad = False
+        for idx, r in enumerate(crecvs):
+            rs = r.get("seq")
+            if rs in seq_seen:
+                failures.append("duplicate_recv_seq")
+                bad = True
+                break
+            seq_seen.add(rs)
+            if rs != idx:
+                failures.append("recv_seq_gap")
+                bad = True
+                break
+            if r.get("offset") != expect_off:
+                failures.append("offset_gap")
+                bad = True
+                break
+            expect_off += r.get("len", 0) if isinstance(r.get("len"), int) else 0
+        if not bad and expect_off != req.get("len"):
+            failures.append("recv_total_len_mismatch")
 
 
 def sha256_file(path: Path) -> tuple[int, str]:
@@ -160,6 +339,18 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
             gaps.append("receiver_event:error")
             break
 
+    seen_socket_seqs: set[int] = set()
+    for ev in sock_events:
+        seq_val = ev.get("seq")
+        if not isinstance(seq_val, int):
+            continue
+        if seq_val in seen_socket_seqs:
+            failures.append("duplicate_socket_seq")
+            if ev.get("kind") == "submit":
+                failures.append("submit_replay")
+            break
+        seen_socket_seqs.add(seq_val)
+
     connects = [e for e in sock_events if e.get("kind") == "connect" and e.get("peer_port") == port]
     submits = [e for e in sock_events if e.get("kind") == "submit" and e.get("remote_port") == port]
     accepts = [e for e in rx_events if e.get("kind") == "accept"]
@@ -264,6 +455,11 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
                     failures.append("recv_total_len_mismatch")
                 if req.get("method") != "POST":
                     failures.append("method_not_post")
+    elif mode in MULTI_MODES:
+        _verify_multi(
+            mode, port, gaps, failures, checks,
+            connects, submits, accepts, requests, recvs,
+        )
     else:
         gaps.append(f"unknown_mode:{mode}")
 
@@ -287,7 +483,11 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir")
-    ap.add_argument("--mode", choices=("single", "refused"), required=True)
+    ap.add_argument(
+        "--mode",
+        choices=("single", "refused", "reuse", "aba", "dup2", "cross_process"),
+        required=True,
+    )
     ap.add_argument("--port", type=int, required=True)
     args = ap.parse_args(argv)
     result = verify(Path(args.out_dir), args.mode, args.port)

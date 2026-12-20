@@ -276,8 +276,40 @@ MOLT_L3_OBSERVER_E2E=1 MOLT_L3_OBSERVER_BUILD=/tmp/molt-l3-observer-m3 \
 SIGTERM receiver → `python tools/l3_observer/verify_stream.py OUT --mode
 single --port P` 检查退出码 0。
 
+## M3b · 多连接/共享/复用/日志丢失场景（原型，非 req4 完整证据）
+
+M3b 在 M3a 单连接原型上增加多连接、共享 fd、fd 复用、跨进程与 ABA
+回放场景，仍只覆盖合成 loopback 同步 stream，**不是 req4 完整证据**，
+未覆盖异步/旁路（io_uring、sendfile/splice、TLS、UDP 等）。
+
+- `synth/producer.c` 新增模式（comm 仍为 `producer`，stdout 打 JSON 摘要）：
+  - `dup2 --port P`：连接后用 `fcntl(F_DUPFD)` 复制另一 fd，经该 fd 单次
+    完整 POST（同一 OFD），验证写归因仍指向同一 socket/file 且仅一请求。
+  - `reuse --port P [--count N]`：循环连接/单 POST/close N 次（默认 2），
+    每次重新 `socket()`，尝试复用同一 fd 号，独立记录每次连接与请求。
+  - `cross_process --port P`：父进程 socket+connect，fork 子进程用继承 fd
+    发送完整 POST 并读响应，子进程退出后父 close；connect 记父 pid、
+    submit 记子 pid，但 sock/file 与 client_port 相同。
+  - `aba --port P [--count N]`：反复 connect/send/close N 次（默认 3），
+    制造同址/同 fd 复用，要求 N 个独立连接与请求不被合并或错配。
+  - 保留 `single` / `refused` 行为不变。
+- `receiver.py`：按 `conn_id` 独立记录 accept/recv/request/eof，支持同一
+  连接多个顺序请求（`request.offset` 为连接流内偏移），counter 汇总和
+  seal 不变。
+- `verify_stream.py`：`--mode single|refused|reuse|aba|dup2|cross_process`，
+  `single`/`refused` 判定不变。多连接模式下：每个成功 connect 按
+  `local_port == accept.client_port` 配对唯一 accept，每 conn 唯一 submit
+  （sock/file 一致；`cross_process` 允许 `submit.pid != connect.pid`，其他
+  模式不一致 FAIL `pid_mismatch`），每 conn 唯一 request，offset 从 0 连续
+  到 EOF 且 len 等于 submit.len 与 `ret == len`，全部一一匹配才 PASS。
+  负控：同 seq 重复/重放事件 FAIL (`duplicate_socket_seq` /
+  `submit_replay`)，一个 submit 对应多 conn FAIL
+  (`submit_shared_by_multiple_conns`)，缺 request BLOCKED
+  (`missing_request_boundary`)，缺 recv FAIL (`recv_missing`)，重复 recv
+  seq FAIL (`duplicate_recv_seq`)，seal 计数/字节/sha 不符 BLOCKED。
+
 ## 未做（后续 M3b+）
 
-dup2 共享 fd 争用、fd 复用、跨进程、ABA 回放、日志丢失负控、多请求/流水线、
-req5 异步旁路与用户 buffer 字节摘要（实际发送值）、req6、req7 独立 recorder
-/私有管道交接、HTTP chunked/边角解析、资格矩阵与原生集成。
+req4 完整证据（M3b 仅为同步 loopback 原型，未覆盖异步/旁路）、流水线并发
+请求、req5 异步旁路与用户 buffer 字节摘要（实际发送值）、req6、req7 独立
+recorder /私有管道交接、HTTP chunked/边角解析、资格矩阵与原生集成。
