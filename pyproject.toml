@@ -29,7 +29,7 @@ molt = "molt.cli:main"
 [tool.hatch.build]
 # Both artifacts carry the same kernel-facing Python runtime.
 exclude = [
-  "/molt/adapters", "/molt/demo.py", "/molt/bench.py", "/molt/shell_bundle.py", "/molt/shell_loader.py",
+  "/molt/demo.py", "/molt/bench.py", "/molt/shell_bundle.py", "/molt/shell_loader.py",
   "/molt/schema.py",
   "/molt/core/archive.py", "/molt/core/audit.py", "/molt/core/engine.py",
   "/molt/core/events.py", "/molt/core/gate.py", "/molt/core/genome.py",

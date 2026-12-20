@@ -9,9 +9,10 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_kernel_transactions import _binary, _server
-from test_project_cli import _setup, _trace_records, _trace_wrapper
-from test_version_cli import _cli
+
+from tests.test_kernel_transactions import _binary, _server
+from tests.test_project_cli import _setup, _trace_records, _trace_wrapper
+from tests.test_version_cli import _cli
 
 ROOT = Path(__file__).resolve().parents[1]
 
