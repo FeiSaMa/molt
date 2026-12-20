@@ -196,7 +196,7 @@ static int emit_event(struct collector *col,
                       const struct l3_socket_raw_event *ev)
 {
     const char *kind = kind_name(ev->kind);
-    char ip[INET_ADDRSTRLEN] = "0.0.0.0";
+    char ip[INET6_ADDRSTRLEN] = "0.0.0.0";
     char *buf = NULL;
     size_t len = 0;
     FILE *m;
@@ -207,6 +207,8 @@ static int emit_event(struct collector *col,
     }
     if (ev->peer_family == 2)
         inet_ntop(AF_INET, ev->peer_addr, ip, sizeof(ip));
+    else if (ev->peer_family == 10)
+        inet_ntop(AF_INET6, ev->peer_addr, ip, sizeof(ip));
     m = open_memstream(&buf, &len);
     if (!m) {
         col->io_error = 1;

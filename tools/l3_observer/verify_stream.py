@@ -30,9 +30,13 @@ RECEIVER_SCHEMA = 1
 ZERO_COUNTERS = ("reserve_fail", "read_err", "map_err", "discard", "bad_records", "lost")
 MULTI_MODES = ("reuse", "aba", "dup2", "cross_process")
 # M4a bypass single-connection modes (writev/sendmmsg/nonblock/scm_rights/
-# clone_files).  Shared/imported paths may have submit.pid != connect.pid but
-# still require the same sock/file identity and client_port.
-BYPASS_MODES = ("writev", "sendmmsg", "nonblock", "scm_rights", "clone_files")
+# clone_files) plus M4b modes ipv6/sendfile/splice.  Shared/imported paths may
+# have submit.pid != connect.pid but still require the same sock/file identity
+# and client_port.  GAP_MODES (sendfile/splice) are verified fail-closed:
+# unobserved submits with observed ingress are FAIL, never PASS.
+BYPASS_MODES = ("writev", "sendmmsg", "nonblock", "scm_rights", "clone_files",
+                "ipv6", "sendfile", "splice")
+GAP_MODES = ("sendfile", "splice")
 SINGLE_MODES = ("single",) + BYPASS_MODES
 PID_DIFF_MODES = ("cross_process", "scm_rights", "clone_files")
 ALL_MODES = ("single", "refused") + MULTI_MODES + BYPASS_MODES
@@ -414,6 +418,10 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
                     failures.append("connect_async_result")
             elif conn.get("ret") != 0:
                 failures.append("connect_not_successful")
+            if mode == "ipv6":
+                checks["peer_family"] = conn.get("peer_family")
+                if conn.get("peer_family") != 10:
+                    failures.append("ipv6_peer_family_mismatch")
 
         if not accepts and not requests and not recvs:
             failures.append("missing_ingress")
@@ -439,6 +447,8 @@ def verify(out: Path, mode: str, port: int) -> dict[str, Any]:
             ]
             if not matching:
                 failures.append("ingress_without_submit")
+                if mode in GAP_MODES:
+                    failures.append("coverage_gap_unobserved")
             elif len(matching) > 1:
                 failures.append("multiple_submit")
                 if mode in BYPASS_MODES:

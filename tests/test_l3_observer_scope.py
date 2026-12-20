@@ -1,5 +1,6 @@
-"""M4a bypass-slice tests: coverage table, verifier fail-closed modes, and
-root-gated E2E for writev/sendmmsg/nonblock/scm_rights/clone_files."""
+"""M4a/M4b bypass-slice tests: coverage table, verifier fail-closed modes, and
+root-gated E2E for writev/sendmmsg/nonblock/scm_rights/clone_files plus M4b
+ipv6/sendfile/splice and the io_uring availability probe."""
 
 from __future__ import annotations
 
@@ -281,6 +282,48 @@ def test_verify_clone_files_local_port_mismatch_fail(tmp_path):
     assert "submit_local_port_mismatch" in res["failures"]
 
 
+def test_verify_ipv6_positive(tmp_path):
+    port = 18086
+    conn = _connect_event(port, family=10, peer_family=10,
+                          peer_addr="::1", sockaddr_len=28)
+    sub = _submit_event(port, 100, family=10, peer_family=10,
+                        peer_addr="::1", sockaddr_len=28)
+    out = _write_fixture(tmp_path, port, [conn, sub])
+    res = verify_stream.verify(out, "ipv6", port)
+    assert res["verdict"] == "PASS", res
+    assert res["checks"]["peer_family"] == 10
+
+
+def test_verify_ipv6_family_mismatch_fail(tmp_path):
+    port = 18087
+    conn = _connect_event(port, peer_family=2)
+    sub = _submit_event(port, 100)
+    out = _write_fixture(tmp_path, port, [conn, sub])
+    res = verify_stream.verify(out, "ipv6", port)
+    assert res["verdict"] == "FAIL"
+    assert "ipv6_peer_family_mismatch" in res["failures"]
+
+
+@pytest.mark.parametrize("mode", ["sendfile", "splice"])
+def test_verify_unobserved_gap_mode_not_pass(tmp_path, mode):
+    port = 18088
+    out = _write_fixture(tmp_path, port, [_connect_event(port)])
+    res = verify_stream.verify(out, mode, port)
+    assert res["verdict"] in ("FAIL", "BLOCKED")
+    assert res["verdict"] != "PASS"
+    assert "ingress_without_submit" in res["failures"]
+    assert "coverage_gap_unobserved" in res["failures"]
+
+
+@pytest.mark.parametrize("mode", ["sendfile", "splice"])
+def test_verify_gap_mode_observed_can_pass(tmp_path, mode):
+    port = 18089
+    out = _write_fixture(tmp_path, port, [
+        _connect_event(port), _submit_event(port, 100)])
+    res = verify_stream.verify(out, mode, port)
+    assert res["verdict"] == "PASS", res
+
+
 def test_compile_bypass_usage(tmp_path):
     if not shutil.which("cc"):
         pytest.skip("C compiler unavailable")
@@ -293,7 +336,70 @@ def test_compile_bypass_usage(tmp_path):
     assert binary.is_file()
     u = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
     assert u.returncode == 2
-    assert "writev" in u.stderr and "clone_files" in u.stderr
+    for tok in ("writev", "clone_files", "ipv6", "sendfile", "splice",
+                "io_uring_probe"):
+        assert tok in u.stderr, tok
+
+
+@pytest.mark.parametrize(
+    "mode,extra",
+    [("ipv6", ["--family", "inet6", "--host", "::1"]),
+     ("sendfile", []), ("splice", [])])
+def test_bypass_stimulus_reaches_receiver_userspace(tmp_path, mode, extra):
+    if not shutil.which("cc"):
+        pytest.skip("C compiler unavailable")
+    binary = tmp_path / "bypass"
+    p = subprocess.run(
+        ["cc", "-O2", "-Wall", "-Wextra", "-std=gnu11", "-pthread",
+         str(OBS / "synth" / "bypass.c"), "-o", str(binary)],
+        capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr[-2000:]
+    out = tmp_path / mode
+    out.mkdir()
+    port_file = out / "receiver.port"
+    ready = out / "receiver.ready"
+    receiver = subprocess.Popen(
+        [sys.executable, str(OBS / "receiver.py"), "--out", str(out),
+         "--port-file", str(port_file), "--ready-file", str(ready),
+         "--duration-ms", "4000", *extra],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        _wait_file(ready)
+        port = int(port_file.read_text().strip())
+        r = subprocess.run([str(binary), mode, "--port", str(port)],
+                           capture_output=True, text=True, timeout=15)
+        assert r.returncode == 0, r.stdout + r.stderr
+        summary = json.loads(r.stdout)
+        assert summary["ok"] is True and summary["mode"] == mode
+        assert summary["status"] == 200
+    finally:
+        _stop(receiver)
+    records = [json.loads(line) for line in
+               (out / "receiver.jsonl").read_text().splitlines()]
+    reqs = [x for x in records if x.get("kind") == "request"]
+    assert len(reqs) == 1 and reqs[0]["method"] == "POST"
+
+
+def test_io_uring_probe_userspace(tmp_path):
+    if not shutil.which("cc"):
+        pytest.skip("C compiler unavailable")
+    binary = tmp_path / "bypass"
+    p = subprocess.run(
+        ["cc", "-O2", "-Wall", "-Wextra", "-std=gnu11", "-pthread",
+         str(OBS / "synth" / "bypass.c"), "-o", str(binary)],
+        capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr[-2000:]
+    r = subprocess.run([str(binary), "io_uring_probe"],
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0, r.stderr
+    summary = json.loads(r.stdout)
+    assert summary["mode"] == "io_uring_probe"
+    assert summary["ok"] is True
+    # record availability honestly; either fd>=0 or errno>0 is acceptable
+    assert summary["setup_fd"] >= 0 or summary["setup_errno"] > 0
+    assert summary["sqpoll_fd"] >= 0 or summary["sqpoll_errno"] > 0
+    text = COVERAGE.read_text(encoding="utf-8").lower()
+    assert "io_uring" in text and "uninstrumented" in text
 
 
 # --- optional root E2E (gated) ---------------------------------------------
@@ -323,7 +429,8 @@ def _stop(proc: subprocess.Popen) -> None:
     reason="root E2E gated by MOLT_L3_OBSERVER_E2E=1 (requires root)",
 )
 @pytest.mark.parametrize(
-    "mode", ["writev", "sendmmsg", "nonblock", "scm_rights", "clone_files"])
+    "mode", ["writev", "sendmmsg", "nonblock", "scm_rights", "clone_files",
+             "ipv6", "sendfile", "splice"])
 def test_root_e2e_bypass_modes(tmp_path, mode):
     build = Path(os.environ.get("MOLT_L3_OBSERVER_BUILD",
                                 str(tmp_path / "build")))
@@ -338,10 +445,13 @@ def test_root_e2e_bypass_modes(tmp_path, mode):
     port_file = out / "receiver.port"
     ready_rx = out / "receiver.ready"
     ready_col = out / "collector.ready"
+    rx_extra = (["--family", "inet6", "--host", "::1"]
+                if mode == "ipv6" else [])
     receiver = subprocess.Popen([
         sys.executable, str(OBS / "receiver.py"),
         "--out", str(out), "--port-file", str(port_file),
         "--ready-file", str(ready_rx), "--duration-ms", "15000",
+        *rx_extra,
     ])
     try:
         _wait_file(ready_rx)
@@ -397,7 +507,43 @@ def test_root_e2e_bypass_modes(tmp_path, mode):
                         "socket_identity_mismatch", "file_identity_mismatch"))
         else:
             assert v.returncode == 0
-        # E2E assertions require actual coverage of each bypass mode
-        assert res["verdict"] == "PASS", res
+        # E2E assertions require actual coverage of each bypass mode.
+        # M4b sendfile/splice: observed submit -> PASS; if the current
+        # tcp_sendmsg hook does not see it while ingress happened, that is a
+        # real coverage GAP and the verifier must stay fail-closed (never PASS)
+        # and the coverage table must mark it as a GAP candidate.
+        if mode in ("sendfile", "splice") and res["verdict"] != "PASS":
+            assert any(f in res["failures"] for f in
+                       ("ingress_without_submit", "coverage_gap_unobserved"))
+            cov = COVERAGE.read_text(encoding="utf-8").lower()
+            rows = [line for line in cov.splitlines()
+                    if line.startswith("| ") and "sendfile/splice" in line.lower()]
+            assert rows and "gap" in rows[0].lower()
+        else:
+            assert res["verdict"] == "PASS", res
     finally:
         _stop(receiver)
+
+
+@pytest.mark.skipif(
+    os.environ.get("MOLT_L3_OBSERVER_E2E") != "1"
+    or not hasattr(os, "geteuid") or os.geteuid() != 0,
+    reason="root E2E gated by MOLT_L3_OBSERVER_E2E=1 (requires root)",
+)
+def test_root_e2e_io_uring_probe(tmp_path):
+    build = Path(os.environ.get("MOLT_L3_OBSERVER_BUILD",
+                                str(tmp_path / "build")))
+    if not (build / "socket.bpf.o").is_file():
+        p = subprocess.run(["bash", str(OBS / "build.sh"), str(build)],
+                           capture_output=True, text=True, timeout=180)
+        assert p.returncode == 0, p.stderr[-2000:]
+    p = subprocess.run([str(build / "synth" / "bypass"), "io_uring_probe"],
+                       capture_output=True, text=True, timeout=20)
+    assert p.returncode == 0, p.stdout + p.stderr
+    summary = json.loads(p.stdout)
+    assert summary["mode"] == "io_uring_probe" and summary["ok"] is True
+    # probe is availability only; io_uring stays UNKNOWN/uninstrumented and
+    # must never be counted as observed or excluded.
+    cov = COVERAGE.read_text(encoding="utf-8").lower()
+    assert "io_uring" in cov and "unknown" in cov
+    assert "not instrumented" in cov or "uninstrumented" in cov

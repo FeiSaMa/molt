@@ -1,4 +1,4 @@
-# L3 observer M4a bypass / coverage table
+# L3 observer M4a/M4b bypass / coverage table
 
 Scope: M4a bypass-slice of DESIGN §C M4 (`req5`: async and import bypass,
 shared file table, batch writes, other paths). This table records what the
@@ -22,10 +22,10 @@ must never be counted as excluded.
 | cross-process fork shared fd | `synth/producer cross_process --port P` | yes: connect in parent pid, submit in child pid, same sock/file; pid mismatch allowed only for shared/import modes | PASS (root E2E, M3b) | OBSERVED |
 | CLONE_FILES threads | `synth/bypass clone_files --port P` | yes: thread A connects, thread B submits on shared fd table (pid differs, same tgid/sock/file/local_port) | PASS (root E2E M4a, verifier mode `clone_files`) | OBSERVED |
 | SCM_RIGHTS imported fd | `synth/bypass scm_rights --port P` | yes: parent connects, child imports TCP fd over Unix socketpair and submits (submit.pid != connect.pid, same sock/file/local_port) | PASS (root E2E M4a, verifier mode `scm_rights`) | OBSERVED |
-| io_uring (IORING_OP_CONNECT/SEND) | none (not implemented in M4a) | not hooked / not verified: bypasses the `inet_stream_connect`/`tcp_sendmsg` call path audited here | no evidence — fail-closed | UNKNOWN |
-| io_uring SQPOLL | none (not implemented in M4a) | not hooked / not verified: kernel-thread submission changes task/comm attribution | no evidence — fail-closed | UNKNOWN |
-| sendfile/splice | none (not implemented in M4a) | not hooked / not verified: sendpage/splice paths do not go through `tcp_sendmsg` probe point as tested | no evidence — fail-closed | UNKNOWN |
-| other protocols: IPv6 | none (no stimulus) | `inet_stream_connect` would fire, but address extraction is IPv4-only (`L3_AF_INET`) | unverified | UNKNOWN |
+| io_uring (IORING_OP_CONNECT/SEND) | availability probe only: `synth/bypass io_uring_probe` (no connect/send stimulus yet) | not hooked / not instrumented: io_uring submission bypasses the `inet_stream_connect`/`tcp_sendmsg` call path audited here. Non-root probe on this host: `io_uring_setup(2)` returned a valid fd (`setup_errno=0`), i.e. io_uring is USABLE on this kernel and not instrumented → no eligibility claim allowed | available but uninstrumented — fail-closed, blocks native eligibility | UNKNOWN |
+| io_uring SQPOLL | availability probe: `synth/bypass io_uring_probe` with `IORING_SETUP_SQPOLL=2` (no submission stimulus) | not hooked / not verified: kernel-thread submission changes task/comm attribution. Non-root probe on this host: `io_uring_setup(SQPOLL)` returned fd (`sqpoll_errno=0`); record actual errno on root run (EPERM would still not exclude a configured-disable path) | available but uninstrumented — fail-closed | UNKNOWN |
+| sendfile/splice | `synth/bypass sendfile --port P` (temp file + `sendfile(2)`) and `synth/bypass splice --port P` (pipe + `splice(2)` pipe→socket) | stimulus reaches receiver (`POST`, 200 OK, verified userspace non-root), but current hooks only probe `tcp_sendmsg`; sendpage/splice paths are not proven to pass it. Root E2E pending → not observed. If root E2E confirms receiver ingress with zero submit events, this is a real coverage GAP; two submits would be ambiguous | fail-closed: unobserved submit with ingress → verify FAIL (`ingress_without_submit` + `coverage_gap_unobserved`), never PASS | UNKNOWN (GAP candidate; root E2E pending) |
+| other protocols: IPv6 | `synth/bypass ipv6 --port P` (AF_INET6 `::1`), receiver `--family inet6 --host ::1` | M4b: sockaddr parser now reads AF_INET6 (family=10, port@+2, 16-byte addr@+8); `inet_stream_connect` + `tcp_sendmsg` expected to fire and events carry `peer_family=10`/`::1`. Stimulus reaches IPv6 receiver (200 OK, userspace non-root); BPF root E2E pending | unverified until root E2E: verifier requires `peer_family==10` and unique attribution | UNVERIFIED (M4b AF_INET6 parsing added; root E2E pending) |
 | other protocols: Unix domain | none (no stimulus) | `inet_stream_connect` / `tcp_sendmsg` are TCP-only hooks; Unix sockets are outside the hook scope | outside this observer's design scope, not an exclusion of the threat | EXCLUDED_BY_DESIGN (not observed) |
 | other protocols: UDP | none (no stimulus) | TCP-only hooks; no `udp_sendmsg` hook exists | outside this observer's design scope, not an exclusion of the threat | EXCLUDED_BY_DESIGN (not observed) |
 
@@ -35,6 +35,10 @@ must never be counted as excluded.
   is an open coverage gap: no report may cite this table to claim `req5`
   complete, `C-1` passed, or "native eligibility" while any row remains
   `UNKNOWN`/`UNVERIFIED`.
+- M4b: io_uring is usable on this host (`io_uring_disabled=0`, probe fd ok)
+  and remains uninstrumented; availability does not grant eligibility. A real
+  `sendfile`/`splice` ingress with no observed submit is a GAP and must stay
+  fail-closed (verify non-PASS); never relax the verdict to PASS.
 - `EXCLUDED_BY_DESIGN` means the path is not covered by the current hook
   scope; it is not evidence that the path is safe or controlled.
 - Verifier fail-closed: ambiguous or unattributable submits (multiple matches,

@@ -17,6 +17,7 @@
 #include "l3_socket_event.h"
 
 #define L3_AF_INET 2
+#define L3_AF_INET6 10
 
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -210,6 +211,18 @@ int on_connect_enter(struct pt_regs *ctx)
                 } else {
                     a.peer_port = __builtin_bswap16(port);
                     __builtin_memcpy(a.peer_addr, &ip, sizeof(ip));
+                }
+            } else if (fam == L3_AF_INET6 && addrlen >= 24) {
+                __u16 port = 0;
+                __u8 ip6[16] = {0};
+                if (bpf_probe_read_kernel(&port, sizeof(port),
+                                          (void *)addr + 2) != 0 ||
+                    bpf_probe_read_kernel(ip6, sizeof(ip6),
+                                          (void *)addr + 8) != 0) {
+                    a.err_bits |= L3_SK_ERR_SOCKADDR;
+                } else {
+                    a.peer_port = __builtin_bswap16(port);
+                    __builtin_memcpy(a.peer_addr, ip6, sizeof(ip6));
                 }
             }
         }

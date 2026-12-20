@@ -240,6 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ready-file", required=True)
     ap.add_argument("--duration-ms", type=int, required=True)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--family", choices=("inet", "inet6"), default="inet")
     args = ap.parse_args(argv)
     if args.duration_ms <= 0:
         ap.error("--duration-ms must be positive")
@@ -259,7 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     stop_at = started + args.duration_ms / 1000.0
     exit_reason = "duration"
     rx = Receiver(out)
-    lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    family = socket.AF_INET6 if (args.family == "inet6" or ":" in args.host) else socket.AF_INET
+    lsock = socket.socket(family, socket.SOCK_STREAM)
     lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     lsock.bind((args.host, 0))
     lsock.listen(16)

@@ -353,3 +353,35 @@ eligibility.
 Conclusion boundary: M4a only adds bypass-path stimuli, a per-path coverage
 table, and fail-closed verifier judgements. Any UNKNOWN/UNVERIFIED row must
 not be counted as excluded and blocks claiming `req5` done.
+
+## M4b residual-UNKNOWN probes (ipv6 / sendfile / splice / io_uring availability)
+
+M4b extends the M4a bypass slice to the rows that were still `UNKNOWN` in the
+coverage table. It does **not** complete `req5` and does not establish `C-1`
+or native eligibility.
+
+- IPv6: `receiver.py` gains `--family {inet,inet6}` (default `inet`/127.0.0.1
+  unchanged) and accepts `--host ::1`; `socket.bpf.c` sockaddr parsing now
+  reads AF_INET6 (family=10, port at +2, 16-byte address at +8) and
+  `socket_collector.c` formats `peer_addr` with `inet_ntop(AF_INET6)`.
+  Schema and fields are unchanged. `synth/bypass ipv6 --port P` connects to
+  `::1` and sends one POST.
+- sendfile / splice: `synth/bypass sendfile --port P` writes the POST to a
+  temporary file and sends it with `sendfile(2)`; `splice --port P` writes the
+  request into a pipe and sends it with `splice(2)` pipe→socket. Both
+  userspace paths reach the receiver (HTTP 200); whether the current
+  `tcp_sendmsg` hook observes them is decided only by root E2E. If ingress is
+  observed with no submit, `verify_stream.py` fails closed
+  (`ingress_without_submit` + `coverage_gap_unobserved`, never `PASS`) and the
+  coverage table keeps the row as a GAP candidate.
+- io_uring / SQPOLL: `synth/bypass io_uring_probe` is an availability probe
+  only (syscall 425, entries=2; plain and `IORING_SETUP_SQPOLL=2`, prints fd
+  or errno). No io_uring connect/send stimulus is implemented. On this host
+  the non-root probe returned a valid fd for both; io_uring is therefore
+  usable and **uninstrumented**, which forbids any native eligibility claim.
+  The row stays `UNKNOWN`.
+- Verifier modes added: `ipv6` (requires `peer_family==10`), `sendfile`,
+  `splice` (fail-closed gap semantics above).
+- Tests: `tests/test_l3_observer_scope.py` adds non-root verifier and
+  userspace stimulus tests plus root-gated E2E coverage for
+  `ipv6`/`sendfile`/`splice` and the `io_uring_probe` availability check.

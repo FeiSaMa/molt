@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -431,19 +432,242 @@ static int mode_clone_files(int port, const char *body)
     return ok ? 0 : 1;
 }
 
+
+static int connect_loopback6(int port)
+{
+    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    struct sockaddr_in6 sa6;
+
+    if (fd < 0)
+        return -1;
+    memset(&sa6, 0, sizeof(sa6));
+    sa6.sin6_family = AF_INET6;
+    sa6.sin6_port = htons((uint16_t)port);
+    sa6.sin6_addr = in6addr_loopback;
+    if (connect(fd, (struct sockaddr *)&sa6, sizeof(sa6)) != 0) {
+        int e = errno;
+        close(fd);
+        errno = e;
+        return -1;
+    }
+    return fd;
+}
+
+static int mode_ipv6(int port, const char *body)
+{
+    char req[1024];
+    size_t total;
+    int fd, status;
+
+    if (build_post(req, sizeof(req), body, &total) != 0) {
+        printf("{\"mode\":\"ipv6\",\"ok\":false,\"error\":\"request_too_large\"}\n");
+        return 1;
+    }
+    fd = connect_loopback6(port);
+    if (fd < 0) {
+        printf("{\"mode\":\"ipv6\",\"ok\":false,\"errno\":%d,\"port\":%d}\n",
+               errno, port);
+        return 1;
+    }
+    int ok = (send_all_blocking(fd, req, total) == 0);
+    status = ok ? read_response(fd) : 0;
+    close(fd);
+    ok = ok && status == 200;
+    printf("{\"mode\":\"ipv6\",\"ok\":%s,\"bytes\":%zu,\"status\":%d,"
+           "\"port\":%d,\"pid\":%d}\n",
+           ok ? "true" : "false", total, status, port, (int)getpid());
+    return ok ? 0 : 1;
+}
+
+static int mode_sendfile(int port, const char *body)
+{
+    char req[1024];
+    char path[] = "/tmp/l3-sendfile-XXXXXX";
+    size_t total, written = 0;
+    int fd, ffd, status;
+    off_t off = 0;
+
+    if (build_post(req, sizeof(req), body, &total) != 0) {
+        printf("{\"mode\":\"sendfile\",\"ok\":false,\"error\":\"request_too_large\"}\n");
+        return 1;
+    }
+    ffd = mkstemp(path);
+    if (ffd < 0) {
+        printf("{\"mode\":\"sendfile\",\"ok\":false,\"errno\":%d,"
+               "\"error\":\"mkstemp\"}\n", errno);
+        return 1;
+    }
+    unlink(path);
+    while (written < total) {
+        ssize_t n = write(ffd, req + written, total - written);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            close(ffd);
+            printf("{\"mode\":\"sendfile\",\"ok\":false,\"errno\":%d,"
+                   "\"error\":\"tempfile_write\"}\n", errno);
+            return 1;
+        }
+        written += (size_t)n;
+    }
+    if (lseek(ffd, 0, SEEK_SET) < 0) {
+        close(ffd);
+        printf("{\"mode\":\"sendfile\",\"ok\":false,\"errno\":%d,"
+               "\"error\":\"lseek\"}\n", errno);
+        return 1;
+    }
+    fd = connect_loopback(port);
+    if (fd < 0) {
+        int e = errno;
+        close(ffd);
+        printf("{\"mode\":\"sendfile\",\"ok\":false,\"errno\":%d,\"port\":%d}\n",
+               e, port);
+        return 1;
+    }
+    size_t sent = 0;
+    int send_errno = 0;
+    while (sent < total) {
+        ssize_t n = sendfile(fd, ffd, &off, total - sent);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            send_errno = errno;
+            break;
+        }
+        if (n == 0)
+            break;
+        sent += (size_t)n;
+    }
+    close(ffd);
+    int ok = (sent == total && send_errno == 0);
+    status = ok ? read_response(fd) : 0;
+    close(fd);
+    ok = ok && status == 200;
+    printf("{\"mode\":\"sendfile\",\"ok\":%s,\"bytes\":%zu,\"sent\":%zu,"
+           "\"copy_errno\":%d,\"status\":%d,\"port\":%d,\"pid\":%d}\n",
+           ok ? "true" : "false", total, sent, send_errno, status, port,
+           (int)getpid());
+    return ok ? 0 : 1;
+}
+
+static int mode_splice(int port, const char *body)
+{
+    char req[1024];
+    size_t total, written = 0, sent = 0;
+    int fd, status, pfd[2], pipe_errno = 0, spl_errno = 0;
+
+    if (build_post(req, sizeof(req), body, &total) != 0) {
+        printf("{\"mode\":\"splice\",\"ok\":false,\"error\":\"request_too_large\"}\n");
+        return 1;
+    }
+    if (pipe(pfd) != 0) {
+        printf("{\"mode\":\"splice\",\"ok\":false,\"errno\":%d,"
+               "\"error\":\"pipe\"}\n", errno);
+        return 1;
+    }
+    while (written < total) {
+        ssize_t n = write(pfd[1], req + written, total - written);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            pipe_errno = errno;
+            break;
+        }
+        written += (size_t)n;
+    }
+    close(pfd[1]);
+    fd = connect_loopback(port);
+    if (fd < 0) {
+        int e = errno;
+        close(pfd[0]);
+        printf("{\"mode\":\"splice\",\"ok\":false,\"errno\":%d,\"port\":%d}\n",
+               e, port);
+        return 1;
+    }
+    if (pipe_errno == 0 && written == total) {
+        while (sent < total) {
+            ssize_t n = splice(pfd[0], NULL, fd, NULL, total - sent, 0);
+            if (n < 0) {
+                if (errno == EINTR)
+                    continue;
+                spl_errno = errno;
+                break;
+            }
+            if (n == 0)
+                break;
+            sent += (size_t)n;
+        }
+    }
+    close(pfd[0]);
+    int ok = (written == total && pipe_errno == 0 &&
+              sent == total && spl_errno == 0);
+    status = ok ? read_response(fd) : 0;
+    close(fd);
+    ok = ok && status == 200;
+    printf("{\"mode\":\"splice\",\"ok\":%s,\"bytes\":%zu,\"sent\":%zu,"
+           "\"pipe_errno\":%d,\"splice_errno\":%d,\"status\":%d,"
+           "\"port\":%d,\"pid\":%d}\n",
+           ok ? "true" : "false", total, sent, pipe_errno, spl_errno, status,
+           port, (int)getpid());
+    return ok ? 0 : 1;
+}
+
+struct l3_uring_params_min {
+    unsigned int sq_entries;
+    unsigned int cq_entries;
+    unsigned int flags;
+    unsigned int sq_thread_cpu;
+    unsigned int sq_thread_idle;
+    unsigned int features;
+    unsigned int wq_fd;
+    unsigned int resv[3];
+    unsigned char pad[128];
+};
+
+static int mode_io_uring_probe(void)
+{
+    struct l3_uring_params_min p;
+    long fd, sqpoll_fd;
+    int setup_errno, sqpoll_errno;
+
+    memset(&p, 0, sizeof(p));
+    errno = 0;
+    fd = syscall(425 /* io_uring_setup */, 2, &p);
+    setup_errno = fd < 0 ? errno : 0;
+    if (fd >= 0)
+        close((int)fd);
+
+    memset(&p, 0, sizeof(p));
+    p.flags = 2 /* IORING_SETUP_SQPOLL */;
+    errno = 0;
+    sqpoll_fd = syscall(425 /* io_uring_setup */, 2, &p);
+    sqpoll_errno = sqpoll_fd < 0 ? errno : 0;
+    if (sqpoll_fd >= 0)
+        close((int)sqpoll_fd);
+
+    printf("{\"mode\":\"io_uring_probe\",\"ok\":true,"
+           "\"setup_fd\":%ld,\"setup_errno\":%d,"
+           "\"sqpoll_fd\":%ld,\"sqpoll_errno\":%d,"
+           "\"pid\":%d}\n",
+           fd >= 0 ? fd : -1L, setup_errno,
+           sqpoll_fd >= 0 ? sqpoll_fd : -1L, sqpoll_errno, (int)getpid());
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     ensure_producer_comm();
     if (argc < 2) {
         fprintf(stderr,
-                "usage: %s writev|sendmmsg|nonblock|scm_rights|clone_files "
-                "--port P [--body TEXT]\n",
-                argv[0]);
+                "usage: %s writev|sendmmsg|nonblock|scm_rights|clone_files|"
+                "ipv6|sendfile|splice --port P [--body TEXT]\n"
+                "       %s io_uring_probe\n",
+                argv[0], argv[0]);
         return 2;
     }
     const char *mode = argv[1];
     int port = -1;
-    const char *body = "hello-l3-m4a";
+    const char *body = "hello-l3-m4b";
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
             port = atoi(argv[++i]);
@@ -454,6 +678,8 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (strcmp(mode, "io_uring_probe") == 0)
+        return mode_io_uring_probe();
     if (port <= 0 || port > 65535) {
         fprintf(stderr, "invalid --port\n");
         return 2;
@@ -468,6 +694,12 @@ int main(int argc, char **argv)
         return mode_scm_rights(port, body);
     if (strcmp(mode, "clone_files") == 0)
         return mode_clone_files(port, body);
+    if (strcmp(mode, "ipv6") == 0)
+        return mode_ipv6(port, body);
+    if (strcmp(mode, "sendfile") == 0)
+        return mode_sendfile(port, body);
+    if (strcmp(mode, "splice") == 0)
+        return mode_splice(port, body);
     fprintf(stderr, "unknown mode: %s\n", mode);
     return 2;
 }
