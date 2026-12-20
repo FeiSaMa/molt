@@ -385,3 +385,15 @@ or native eligibility.
 - Tests: `tests/test_l3_observer_scope.py` adds non-root verifier and
   userspace stimulus tests plus root-gated E2E coverage for
   `ipv6`/`sendfile`/`splice` and the `io_uring_probe` availability check.
+
+## M5 / req6 离线可观测性评估结论（2026-12-20）
+
+按 DESIGN §B 受信探针口径，两端当前版本（OpenCode 2.6.4 与 Codex 0.179.0）均为
+**STOP-NO-AUDITABLE-EDGE**：OpenCode 是 Bun 单文件包、无 JS 符号/应用级 USDT，
+仅有进程内 JS `session.hook(...)` 自报候选；Codex 是 static-pie stripped、无可挂
+符号，仅有子进程 hook / OTel / rollout 自报线索。因此不实现 `handoff.bpf.c` /
+`bindings/`，req6/真实 harness 作业因果断言维持 BLOCKED；本轮保留 M1–M4 资产与
+证据，不改变任何 C-1 / Phase 1 状态声明（ADR-0028 B2：C-1 仍维持未满足）。
+
+完整评估（只读分析、字节偏移与符号证据）：仓库外
+`~/.local/state/molt/work/2026-12-20-c1-m5/M5-FEASIBILITY.md`。
