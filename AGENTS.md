@@ -10,7 +10,7 @@ molt 提供 Agent 工作流的状态事务、版本管理、及证据审计。Ru
 
 ## 路线图推进
 
-[长期架构路线图](docs/roadmap/long-term-architecture.md)定义长期方向及各 Phase 的进入与完成条件。执行状态和验收记录以维护者自持的 `docs/execution-todo.md` 为准（该文件已 gitignore、不随仓库分发，Agent 不得自行创建），台账可链接原始证据。
+[长期架构路线图](docs/roadmap/long-term-architecture.md)定义长期方向及各 Phase 的进入与完成条件。执行状态和验收记录以维护者自持的执行台账为准（台账不随仓库分发，Agent 不得自行创建），公开进度与证据索引入口见 [project-management/DASHBOARD.md](project-management/DASHBOARD.md)；台账可链接原始证据。
 
 开工须满足路线图的进入条件，并有明确任务授权和验收安排。在同一已获准推进的 Phase 内，按依赖顺序推进，每个小板块使用独立分支。板块完成且通过对应验收后，先持久化证据、更新交接，再在台账标为 `DONE`。遇到阻塞时标为 `BLOCKED`，写明具体依赖和解除条件。台账同时最多保留一个 `DOING`。
 
