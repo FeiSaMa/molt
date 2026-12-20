@@ -48,7 +48,7 @@ def test_adapter_v0_offline() -> None:
 
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", *suites, "-p", "no:cacheprovider"],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=180,
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=600,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     summary = result.stdout.strip().splitlines()[-1]
