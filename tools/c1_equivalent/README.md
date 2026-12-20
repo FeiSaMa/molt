@@ -14,7 +14,13 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
   HOME/XDG/workspace/tmp、env 白名单、仅 stdio FD、宿主哨兵不可见），CLI
   `python -m tools.c1_equivalent.isolation --check [--layer netns|role|all]`（exit 0/1/3）。
   仅做隔离资格探测；不运行真实 harness/本地模型，不做 P3 矩阵，正式证据仍 `BLOCKED`，C-1 仍 unmet。
+- `local_inference.py`：P3 本地离线推理前置骨架——严格 JSON `InferenceProfile`（固定 `127.0.0.1`、
+  `parallel=1`、必需 `model_sha256`）、`build_server_argv` / `profile_fingerprint`、`verify_assets`
+  （SHA-256 核对，PASS/FAIL/BLOCKED）、纯离线 payload/响应/健康校验（不 import 网络库、不发 HTTP、不启动
+  llama-server）。CLI `python -m tools.c1_equivalent.local_inference --profile PROFILE
+  --print-argv|--check-assets`、`--validate-response FILE`、`--validate-health FILE`（exit 0/1/3）。
+  仅静态前置逻辑；未启动服务、未加载模型、未产生正式证据，C-1 仍 unmet。
 - `run.py`：P1 占位入口，固定 `BLOCKED`（exit 3）；不运行真实 harness。
 
-本目录不实现真实 harness 执行、本地模型或正式矩阵；合成的 `synthetic` 夹具仅用于测试 verifier。
+本目录不实现真实 harness 执行、真实本地模型运行或正式矩阵；合成的 `synthetic` 夹具仅用于测试 verifier。
 P2/P2b 的 opt-in 探测测试由 `MOLT_C1_EQUIV_ISOLATION=1` 控制，默认 skip。
