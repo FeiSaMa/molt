@@ -38,6 +38,8 @@ verified_at: 2026-12-19
 
 2026-12-19 — reconciled against `bff5eb6`. #88–#92 merged the v7 research artifacts. #93 (`2804045`) published the v8 recovery, architecture, and Phase 1 readiness audit based on `dae1f6f`. #94 added the full-suite job and replaced the dead Markdown link with a maintainer-held ledger reference. V8R-01 remains `TODO` because the literal path remains, the Dashboard link is absent, and #94 changed other files. #95 added the static isolation check and its blocking CI step. #96 and #97 merged draft ADRs. [Decision log](../docs/architecture/decision-log.md#v7-and-v8-delivery-decisions) · [CI coverage](../docs/operations/ci-test-module-coverage.md)
 
+2026-12-20 — later merges #98–#114 are recorded in `docs/architecture/decision-log.md`: V8R-18 exit evidence table and V8R-15 plan merged (#99); C-1 observer prototype M1–M4 merged (#100, `177830b`) with M5/req6 STOP under the strict standard; V8R-01/02/03/06/07/08/13/14/15 are DONE in the backlog, leaving only V8R-18 DOING and V8R-11/V8R-12 BLOCKED. CI subprocess timeout is now 600s (#102). Phase 1 remains DOING; C-1 remains unmet (ADR-0028 B2).
+
 ## Evidence index
 
 | Document | Covers |
@@ -55,5 +57,5 @@ No row on this page is `INDEPENDENTLY_VERIFIED`. Tiers used elsewhere in this tr
 
 - **M3 overclaim.** Trial material readiness is not a trial result. Closing this row requires a participant record in the participant's own words. See [V8R-11](tasks/phase-1-backlog.md#l1-integration-tasks).
 - **Phase 0 evidence.** The [status source](../docs/roadmap.md) (`docs/roadmap.md:7`) records the Phase 0 gate as satisfied. The acceptance ledger is maintainer-held and outside the repository, per [AGENTS.md](../AGENTS.md). Do not cite repository files as proof of Phase 0 acceptance. See [V8R-01](tasks/phase-1-backlog.md#l0-tasks).
-- **CI coverage.** `full-suite` has a blocking tree run and a report-only controlled-versions step. Hosted real-harness checks may skip. The adapter wrapper has a 180-second subprocess timeout in source; occurrence and frequency at this baseline are unverified. [CI coverage](../docs/operations/ci-test-module-coverage.md) · [adapter wrapper](../tests/test_harness_conformance.py)
+- **CI coverage.** `full-suite` has a blocking tree run and a report-only controlled-versions step. Hosted real-harness checks may skip. The adapter wrapper has a 600-second subprocess timeout in source (raised from 180s by #102, `8188691`); occurrence and frequency at this baseline are unverified. [CI coverage](../docs/operations/ci-test-module-coverage.md) · [adapter wrapper](../tests/test_harness_conformance.py)
 - **Capability rows.** No C1–C10 row may be upgraded by a test ID alone, by fixture turns, or by endpoint counts.

@@ -149,6 +149,22 @@ V8R-14 原验收要求“Test fails on any molt import, socket use, or broker re
 - **(e) 无重复 adapter job**：`ci.yml` 只有 `kernel` 与 `full-suite` 对 adapter 一致性套件的两次执行，无独立 adapter job；#95 静态检查是 `full-suite` 内的独立步骤。
 - **(f) 分类先于裸阻塞 `pytest -q`**：`full-suite` 的整树入口只针对明确选中的 `tests/` 树并携带 `MOLT_KERNEL_BIN`；分类表（19 模块）与 `#94` 同变更落地，V8R-03 已于 2026-12-20 记录决策。
 
+## V8R-15 后 conformance 入口核验（2026-12-20）
+
+在 #113（`aa486ba`）合并后核对 contributor 入口、CI 路径与打包边界，确认没有重复执行或漏接：
+
+| 入口 | 命令 | 选中范围 | 结果 / 退出码 |
+| --- | --- | --- | --- |
+| 根 CLI（#113 新增） | `PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 python -m conformance --timeout 120` | `adapters/conformance/tests` | `32 passed in 0.08s`；`conformance: OK skipped=0`；exit 0 |
+| 直接 pytest | `PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 pytest -q -rs adapters/conformance/tests -p no:cacheprovider` | 同上 | `32 passed in 0.04s`；exit 0 |
+| CI `kernel` 作业 | `tests/test_harness_conformance.py`（`MOLT_KERNEL_BIN=target/debug/molt-kernel`） | adapter L1/L2（88 用例，wrapper 内断言收集数与零跳过） | 既有阻塞步骤，未改动（SOURCE-READ） |
+| CI `full-suite` 作业 | 整棵 `tests/` 树（`MOLT_KERNEL_BIN` 显式设置） | 含 `test_harness_conformance.py` 及各模块 | 既有阻塞路径；#113 未改 workflow，未新增 job/步骤（SOURCE-READ） |
+
+- 重复执行检查：#113 只新增 `conformance/` 包、`tests/test_conformance_entry.py`、`__init__.py` 与 `pyproject.toml` 一处删减，不改 `.github/workflows/ci.yml`；`kernel` 与 `full-suite` 仍是既有两条执行路径，无新增重复 route。
+- 根 CLI 的退出码行为（0 成功 / 1 失败或用法错误 / 2 超时 / 3 `--fail-on-skip` 且存在 skip）由 `tests/test_conformance_entry.py` 覆盖；wrapper 透传 pytest 参数、以固定 `adapters/conformance/tests` 为目标，不复制测试发现逻辑。
+- 打包边界：#113 的 RESULT（`~/.local/state/molt/work/2026-12-20-c1-v8r15-impl/RESULT.md`）记录 `uv build --offline` 成功，删除悬空 `"/molt/adapters"` exclude 前后 wheel/sdist 成员列表一致；本次复核只读确认该记录与当前 `pyproject.toml`（无 `/molt/adapters`）一致。
+- 结论：无回归，不需要新增 CI 改动；核验停留在证据记录（未改 CI 语义）。
+
 ## 维护
 
 - 新增测试模块时，更新本表的收集数（重跑上面的 `--collect-only` 命令）与分类；分类变化要说明理由。
