@@ -62,6 +62,27 @@
 **限制**：P2b 仅做隔离资格探测；不运行真实 harness、本地模型或 P3 矩阵，不改既有 adapters、
 正式用户状态或 ADR。正式证据仍 `BLOCKED`，C-1 仍 unmet。
 
+## P3 切片 · 单案离线编排骨架
+
+新增 `tools/c1_equivalent/orchestrator.py` 与 `tests/test_c1_equivalent_orchestrator.py`（纯离线，非 root）：
+
+- `build_case_plan(row, harness, task_class)`：对 `plan.py` 的九行（`R/W/E1/E2/E3/U1/U2/LK1/LK2`）
+  生成不可变确定性 `CasePlan`，每步含角色、动作、前置步骤、期望观察和允许结果状态；与 `plan.py`
+  行常量一致，`validate_case_plan` 校验结构、前置顺序与必需观察覆盖。
+- `evaluate_case_outcome(row, observations)` / `evaluate_case_state(...)`：fail-closed 判定
+  `PASS`/`FAIL`/`BLOCKED`。缺任一必需观察、证据引用或回执（以及 `skip` / 结构缺口）→ `BLOCKED`；
+  观察到违规（未授权写、`sent_unknown` 后重派或换新 ID、过期授权、改 stage、错误
+  branch/head/generation、绕过 `caller_mediated`、跨域 ID、synthetic 冒充 formal、U1/U2
+  传输闸门证据缺失/失效等）→ `FAIL`；完整且合法 → `PASS`。U1/U2（及 LK2 未授权停止）
+  合法时行为 `PASS` 同时记录 `operation_status=unknown`。
+- 纯校验函数：`check_commit_authorization`（state/branch/generation/head/stage/完整字节/
+  manifest/deletes/write_namespace/过期与一次性绑定）、`check_unknown_stop`（持久占用、无重派、
+  无写、重启后仍停）、`check_fault_location`（U1/U2 独立受信传输闸门、上游完整报文、下游实交字节、
+  禁写授权、非仅 status 后抛错等）。
+- 约束：不 import 网络库或 `molt` 内部，不 import/调用 subprocess，不运行真实 harness、模型、
+  内核、隔离或网络；合成 observations 只用于离线状态机测试，不是证据。`run.py` 保持固定
+  `BLOCKED`（exit 3），未来适配器注入仅在 docstring 说明，未实现。C-1 仍 unmet。
+
 ## 证据包布局
 
 ```

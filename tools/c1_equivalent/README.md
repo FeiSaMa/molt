@@ -21,6 +21,12 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
   --print-argv|--check-assets`、`--validate-response FILE`、`--validate-health FILE`（exit 0/1/3）。
   仅静态前置逻辑；未启动服务、未加载模型、未产生正式证据，C-1 仍 unmet。
 - `run.py`：P1 占位入口，固定 `BLOCKED`（exit 3）；不运行真实 harness。
+- `orchestrator.py`：P3 单案离线编排骨架（纯状态机）。按 `plan.py` 九行生成确定性
+  `CasePlan`（步骤角色/动作/前置/期望观察/允许状态），fail-closed 评估合成 observations：
+  缺必需观察/证据引用/回执 → `BLOCKED`，观察到违规 → `FAIL`，完整合法 → `PASS`；U1/U2
+  合法时行为 `PASS` 同时记录 `operation_status=unknown`。提供纯校验
+  `check_commit_authorization`、`check_unknown_stop`、`check_fault_location`。
+  不运行真实 harness/模型/内核/网络/子进程；仍不是证据，`run.py` 保持固定 `BLOCKED`，C-1 仍 unmet。
 
 本目录不实现真实 harness 执行、真实本地模型运行或正式矩阵；合成的 `synthetic` 夹具仅用于测试 verifier。
 P2/P2b 的 opt-in 探测测试由 `MOLT_C1_EQUIV_ISOLATION=1` 控制，默认 skip。
