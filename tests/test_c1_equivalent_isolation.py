@@ -25,10 +25,20 @@ from tools.c1_equivalent import isolation  # noqa: E402
 def complete_facts() -> dict:
     return {
         "namespaces": {
+            "user": "user:[4026532837]",
+            "net": "net:[4026532900]",
+            "pid": "pid:[4026532836]",
+            "mount": "mnt:[4026532841]",
+            "ipc": "ipc:[4026532842]",
+            "uts": "uts:[4026532843]",
+        },
+        "parent_namespaces": {
             "user": "user:[4026531837]",
-            "net": "net:[4026531900]",
+            "net": "net:[4026531833]",
             "pid": "pid:[4026531836]",
-            "mount": "mnt:[4026531841]",
+            "mount": "mnt:[4026531832]",
+            "ipc": "ipc:[4026531839]",
+            "uts": "uts:[4026531838]",
         },
         "uid_map": "0 1000 1\n",
         "lo_up": True,
@@ -47,12 +57,27 @@ def complete_facts() -> dict:
         "loopback_positive": True,
         "environment": {
             "whitelist_enforced": True,
-            "keys": ["LANG", "PATH", "PYTHONDONTWRITEBYTECODE"],
+            "keys": [
+                "HOME",
+                "LANG",
+                "PATH",
+                "PYTHONDONTWRITEBYTECODE",
+                "TMPDIR",
+                "XDG_CACHE_HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_RUNTIME_DIR",
+                "XDG_STATE_HOME",
+            ],
             "proxy_vars": [],
             "credential_vars": [],
         },
         "open_fds": [0, 1, 2],
         "host_path_invisible": True,
+        "state_path_invisible": True,
+        "root_readonly": True,
+        "project_readonly": True,
+        "tmp_writable": True,
         "capabilities": {"cap_eff": "0000000000000000", "cap_bnd": "0000000000000000"},
         "no_new_privs": 1,
     }
@@ -145,6 +170,49 @@ def test_host_path_visible_fails() -> None:
     assert "host_path_visible" in result["failures"]
 
 
+def test_role_filesystem_violations_fail() -> None:
+    facts = complete_facts()
+    facts["root_readonly"] = False
+    facts["project_readonly"] = False
+    facts["tmp_writable"] = False
+    facts["state_path_invisible"] = False
+    result = isolation.evaluate(facts)
+    assert result["verdict"] == "FAIL"
+    failures = set(result["failures"])
+    assert "root_writable" in failures
+    assert "project_writable" in failures
+    assert "tmp_not_writable" in failures
+    assert "state_path_visible" in failures
+
+
+def test_shared_role_namespace_fails() -> None:
+    facts = complete_facts()
+    facts["namespaces"]["mount"] = facts["parent_namespaces"]["mount"]
+    facts["namespaces"]["ipc"] = facts["parent_namespaces"]["ipc"]
+    facts["namespaces"]["uts"] = facts["parent_namespaces"]["uts"]
+    result = isolation.evaluate(facts)
+    assert result["verdict"] == "FAIL"
+    failures = set(result["failures"])
+    assert "namespace_shared:mount" in failures
+    assert "namespace_shared:ipc" in failures
+    assert "namespace_shared:uts" in failures
+
+
+def test_missing_mount_namespace_or_host_path_is_blocked() -> None:
+    for key in ("mount", "ipc", "uts"):
+        facts = complete_facts()
+        del facts["namespaces"][key]
+        result = isolation.evaluate(facts)
+        assert result["verdict"] == "BLOCKED"
+        assert f"missing_fact:namespaces.{key}" in result["gaps"]
+    facts = complete_facts()
+    del facts["host_path_invisible"]
+    assert isolation.evaluate(facts)["verdict"] == "BLOCKED"
+    facts = complete_facts()
+    del facts["parent_namespaces"]
+    assert isolation.evaluate(facts)["verdict"] == "BLOCKED"
+
+
 def test_extra_fd_loopback_down_and_positive_control_fail() -> None:
     facts = complete_facts()
     facts["open_fds"] = [0, 1, 2, 7]
@@ -217,13 +285,14 @@ def test_cli_does_not_claim_pass_when_probe_blocked(monkeypatch, capsys) -> None
     def blocked(*_args, **_kwargs):
         raise isolation.ProbeBlocked("missing_tool:unshare")
 
-    monkeypatch.setattr(isolation, "collect_isolated_facts", blocked)
+    monkeypatch.setattr(isolation, "collect_isolated_role_facts", blocked)
     rc = isolation.main(["--check"])
     out = capsys.readouterr().out
     report = json.loads(out)
     assert rc == 3
     assert report["verdict"] == "BLOCKED"
     assert report["exit_code"] == 3
+    assert report["layer"] == "all"
     assert report["facts"] is None
     assert "probe_blocked:missing_tool:unshare" in report["gaps"]
 
@@ -231,7 +300,7 @@ def test_cli_does_not_claim_pass_when_probe_blocked(monkeypatch, capsys) -> None
 def test_cli_reflects_evaluator_verdicts(monkeypatch, capsys) -> None:
     facts = complete_facts()
     facts["host_path_invisible"] = None
-    monkeypatch.setattr(isolation, "collect_isolated_facts", lambda timeout=10.8: facts)
+    monkeypatch.setattr(isolation, "collect_isolated_role_facts", lambda timeout=15.0: facts)
     rc = isolation.main(["--check"])
     report = json.loads(capsys.readouterr().out)
     assert rc == 3
@@ -239,19 +308,26 @@ def test_cli_reflects_evaluator_verdicts(monkeypatch, capsys) -> None:
     assert "missing_fact:host_path_invisible" in report["gaps"]
 
     monkeypatch.setattr(
-        isolation, "collect_isolated_facts", lambda timeout=10.8: complete_facts()
+        isolation, "collect_isolated_role_facts", lambda timeout=15.0: complete_facts()
     )
-    rc = isolation.main(["--check"])
+    rc = isolation.main(["--check", "--layer", "role"])
     report = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert report["verdict"] == "PASS"
+    assert report["layer"] == "role"
+
+    monkeypatch.setattr(isolation, "collect_isolated_facts", lambda timeout=10.8: complete_facts())
+    rc = isolation.main(["--layer", "netns"])
+    report = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert report["layer"] == "netns"
 
 
 def test_cli_subprocess_blocked_never_exit_zero() -> None:
-    """The real CLI stays BLOCKED (exit 3) because P2b facts are unattested."""
+    """The netns-only layer lacks P2b role facts, so it stays BLOCKED (exit 3)."""
 
     proc = subprocess.run(
-        [sys.executable, "-m", "tools.c1_equivalent.isolation", "--check"],
+        [sys.executable, "-m", "tools.c1_equivalent.isolation", "--layer", "netns"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -262,7 +338,7 @@ def test_cli_subprocess_blocked_never_exit_zero() -> None:
     report = json.loads(proc.stdout)
     assert report["verdict"] == "BLOCKED"
     assert report["exit_code"] == 3
-    assert "PASS" not in report["verdict"]
+    assert report["layer"] == "netns"
     if report["facts"] is not None:
         assert report["facts"]["host_path_invisible"] is None
         assert "missing_fact:host_path_invisible" in report["gaps"]
@@ -295,9 +371,48 @@ def test_isolated_netns_probe_opt_in() -> None:
     assert facts["no_new_privs"] == 1
 
     result = isolation.evaluate(facts)
-    # P2b host/mount/PID/IPC isolation is not attested, so this slice must stay
-    # fail-closed BLOCKED rather than claiming a full isolated PASS.
+    # P2b host/mount/PID/IPC isolation is not attested by this netns-only
+    # slice, so it must stay fail-closed BLOCKED rather than claiming PASS.
     assert facts["host_path_invisible"] is None
     assert result["verdict"] == "BLOCKED"
     assert "missing_fact:host_path_invisible" in result["gaps"]
     assert result["failures"] == []
+
+
+@pytest.mark.skipif(
+    os.environ.get("MOLT_C1_EQUIV_ISOLATION") != "1",
+    reason="role probe is opt-in (MOLT_C1_EQUIV_ISOLATION=1)",
+)
+def test_isolated_role_probe_opt_in() -> None:
+    try:
+        facts = isolation.collect_isolated_role_facts()
+    except isolation.ProbeBlocked as exc:
+        pytest.skip(f"role isolation probe unavailable: {exc}")
+
+    for name in isolation.REQUIRED_NAMESPACES:
+        assert facts["namespaces"][name] != facts["parent_namespaces"][name], name
+    assert facts["uid_map"].strip().startswith("0 ")
+    assert facts["lo_up"] is True
+    only_lo, lo_up = isolation.links_only_loopback_up(facts["links"])
+    assert only_lo is True and lo_up is True
+    assert isolation.has_default_route(facts["routes"]) is False
+    for target in isolation.NONLOOPBACK_TARGETS:
+        assert facts["nonloopback"][target] == errno.ENETUNREACH
+    assert facts["loopback_positive"] is True
+    assert facts["environment"]["whitelist_enforced"] is True
+    assert facts["environment"]["proxy_vars"] == []
+    assert facts["environment"]["credential_vars"] == []
+    assert set(facts["open_fds"]) <= {0, 1, 2}
+    assert facts["host_path_invisible"] is True
+    assert facts["state_path_invisible"] is True
+    assert facts["root_readonly"] is True
+    assert facts["project_readonly"] is True
+    assert facts["tmp_writable"] is True
+    assert int(facts["capabilities"]["cap_eff"], 16) == 0
+    assert facts["no_new_privs"] == 1
+
+    result = isolation.evaluate(facts)
+    # Record the real verdict; PASS is only valid when all facts are present.
+    assert result["gaps"] == [], result
+    assert result["failures"] == [], result
+    assert result["verdict"] == "PASS", result

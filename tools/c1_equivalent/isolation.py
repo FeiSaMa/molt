@@ -1,17 +1,17 @@
-"""P2 isolation qualification skeleton (netns + environment layer only).
+"""P2 qualification skeleton: netns + env layer and P2b bwrap role isolation.
 
-This module implements offline-evaluable isolation facts and a real launcher
-that creates a dedicated network namespace with
-``unshare --user --map-root-user --net --fork --kill-child``, raises ``lo``,
-drops capabilities / sets ``no_new_privs`` via ``setpriv`` and runs an internal
-probe child with a whitelisted environment.
+``IsolationFacts`` / ``evaluate`` model fail-closed isolation facts. The P2
+launcher creates a dedicated network namespace with
+``unshare --user --map-root-user --net --fork --kill-child``. The P2b role
+launcher adds ``bwrap`` mount/PID/IPC/UTS/user namespace isolation with nested
+``unshare -Urn`` netns, read-only root/project, shadowed host HOME/XDG/state/
+evidence/run/var-tmp/tmp, whitelisted env, dropped capabilities and stdio-only
+FDs; it collects real probes for host path invisibility, read-only mounts and
+writable task temp.
 
-Scope of this P2 slice: network namespace + environment + child capabilities.
-It deliberately does NOT implement the bwrap role isolation (mount/PID/IPC/UTS,
-read-only project/private home, host path hiding). ``host_path_invisible`` is
-therefore left as ``None`` (unattested) by the probe, so the evaluator is
-fail-closed and returns BLOCKED. Formal evidence remains BLOCKED and C-1 is
-not satisfied by this slice.
+Scope of this slice: qualification probing only. It does NOT run the real
+harness, a local model, or the P3 matrix. Formal evidence remains BLOCKED and
+C-1 is not satisfied by this slice.
 
 The P1 placeholder ``status()`` / ``require_isolation()`` keep returning the
 fixed BLOCKED state used by run.py and the offline verifier.
@@ -23,6 +23,7 @@ import argparse
 import errno
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -39,10 +40,31 @@ P1_DETAIL = "native isolation execution not implemented in P1"
 
 ENETUNREACH = errno.ENETUNREACH
 NONLOOPBACK_TARGETS = ("192.0.2.1:443", "2001:db8::1:443")
-REQUIRED_NAMESPACES = ("user", "net", "pid", "mount")
-PROC_NS_NAMES = {"user": "user", "net": "net", "pid": "pid", "mount": "mnt"}
+REQUIRED_NAMESPACES = ("user", "net", "pid", "mount", "ipc", "uts")
+PROC_NS_NAMES = {
+    "user": "user",
+    "net": "net",
+    "pid": "pid",
+    "mount": "mnt",
+    "ipc": "ipc",
+    "uts": "uts",
+}
 STD_FDS = frozenset((0, 1, 2))
-ALLOWED_ENV_KEYS = frozenset(("PATH", "LANG", "LC_ALL", "PYTHONDONTWRITEBYTECODE"))
+ALLOWED_ENV_KEYS = frozenset(
+    (
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "PYTHONDONTWRITEBYTECODE",
+        "HOME",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+    )
+)
 PROXY_VAR_NAMES = frozenset(
     ("http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy")
 )
@@ -93,6 +115,7 @@ class IsolationFacts:
     """Data model for isolation facts consumed by ``evaluate``."""
 
     namespaces: dict[str, str] | None = None
+    parent_namespaces: dict[str, str] | None = None
     uid_map: str | None = None
     lo_up: bool | None = None
     links: list[dict[str, Any]] | None = None
@@ -102,6 +125,10 @@ class IsolationFacts:
     environment: dict[str, Any] | None = None
     open_fds: list[int] | None = None
     host_path_invisible: bool | None = None
+    state_path_invisible: bool | None = None
+    root_readonly: bool | None = None
+    project_readonly: bool | None = None
+    tmp_writable: bool | None = None
     capabilities: dict[str, str] | None = None
     no_new_privs: int | bool | None = None
 
@@ -414,6 +441,283 @@ def collect_isolated_facts(timeout: float = 10.8) -> dict[str, Any]:
     return facts
 
 
+ROLE_PRIVATE_DIRS = {
+    "HOME": "home",
+    "XDG_CONFIG_HOME": "xdg-config",
+    "XDG_DATA_HOME": "xdg-data",
+    "XDG_CACHE_HOME": "xdg-cache",
+    "XDG_STATE_HOME": "xdg-state",
+    "XDG_RUNTIME_DIR": "runtime",
+}
+
+
+def role_environment() -> dict[str, str]:
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "TMPDIR": "/tmp",
+    }
+    for key, name in ROLE_PRIVATE_DIRS.items():
+        env[key] = f"/private/{name}"
+    return env
+
+
+def _host_shield_paths() -> list[str]:
+    """Host paths shadowed with tmpfs inside the role (deduplicated, nested)."""
+
+    candidates = [
+        os.environ.get("HOME") or str(Path.home()),
+        str(Path.home() / ".local/state/molt"),
+        "/run",
+        "/tmp",
+        "/var/tmp",
+    ]
+    for key in (
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+    ):
+        value = os.environ.get(key)
+        if value:
+            candidates.append(value)
+    shields: list[Path] = []
+    for raw in sorted(set(candidates), key=lambda item: (len(Path(item).parts), item)):
+        path = Path(raw)
+        if not path.exists():
+            continue
+        if any(path == other or other in path.parents for other in shields):
+            continue
+        shields.append(path)
+    return [str(path) for path in shields]
+
+
+def _write_errno(path: str) -> int:
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except OSError as exc:
+        return exc.errno or -1
+    try:
+        os.write(fd, b"probe\n")
+    finally:
+        os.close(fd)
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    return 0
+
+
+def _path_invisible(path: str) -> bool:
+    if os.path.lexists(path):
+        return False
+    try:
+        with open(path, "rb"):
+            return False
+    except OSError:
+        return True
+
+
+def collect_role_child_facts(sentinel_path: str, state_path: str) -> dict[str, Any]:
+    """Collect P2b role facts from inside the bwrap+nested unshare child."""
+
+    proc = read_proc_facts("self")
+    ip_bin = shutil.which("ip", path=ENV_WHITELIST.get("PATH", "/usr/bin:/bin"))
+    if not ip_bin:
+        raise ProbeBlocked("missing_tool:ip")
+    links = _ip_json(ip_bin, "link", "show")
+    routes = [
+        *_ip_json(ip_bin, "-4", "route", "show", "table", "all"),
+        *_ip_json(ip_bin, "-6", "route", "show", "table", "all"),
+    ]
+    _only_lo, lo_up = links_only_loopback_up(links)
+    nonloopback = {
+        "192.0.2.1:443": _connect_errno(socket.AF_INET, "192.0.2.1"),
+        "2001:db8::1:443": _connect_errno(socket.AF_INET6, "2001:db8::1"),
+    }
+    tmpdir = os.environ.get("TMPDIR", "/tmp")
+    tmp_ok = _write_errno(f"{tmpdir}/.c1-role-tmp-test") == 0
+    workspace_ok = _write_errno("/workspace/.c1-role-write-test") == 0
+    try:
+        run_dir_empty = not os.listdir("/run")
+    except OSError:
+        run_dir_empty = False
+    return {
+        **proc,
+        "lo_up": lo_up,
+        "links": links,
+        "routes": routes,
+        "nonloopback": nonloopback,
+        "loopback_positive": loopback_positive(),
+        "environment": environment_facts(),
+        "open_fds": _list_open_fds(),
+        "host_path_invisible": _path_invisible(sentinel_path),
+        "state_path_invisible": (
+            _path_invisible(state_path)
+            and not os.path.lexists("/run/user")
+            and run_dir_empty
+        ),
+        "root_readonly": _write_errno("/.c1-role-write-test") == errno.EROFS,
+        "project_readonly": _write_errno("/project/.c1-role-write-test") == errno.EROFS,
+        "tmp_writable": tmp_ok and workspace_ok,
+    }
+
+
+def _role_launcher_argv(
+    bwrap: str,
+    repo: Path,
+    private: Path,
+    workspace: Path,
+    sentinel: Path,
+    state_path: str,
+) -> list[str]:
+    argv = [
+        bwrap,
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--clearenv",
+        "--tmpfs",
+        "/",
+    ]
+    for path in _host_shield_paths():
+        argv.extend(("--tmpfs", path))
+    argv.extend(
+        (
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/lib",
+            "/lib64",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--dir",
+            "/etc",
+        )
+    )
+    if Path("/etc/ld.so.cache").exists():
+        argv.extend(("--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache"))
+    argv.extend(
+        (
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--ro-bind",
+            str(repo),
+            "/project",
+            "--bind",
+            str(private),
+            "/private",
+            "--bind",
+            str(workspace),
+            "/workspace",
+            "--tmpfs",
+            "/tmp",
+            "--tmpfs",
+            "/var/tmp",
+            "--remount-ro",
+            "/",
+            "--chdir",
+            "/project",
+        )
+    )
+    for key, value in role_environment().items():
+        argv.extend(("--setenv", key, value))
+    env_assignments = " ".join(
+        f"{key}={shlex.quote(value)}" for key, value in role_environment().items()
+    )
+    script = (
+        "ip link set lo up || exit 97; "
+        f"exec /usr/bin/env -i {env_assignments} "
+        "/usr/bin/setpriv --no-new-privs --bounding-set=-all "
+        "--inh-caps=-all --ambient-caps=-all -- "
+        "/usr/bin/python3 -m tools.c1_equivalent.isolation "
+        "--probe-role-child \"$1\" \"$2\""
+    )
+    argv.extend(
+        (
+            "--",
+            "/usr/bin/unshare",
+            "-Urn",
+            "/bin/sh",
+            "-c",
+            script,
+            "sh",
+            str(sentinel),
+            state_path,
+        )
+    )
+    return argv
+
+
+def collect_isolated_role_facts(timeout: float = 15.0) -> dict[str, Any]:
+    """Launch the bwrap role probe and return its JSON facts + parent ns."""
+
+    for tool in ("bwrap", "unshare", "ip", "setpriv"):
+        if shutil.which(tool, path=ENV_WHITELIST["PATH"]) is None:
+            raise ProbeBlocked(f"missing_tool:{tool}")
+    bwrap = shutil.which("bwrap", path=ENV_WHITELIST["PATH"])
+    assert bwrap is not None
+    import tempfile
+
+    parent_namespaces = read_proc_facts("self")["namespaces"]
+    temp_parent = "/tmp/opencode" if Path("/tmp/opencode").is_dir() else None
+    base = Path(tempfile.mkdtemp(prefix="molt-c1-role-", dir=temp_parent))
+    try:
+        base.chmod(0o700)
+        private = base / "private"
+        private.mkdir(mode=0o700)
+        for name in ROLE_PRIVATE_DIRS.values():
+            (private / name).mkdir(mode=0o700)
+        workspace = base / "workspace"
+        workspace.mkdir(mode=0o700)
+        sentinel = base / "host-sentinel.txt"
+        sentinel.write_text("host-secret-sentinel\n", encoding="utf-8")
+        state_path = str(Path.home() / ".local/state/molt")
+        argv = _role_launcher_argv(bwrap, REPO_ROOT, private, workspace, sentinel, state_path)
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=str(REPO_ROOT),
+                env=dict(ENV_WHITELIST),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                close_fds=True,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ProbeBlocked(f"role_launcher_timeout:{timeout}s") from exc
+        except OSError as exc:
+            raise ProbeBlocked(f"role_launcher_error:{exc}") from exc
+        if proc.returncode != 0:
+            detail = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+            line = detail.splitlines()[-1:] or [""]
+            raise ProbeBlocked(
+                f"role_launcher_failed:rc={proc.returncode}:{line[0][:200]}"
+            )
+        try:
+            facts = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise ProbeBlocked(f"role_probe_output_invalid:{exc}") from exc
+        if not isinstance(facts, dict):
+            raise ProbeBlocked("role_probe_output_not_object")
+        facts["parent_namespaces"] = parent_namespaces
+        return facts
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def evaluate(facts: IsolationFacts | Mapping[str, Any]) -> dict[str, Any]:
     """Fail-closed evaluation of isolation facts.
 
@@ -440,6 +744,20 @@ def evaluate(facts: IsolationFacts | Mapping[str, Any]) -> dict[str, Any]:
                 value = namespaces.get(name)
                 if not isinstance(value, str) or not value:
                     gaps.append(f"missing_fact:namespaces.{name}")
+
+    parent_namespaces = data.get("parent_namespaces")
+    if parent_namespaces is not None:
+        if not isinstance(parent_namespaces, Mapping):
+            gaps.append("invalid_fact:parent_namespaces")
+        else:
+            for name in REQUIRED_NAMESPACES:
+                value = parent_namespaces.get(name)
+                if not isinstance(value, str) or not value:
+                    gaps.append(f"missing_fact:parent_namespaces.{name}")
+                elif isinstance(namespaces, Mapping):
+                    child = namespaces.get(name)
+                    if isinstance(child, str) and child and child == value:
+                        failures.append(f"namespace_shared:{name}")
 
     uid_map = data.get("uid_map")
     if uid_map is not None:
@@ -544,6 +862,21 @@ def evaluate(facts: IsolationFacts | Mapping[str, Any]) -> dict[str, Any]:
         elif not host_path:
             failures.append("host_path_visible")
 
+    expected_true = {
+        "state_path_invisible": "state_path_visible",
+        "root_readonly": "root_writable",
+        "project_readonly": "project_writable",
+        "tmp_writable": "tmp_not_writable",
+    }
+    for key, failure in expected_true.items():
+        value = data.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, bool):
+            gaps.append(f"invalid_fact:{key}")
+        elif not value:
+            failures.append(failure)
+
     capabilities = data.get("capabilities")
     if capabilities is not None:
         if not isinstance(capabilities, Mapping):
@@ -588,15 +921,21 @@ def evaluate(facts: IsolationFacts | Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def run_check(timeout: float = 10.8) -> dict[str, Any]:
-    """Run the isolated probe and evaluate it, returning a JSON-ready report."""
+def run_check(layer: str = "all", timeout: float | None = None) -> dict[str, Any]:
+    """Run the requested probe layer and evaluate it, returning a report."""
 
+    if layer not in ("netns", "role", "all"):
+        raise ValueError(f"unknown isolation layer: {layer}")
+    if timeout is None:
+        timeout = 15.0 if layer in ("role", "all") else 10.8
+    collector = collect_isolated_facts if layer == "netns" else collect_isolated_role_facts
     try:
-        facts = collect_isolated_facts(timeout=timeout)
+        facts = collector(timeout=timeout)
     except ProbeBlocked as exc:
         reason = str(exc)
         return {
             "schema": SCHEMA_ID,
+            "layer": layer,
             "verdict": "BLOCKED",
             "exit_code": EXIT["BLOCKED"],
             "facts": None,
@@ -605,22 +944,40 @@ def run_check(timeout: float = 10.8) -> dict[str, Any]:
             "detail": reason,
         }
     result = evaluate(facts)
+    detail = {
+        "netns": "P2 netns+env layer only; role facts missing -> fail-closed",
+        "role": "P2b role sandbox isolation (bwrap mount/pid/ipc/uts + nested netns)",
+        "all": "P2b role sandbox isolation (bwrap mount/pid/ipc/uts + nested netns)",
+    }[layer]
     return {
         "schema": SCHEMA_ID,
+        "layer": layer,
         **result,
         "facts": facts,
-        "detail": "P2 netns+env slice only; host/mount/PID/IPC role isolation is P2b",
+        "detail": detail,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    group = parser.add_mutually_exclusive_group(required=True)
+    group = parser.add_mutually_exclusive_group(required=False)
     group.add_argument("--check", action="store_true", help="run isolated probe and verdict")
     group.add_argument(
         "--probe-child",
         action="store_true",
         help="internal: collect facts inside the launcher-created netns",
+    )
+    group.add_argument(
+        "--probe-role-child",
+        nargs=2,
+        metavar=("SENTINEL", "STATE"),
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--layer",
+        choices=("netns", "role", "all"),
+        default=None,
+        help="probe layer for --check (default: all)",
     )
     args = parser.parse_args(argv)
     if args.probe_child:
@@ -631,7 +988,19 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT["BLOCKED"]
         sys.stdout.write(json.dumps(facts, sort_keys=True) + "\n")
         return 0
-    report = run_check()
+    if args.probe_role_child:
+        sentinel, state_path = args.probe_role_child
+        try:
+            facts = collect_role_child_facts(sentinel, state_path)
+        except Exception as exc:  # noqa: BLE001 - child must report, never crash
+            sys.stdout.write(json.dumps({"error": f"{type(exc).__name__}:{exc}"}) + "\n")
+            return EXIT["BLOCKED"]
+        sys.stdout.write(json.dumps(facts, sort_keys=True) + "\n")
+        return 0
+    if not args.check and args.layer is None:
+        parser.error("one of --check, --layer, --probe-child is required")
+    layer = args.layer or "all"
+    report = run_check(layer=layer)
     sys.stdout.write(json.dumps(report, sort_keys=True) + "\n")
     if report["verdict"] != "PASS":
         reasons = report["failures"] or report["gaps"]
