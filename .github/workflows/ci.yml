@@ -136,7 +136,8 @@ jobs:
             tests/test_native_service_hardening.py \
             tests/test_boundary.py \
             tests/test_fix_documentation_contract.py \
-            tests/test_doctor_repo_policy.py
+            tests/test_doctor_repo_policy.py \
+            tests/test_f08_evidence_integrity.py
       - name: 构建 synthetic audit 使用的 kernel
         run: cargo build -p molt-kernel
       - name: Kernel 事务恢复和旧入口拒绝

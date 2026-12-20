@@ -138,6 +138,17 @@ V8R-14 原验收要求“Test fails on any molt import, socket use, or broker re
 - 理由：措辞已准确区分普通回归入口与严格验收入口；无需改动，避免与 V8R-02(b) 的“plain `pytest -q` exit 0 或修正 CONTRIBUTING，二选一”产生重复变更。
 - 批准来源：同上（2026-12-20 维护者授权自主推进）。
 
+## V8R-02 CI 缺口收口记录（2026-12-20）
+
+按 V8R-02 验收项逐项记录（本段新增；分类及基线见上）：
+
+- **(a) full-suite job 与模式**：`ci.yml` 的 `full-suite` 作业（`ubuntu-22.04`）以阻塞方式运行整棵 `tests/` 树（`--deselect tests/test_controlled_versions.py`），并在其后运行两条定向阻塞防静默跳过门禁（synthetic harness、adapter import isolation）；受控版本模块作为 `report-only` 步骤（`continue-on-error: true`）。88 个 adapter 一致性用例只经既有 `kernel` wrapper 与 `full-suite` 两次执行，不另设 adapter job。
+- **(b) plain `pytest -q` 入口**：2026-12-20 在当前 `main` 工作树（无 `MOLT_KERNEL_BIN`）运行 `env -u MOLT_KERNEL_BIN PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 pytest -q -p no:cacheprovider` → **exit 0，`913 passed, 349 skipped in 25.58s`**。按 V8R-03 决定二，`CONTRIBUTING.md:45-48` 措辞保持不改（二选一满足该条）。
+- **(c) strict real-harness 入口**：CI 未安装 `opencode`/`codex`，因此 `tests/test_real_harness_pinned_inputs.py` 在 `full-suite` 中以逐用例 skip 运行（report-only）；最新一次成功 run `50598070072`（job `156126544579`）记录该模块 **7 条 skip**（原因均为 `real harness prerequisites unavailable: opencode is not installed`）。严格入口 `MOLT_KERNEL_BIN=... MOLT_REQUIRE_REAL_HARNESS=1` 保持为本地/专项验收入口，缺前置即失败。
+- **(d) v7 文件与 F08 接线**：F08 测试 `tests/test_f08_evidence_integrity.py`（及被其使用的 `tests/f08_integrity_reference.py`）现已在 `audit` 作业的显式 `pytest` 列表中（本次 #111 新增），并与同一作业的 sibling contract checks 一起运行；`full-suite` 整树亦包含它。F07 prep 测试已由 #92 移除并在 v7 记录中保留处置（不重新引入）。
+- **(e) 无重复 adapter job**：`ci.yml` 只有 `kernel` 与 `full-suite` 对 adapter 一致性套件的两次执行，无独立 adapter job；#95 静态检查是 `full-suite` 内的独立步骤。
+- **(f) 分类先于裸阻塞 `pytest -q`**：`full-suite` 的整树入口只针对明确选中的 `tests/` 树并携带 `MOLT_KERNEL_BIN`；分类表（19 模块）与 `#94` 同变更落地，V8R-03 已于 2026-12-20 记录决策。
+
 ## 维护
 
 - 新增测试模块时，更新本表的收集数（重跑上面的 `--collect-only` 命令）与分类；分类变化要说明理由。
