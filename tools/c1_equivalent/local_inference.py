@@ -25,7 +25,7 @@ DEFAULT_SERVER_PATH = "/usr/bin/llama-server"
 FINISH_REASONS = ("stop", "length", "tool_calls")
 ROLES = ("system", "user", "assistant")
 
-REQUIRED_FIELDS = ("model_path", "model_sha256")
+REQUIRED_FIELDS = ("model_path", "model_sha256", "server_sha256")
 PROFILE_FIELDS = (
     "server_path",
     "model_path",
@@ -56,6 +56,10 @@ class LocalInferenceError(ValueError):
 
 class ProfileError(LocalInferenceError):
     """Raised when a profile fails strict schema or safety validation."""
+
+
+class ValidationError(LocalInferenceError):
+    """Raised when an observed response or health object violates the contract."""
 
 
 def _is_int(value: object) -> bool:
@@ -102,7 +106,7 @@ def validate_profile(profile: InferenceProfile) -> None:
         raise ProfileError("model_path")
     if not _is_hex64(profile.model_sha256):
         raise ProfileError("model_sha256")
-    if profile.server_sha256 is not None and not _is_hex64(profile.server_sha256):
+    if not _is_hex64(profile.server_sha256):
         raise ProfileError("server_sha256")
     if not _is_nonempty_str(profile.model_alias):
         raise ProfileError("model_alias")
@@ -146,7 +150,7 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
 def load_profile(path: str | Path) -> InferenceProfile:
     try:
         raw = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ProfileError("profile_unreadable") from exc
     try:
         obj = json.loads(raw, object_pairs_hook=_unique_keys)
@@ -250,10 +254,7 @@ def verify_assets(profile: InferenceProfile) -> AssetCheck:
         return AssetCheck("BLOCKED", {**facts, "failures": failures, "gaps": gaps})
     if facts["model_sha256_actual"] != profile.model_sha256:
         failures.append("model_sha256_mismatch")
-    if (
-        profile.server_sha256 is not None
-        and facts["server_sha256_actual"] != profile.server_sha256
-    ):
+    if facts["server_sha256_actual"] != profile.server_sha256:
         failures.append("server_sha256_mismatch")
     if failures:
         return AssetCheck("FAIL", {**facts, "failures": failures, "gaps": gaps})
@@ -271,7 +272,7 @@ def build_chat_completions_payload(
             raise LocalInferenceError("message_fields")
         if message["role"] not in ROLES:
             raise LocalInferenceError("message_role")
-        if not isinstance(message["content"], str) or not message["content"]:
+        if not isinstance(message["content"], str) or not message["content"].strip():
             raise LocalInferenceError("message_content")
         normalized.append({"role": message["role"], "content": message["content"]})
     return {
@@ -286,39 +287,41 @@ def build_chat_completions_payload(
 def _reject_canned(obj: dict) -> None:
     for marker in ("canned", "synthetic", "fixture"):
         if obj.get(marker):
-            raise LocalInferenceError("canned_response")
+            raise ValidationError("canned_response")
 
 
 def validate_chat_response(obj: object, profile: InferenceProfile) -> dict:
     if not isinstance(obj, dict):
-        raise LocalInferenceError("response_not_object")
+        raise ValidationError("response_not_object")
     if "error" in obj and obj["error"]:
-        raise LocalInferenceError("response_error")
+        raise ValidationError("response_error")
     _reject_canned(obj)
     model = obj.get("model")
     if not isinstance(model, str) or model != profile.model_alias:
-        raise LocalInferenceError("response_model_mismatch")
+        raise ValidationError("response_model_mismatch")
     choices = obj.get("choices")
     if not isinstance(choices, list) or not choices:
-        raise LocalInferenceError("choices_missing")
+        raise ValidationError("choices_missing")
+    if len(choices) != 1:
+        raise ValidationError("choices_count")
     choice = choices[0]
     if not isinstance(choice, dict):
-        raise LocalInferenceError("choice_not_object")
+        raise ValidationError("choice_not_object")
     _reject_canned(choice)
     if "error" in choice and choice["error"]:
-        raise LocalInferenceError("choice_error")
+        raise ValidationError("choice_error")
     message = choice.get("message")
     if not isinstance(message, dict):
-        raise LocalInferenceError("message_missing")
+        raise ValidationError("message_missing")
     _reject_canned(message)
     if message.get("role") != "assistant":
-        raise LocalInferenceError("message_role")
+        raise ValidationError("message_role")
     content = message.get("content")
     if not isinstance(content, str) or not content.strip():
-        raise LocalInferenceError("content_empty")
+        raise ValidationError("content_empty")
     finish = choice.get("finish_reason")
     if not isinstance(finish, str) or finish not in FINISH_REASONS:
-        raise LocalInferenceError("finish_reason")
+        raise ValidationError("finish_reason")
     return {
         "ok": True,
         "model": model,
@@ -327,23 +330,41 @@ def validate_chat_response(obj: object, profile: InferenceProfile) -> dict:
     }
 
 
-def validate_health(obj: object) -> dict:
+def validate_health(
+    obj: object,
+    *,
+    profile: InferenceProfile | None = None,
+    expected_model: str | None = None,
+) -> dict:
+    if expected_model is not None and not _is_nonempty_str(expected_model):
+        raise ProfileError("expected_model")
+    if profile is not None:
+        if expected_model is not None and expected_model != profile.model_alias:
+            raise ProfileError("expected_model_mismatch")
+        expected_model = profile.model_alias
     if not isinstance(obj, dict):
-        raise LocalInferenceError("health_not_object")
+        raise ValidationError("health_not_object")
     if "error" in obj and obj["error"]:
-        raise LocalInferenceError("health_error")
+        raise ValidationError("health_error")
+    _reject_canned(obj)
     status = obj.get("status")
     if not isinstance(status, str) or not status:
-        raise LocalInferenceError("health_status_missing")
+        raise ValidationError("health_status_missing")
     if status != "ok":
-        raise LocalInferenceError("health_not_ok")
+        raise ValidationError("health_not_ok")
     if "model_loaded" in obj and obj["model_loaded"] is not True:
-        raise LocalInferenceError("health_model_not_loaded")
+        raise ValidationError("health_model_not_loaded")
     if "loaded" in obj and obj["loaded"] is not True:
-        raise LocalInferenceError("health_model_not_loaded")
-    if "model" in obj and not _is_nonempty_str(obj["model"]):
-        raise LocalInferenceError("health_model")
-    return {"ok": True, "status": status, "model": obj.get("model")}
+        raise ValidationError("health_model_not_loaded")
+    model = obj.get("model")
+    if "model" in obj:
+        if not _is_nonempty_str(model):
+            raise ValidationError("health_model")
+        if expected_model is not None and model != expected_model:
+            raise ValidationError("health_model_mismatch")
+    elif expected_model is not None:
+        raise ValidationError("health_model_missing")
+    return {"ok": True, "status": status, "model": model}
 
 
 def _read_json_file(path: str) -> object:
@@ -364,6 +385,9 @@ def _emit(obj: object) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", help="path to strict JSON inference profile")
+    parser.add_argument(
+        "--expected-model", help="expected model alias for --validate-health"
+    )
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--print-argv", action="store_true")
     action.add_argument("--check-assets", action="store_true")
@@ -373,7 +397,14 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.validate_health:
-            result = validate_health(_read_json_file(args.validate_health))
+            if not args.profile and not args.expected_model:
+                raise ProfileError("profile_or_expected_model_required")
+            health_profile = load_profile(args.profile) if args.profile else None
+            result = validate_health(
+                _read_json_file(args.validate_health),
+                profile=health_profile,
+                expected_model=args.expected_model,
+            )
             _emit({"schema": SCHEMA_ID, "verdict": "PASS", "result": result})
             return EXIT["PASS"]
 
@@ -409,6 +440,17 @@ def main(argv: list[str] | None = None) -> int:
         result = validate_chat_response(_read_json_file(args.validate_response), profile)
         _emit({"schema": SCHEMA_ID, "verdict": "PASS", "result": result})
         return EXIT["PASS"]
+    except ValidationError as exc:
+        _emit(
+            {
+                "schema": SCHEMA_ID,
+                "verdict": "FAIL",
+                "error": exc.code,
+                "exit_code": EXIT["FAIL"],
+            }
+        )
+        sys.stderr.write(f"FAIL: {exc.code}\n")
+        return EXIT["FAIL"]
     except LocalInferenceError as exc:
         _emit(
             {

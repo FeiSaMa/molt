@@ -110,20 +110,23 @@ PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
 `tools/c1_equivalent/local_inference.py` 只提供正式本地推理的前置离线逻辑，本轮不启动
 `llama-server`、不发 HTTP、不联网、不跑真实 harness/模型，也不产生正式证据：
 
-- `InferenceProfile` / `load_profile`：封闭字段严格 JSON（未知字段、重复键、必需字段缺失拒绝），
-  `host` 必须为 `127.0.0.1`（拒绝其他含 `localhost`）、`parallel` 必须 `1`、`model_sha256` 必需，
-  `server_sha256` 可选并参与核对。
+- `InferenceProfile` / `load_profile`：封闭字段严格 JSON（未知字段、重复键、必需字段缺失拒绝，
+  非 UTF-8 文件按不可读 BLOCKED），`host` 必须为 `127.0.0.1`（拒绝其他含 `localhost`）、
+  `parallel` 必须 `1`、`model_sha256` 与 `server_sha256` 均必需并参与核对。
 - `build_server_argv` / `profile_fingerprint`：确定性构造 llama-server argv（`--host 127.0.0.1`、
   `--port`、`-m`、`-a`、`-c`、`-t`、`--seed`、`--parallel 1`、`--no-webui`，可选 `-ngl`/`--device`/
   `--chat-template[-file]`），canonical JSON SHA-256 指纹。
 - `verify_assets`：只读计算文件 SHA-256；文件缺失 `BLOCKED`（exit 3）、不匹配 `FAIL`（exit 1）、
   匹配 `PASS`（exit 0），不使用网络。
-- 纯响应校验：`build_chat_completions_payload`、`validate_chat_response`（校验 `model` 精确匹配
-  alias、`choices[0].message` 为 assistant 且 content 非空、`finish_reason` 合法，拒绝 canned/
-  synthetic/fixture 标记与错误结构）、`validate_health`（要求 `status == "ok"`，拒绝错误或未加载）。
+- 纯响应校验：`build_chat_completions_payload`（拒绝纯空白 content）、`validate_chat_response`
+  （校验 `model` 精确匹配 alias、仅允许单条 choice、`message` 为 assistant 且 content 非空、
+  `finish_reason` 合法，拒绝 canned/synthetic/fixture 标记与错误结构）、`validate_health`
+  （要求 `status == "ok"`，拒绝错误、未加载及 canned/synthetic/fixture 标记；传入 profile 或
+  expected_model 时必须携带且精确匹配 model alias）。观察到的响应/健康违规为 `FAIL`（exit 1），
+  文件缺失/不可读或 profile 非法为 `BLOCKED`（exit 3）。
 - CLI：`python -m tools.c1_equivalent.local_inference --profile PROFILE --print-argv|--check-assets`、
-  `--validate-response FILE`、`--validate-health FILE`；退出码 0/1/3，`--print-argv` 只打印 argv 与
-  指纹，`launched: false`、`network_used: false`。
+  `--validate-response FILE`、`--validate-health FILE`（必须同时提供 `--profile` 或 `--expected-model`）；
+  退出码 0/1/3，`--print-argv` 只打印 argv 与指纹，`launched: false`、`network_used: false`。
 
 限制：路径常量（如 `/usr/bin/llama-server`）仅为配置默认/示例，不实际加载；未运行 P3 正式矩阵，
 未写正式证据，C-1 仍 unmet，B2 未解除。
