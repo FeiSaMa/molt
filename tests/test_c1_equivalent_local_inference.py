@@ -114,6 +114,7 @@ def test_optional_argv_flags(tmp_path: Path) -> None:
         ("model_sha256", "nothex"),
         ("model_sha256", "A" * 64),
         ("server_sha256", "zz"),
+        ("server_sha256", None),
         ("ctx_size", 0),
         ("threads", -1),
         ("max_tokens", 0),
@@ -147,6 +148,18 @@ def test_load_profile_strict_schema(tmp_path: Path) -> None:
     with pytest.raises(li.ProfileError) as exc:
         li.load_profile(write_profile(tmp_path, missing))
     assert exc.value.code == "missing_field:model_sha256"
+
+    missing_server = dict(good)
+    missing_server.pop("server_sha256")
+    with pytest.raises(li.ProfileError) as exc:
+        li.load_profile(write_profile(tmp_path, missing_server))
+    assert exc.value.code == "missing_field:server_sha256"
+
+    bad_utf8 = tmp_path / "bad-utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe{")
+    with pytest.raises(li.ProfileError) as exc:
+        li.load_profile(bad_utf8)
+    assert exc.value.code == "profile_unreadable"
 
     nonloop = dict(good)
     nonloop["host"] = "0.0.0.0"
@@ -211,6 +224,10 @@ def test_payload_construction(tmp_path: Path) -> None:
         li.build_chat_completions_payload(profile, [])
     with pytest.raises(li.LocalInferenceError):
         li.build_chat_completions_payload(profile, [{"role": "tool", "content": "x"}])
+    with pytest.raises(li.LocalInferenceError):
+        li.build_chat_completions_payload(
+            profile, [{"role": "user", "content": "  \n\t "}]
+        )
 
 
 def valid_response(profile: li.InferenceProfile) -> dict:
@@ -236,6 +253,10 @@ def test_validate_chat_response_positive_and_negative(tmp_path: Path) -> None:
         {**valid_response(profile), "model": "other"},
         {**valid_response(profile), "error": "boom"},
         {**valid_response(profile), "choices": []},
+        {
+            **valid_response(profile),
+            "choices": valid_response(profile)["choices"] * 2,
+        },
         {
             **valid_response(profile),
             "choices": [
@@ -277,19 +298,47 @@ def test_validate_chat_response_positive_and_negative(tmp_path: Path) -> None:
         li.validate_chat_response([], profile)
 
 
-def test_validate_health_positive_and_negative() -> None:
+def test_validate_health_positive_and_negative(tmp_path: Path) -> None:
+    profile = make_profile(tmp_path, model_alias="alias-x")
     assert li.validate_health({"status": "ok"})["ok"] is True
     assert li.validate_health({"status": "ok", "model": "alias"})["model"] == "alias"
+    assert (
+        li.validate_health(
+            {"status": "ok", "model": "alias-x", "model_loaded": True},
+            profile=profile,
+        )["model"]
+        == "alias-x"
+    )
+    assert (
+        li.validate_health(
+            {"status": "ok", "model": "alias-x"}, expected_model="alias-x"
+        )["ok"]
+        is True
+    )
     for bad in (
         {},
         {"status": "loading model"},
         {"status": "error"},
         {"status": "ok", "error": "x"},
         {"status": "ok", "model_loaded": False},
+        {"status": "ok", "canned": True},
+        {"status": "ok", "synthetic": True},
+        {"status": "ok", "fixture": True},
+        {"status": "ok"},
+        {"status": "ok", "model": ""},
+        {"status": "ok", "model": "other-alias"},
         [],
     ):
-        with pytest.raises(li.LocalInferenceError):
-            li.validate_health(bad)
+        with pytest.raises(li.ValidationError):
+            li.validate_health(bad, profile=profile)
+    with pytest.raises(li.ProfileError):
+        li.validate_health({"status": "ok", "model": "alias-x"}, expected_model="")
+    with pytest.raises(li.ProfileError):
+        li.validate_health(
+            {"status": "ok", "model": "alias-x"},
+            profile=profile,
+            expected_model="other-alias",
+        )
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess:
@@ -349,13 +398,53 @@ def test_cli_print_argv_and_exit_codes(tmp_path: Path) -> None:
     bad_resp = run_cli(
         "--profile", str(profile_path), "--validate-response", str(resp_file)
     )
-    assert bad_resp.returncode == 3
+    assert bad_resp.returncode == 1
+    assert json.loads(bad_resp.stdout)["verdict"] == "FAIL"
 
+    bad_utf8 = tmp_path / "bad-utf8-profile.json"
+    bad_utf8.write_bytes(b"\xff\xfe{")
+    bad_profile = run_cli("--profile", str(bad_utf8), "--print-argv")
+    assert bad_profile.returncode == 3
+    assert "Traceback" not in bad_profile.stderr
+
+    alias = li.load_profile(profile_path).model_alias
     health_file = tmp_path / "health.json"
-    health_file.write_text(json.dumps({"status": "ok"}), encoding="utf-8")
-    assert run_cli("--validate-health", str(health_file)).returncode == 0
-    health_file.write_text(json.dumps({"status": "loading model"}), encoding="utf-8")
+    health_file.write_text(
+        json.dumps({"status": "ok", "model": alias, "model_loaded": True}),
+        encoding="utf-8",
+    )
+    assert (
+        run_cli("--profile", str(profile_path), "--validate-health", str(health_file)).returncode
+        == 0
+    )
+    assert (
+        run_cli(
+            "--expected-model", alias, "--validate-health", str(health_file)
+        ).returncode
+        == 0
+    )
     assert run_cli("--validate-health", str(health_file)).returncode == 3
+    assert (
+        run_cli("--expected-model", "other-alias", "--validate-health", str(health_file)).returncode
+        == 1
+    )
+    health_file.write_text(json.dumps({"status": "ok"}), encoding="utf-8")
+    assert (
+        run_cli("--profile", str(profile_path), "--validate-health", str(health_file)).returncode
+        == 1
+    )
+    health_file.write_text(
+        json.dumps({"status": "ok", "model": alias, "canned": True}), encoding="utf-8"
+    )
+    assert (
+        run_cli("--profile", str(profile_path), "--validate-health", str(health_file)).returncode
+        == 1
+    )
+    health_file.write_text(json.dumps({"status": "loading model"}), encoding="utf-8")
+    assert (
+        run_cli("--profile", str(profile_path), "--validate-health", str(health_file)).returncode
+        == 1
+    )
 
     assert gate.EXIT == {"PASS": 0, "FAIL": 1, "BLOCKED": 3}
 

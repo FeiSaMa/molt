@@ -15,10 +15,11 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
   `python -m tools.c1_equivalent.isolation --check [--layer netns|role|all]`（exit 0/1/3）。
   仅做隔离资格探测；不运行真实 harness/本地模型，不做 P3 矩阵，正式证据仍 `BLOCKED`，C-1 仍 unmet。
 - `local_inference.py`：P3 本地离线推理前置骨架——严格 JSON `InferenceProfile`（固定 `127.0.0.1`、
-  `parallel=1`、必需 `model_sha256`）、`build_server_argv` / `profile_fingerprint`、`verify_assets`
+  `parallel=1`、必需 `model_sha256` 与 `server_sha256`）、`build_server_argv` / `profile_fingerprint`、`verify_assets`
   （SHA-256 核对，PASS/FAIL/BLOCKED）、纯离线 payload/响应/健康校验（不 import 网络库、不发 HTTP、不启动
   llama-server）。CLI `python -m tools.c1_equivalent.local_inference --profile PROFILE
-  --print-argv|--check-assets`、`--validate-response FILE`、`--validate-health FILE`（exit 0/1/3）。
+  --print-argv|--check-assets`、`--validate-response FILE`、`--validate-health FILE`（须配 `--profile` 或
+  `--expected-model`；退出码 0/1/3）。
   仅静态前置逻辑；未启动服务、未加载模型、未产生正式证据，C-1 仍 unmet。
 - `run.py`：P1 占位入口，固定 `BLOCKED`（exit 3）；不运行真实 harness。
 - `orchestrator.py`：P3 单案离线编排骨架（纯状态机）。按 `plan.py` 九行生成确定性
