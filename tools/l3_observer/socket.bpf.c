@@ -65,6 +65,15 @@ static __always_inline int armed(void)
     return cfg && cfg->armed;
 }
 
+static __always_inline int is_producer(void)
+{
+    char comm[16];
+
+    if (bpf_get_current_comm(comm, sizeof(comm)) != 0)
+        return 0;
+    return __builtin_memcmp(comm, "producer", 8) == 0;
+}
+
 static __always_inline struct l3_socket_raw_event *
 ev_begin(struct emit_ctx *c, __u32 kind)
 {
@@ -163,34 +172,32 @@ static __always_inline void read_sock_common(struct l3_socket_call_args *a,
     }
 }
 
-SEC("kprobe/security_socket_connect")
+SEC("kprobe/inet_stream_connect")
 int on_connect_enter(struct pt_regs *ctx)
 {
-    if (!armed())
+    if (!armed() || !is_producer())
         return 0;
     __u64 key = bpf_get_current_pid_tgid();
-    struct l3_socket_call_args *a = bpf_map_lookup_elem(&call_args, &key);
+    struct l3_socket_call_args a;
 
-    if (!a)
-        return 0;
-    __builtin_memset(a, 0, sizeof(*a));
-    if (bpf_get_current_comm(a->comm, sizeof(a->comm)) != 0)
-        a->err_bits |= L3_SK_ERR_COMM;
+    __builtin_memset(&a, 0, sizeof(a));
+    if (bpf_get_current_comm(a.comm, sizeof(a.comm)) != 0)
+        a.err_bits |= L3_SK_ERR_COMM;
 
     struct socket *sock = (struct socket *)PT_REGS_PARM1(ctx);
     struct sockaddr *addr = (struct sockaddr *)PT_REGS_PARM2(ctx);
     int addrlen = (int)PT_REGS_PARM3(ctx);
 
-    a->sock = (__u64)sock;
-    a->sockaddr_len = addrlen < 0 ? 0 : (__u32)addrlen;
-    read_sock_common(a, sock);
+    a.sock = (__u64)sock;
+    a.sockaddr_len = addrlen < 0 ? 0 : (__u32)addrlen;
+    read_sock_common(&a, sock);
 
     if (addr && addrlen >= 2) {
         __u16 fam = 0;
         if (bpf_probe_read_kernel(&fam, sizeof(fam), addr) != 0) {
-            a->err_bits |= L3_SK_ERR_SOCKADDR;
+            a.err_bits |= L3_SK_ERR_SOCKADDR;
         } else {
-            a->peer_family = fam;
+            a.peer_family = fam;
             if (fam == L3_AF_INET && addrlen >= 8) {
                 __u16 port = 0;
                 __u32 ip = 0;
@@ -198,16 +205,17 @@ int on_connect_enter(struct pt_regs *ctx)
                                           (void *)addr + 2) != 0 ||
                     bpf_probe_read_kernel(&ip, sizeof(ip),
                                           (void *)addr + 4) != 0) {
-                    a->err_bits |= L3_SK_ERR_SOCKADDR;
+                    a.err_bits |= L3_SK_ERR_SOCKADDR;
                 } else {
-                    a->peer_port = __builtin_bswap16(port);
-                    __builtin_memcpy(a->peer_addr, &ip, sizeof(ip));
+                    a.peer_port = __builtin_bswap16(port);
+                    __builtin_memcpy(a.peer_addr, &ip, sizeof(ip));
                 }
             }
         }
     } else {
-        a->err_bits |= L3_SK_ERR_SOCKADDR;
+        a.err_bits |= L3_SK_ERR_SOCKADDR;
     }
+    bpf_map_update_elem(&call_args, &key, &a, BPF_ANY);
     return 0;
 }
 
@@ -216,22 +224,17 @@ static __always_inline int emit_from_args(__u32 kind, long ret)
     __u64 key = bpf_get_current_pid_tgid();
     struct l3_socket_call_args *a = bpf_map_lookup_elem(&call_args, &key);
     struct emit_ctx c;
-    struct l3_socket_raw_event *ev = ev_begin(&c, kind);
+    struct l3_socket_raw_event *ev;
 
+    if (!a)
+        return 0;
+    ev = ev_begin(&c, kind);
     if (!ev) {
-        if (a)
-            bpf_map_delete_elem(&call_args, &key);
+        bpf_map_delete_elem(&call_args, &key);
         return 0;
     }
-    if (a) {
-        fill_common(ev, a, 0);
-        bpf_map_delete_elem(&call_args, &key);
-    } else {
-        struct l3_socket_call_args empty;
-        __builtin_memset(&empty, 0, sizeof(empty));
-        empty.err_bits = L3_SK_ERR_MAP;
-        fill_common(ev, &empty, L3_SK_ERR_MAP);
-    }
+    fill_common(ev, a, 0);
+    bpf_map_delete_elem(&call_args, &key);
     __u64 pid, tgid;
     __u32 err = 0;
     read_task(&pid, &tgid, ev->comm, &err);
@@ -243,49 +246,47 @@ static __always_inline int emit_from_args(__u32 kind, long ret)
     return 0;
 }
 
-SEC("kretprobe/security_socket_connect")
+SEC("kretprobe/inet_stream_connect")
 int on_connect_return(struct pt_regs *ctx)
 {
-    if (!armed())
-        return 0;
-    return emit_from_args(L3_SK_CONNECT, (long)PT_REGS_RC(ctx));
-}
-
-SEC("kprobe/sock_sendmsg")
-int on_send_enter(struct pt_regs *ctx)
-{
-    if (!armed())
+    if (!armed() || !is_producer())
         return 0;
     __u64 key = bpf_get_current_pid_tgid();
     struct l3_socket_call_args *a = bpf_map_lookup_elem(&call_args, &key);
 
-    if (!a)
+    if (a && a->sock)
+        read_sock_common(a, (struct socket *)a->sock);
+    return emit_from_args(L3_SK_CONNECT, (long)(int)PT_REGS_RC(ctx));
+}
+
+SEC("kprobe/tcp_sendmsg")
+int on_send_enter(struct pt_regs *ctx)
+{
+    if (!armed() || !is_producer())
         return 0;
-    __builtin_memset(a, 0, sizeof(*a));
+    __u64 key = bpf_get_current_pid_tgid();
+    struct l3_socket_call_args a;
+    struct sock *sk = (struct sock *)PT_REGS_PARM1(ctx);
+    struct socket *sock = 0;
 
-    struct socket *sock = (struct socket *)PT_REGS_PARM1(ctx);
-    struct msghdr *msg = (struct msghdr *)PT_REGS_PARM2(ctx);
-    __u8 comm[L3_SOCKET_COMM_SIZE];
-
-    a->sock = (__u64)sock;
-    if (bpf_get_current_comm(comm, sizeof(comm)) != 0)
-        a->err_bits |= L3_SK_ERR_COMM;
-    __builtin_memcpy(a->comm, comm, sizeof(comm));
-    read_sock_common(a, sock);
-    if (msg) {
-        a->len = BPF_CORE_READ(msg, msg_iter.count);
-    } else {
-        a->err_bits |= L3_SK_ERR_LEN;
-    }
+    __builtin_memset(&a, 0, sizeof(a));
+    if (bpf_get_current_comm(a.comm, sizeof(a.comm)) != 0)
+        a.err_bits |= L3_SK_ERR_COMM;
+    if (sk)
+        sock = BPF_CORE_READ(sk, sk_socket);
+    a.sock = (__u64)sock;
+    a.len = (__u32)PT_REGS_PARM3(ctx);
+    read_sock_common(&a, sock);
+    bpf_map_update_elem(&call_args, &key, &a, BPF_ANY);
     return 0;
 }
 
-SEC("kretprobe/sock_sendmsg")
+SEC("kretprobe/tcp_sendmsg")
 int on_send_return(struct pt_regs *ctx)
 {
-    if (!armed())
+    if (!armed() || !is_producer())
         return 0;
-    return emit_from_args(L3_SK_SUBMIT, (long)PT_REGS_RC(ctx));
+    return emit_from_args(L3_SK_SUBMIT, (long)(int)PT_REGS_RC(ctx));
 }
 
 char LICENSE[] SEC("license") = "GPL";

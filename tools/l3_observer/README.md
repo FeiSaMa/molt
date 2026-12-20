@@ -199,18 +199,23 @@ req4–7、34-leg 全部未做；cgroup.kill 清场、PID 重用代次、多 UID
 # L3 observer M3a · 单连接单写单 POST 流证据原型
 
 M3a 在 M2 之外新增独立 socket 事件流（schema 3），只覆盖合成 loopback 的
-单连接、单次 `sock_sendmsg` 完整 HTTP POST 与拒连路径。不改变 M1/M2 既有
+单连接、单次 TCP send 完整 HTTP POST 与拒连路径。不改变 M1/M2 既有
 行为；不构成 req4–7 或 C-1 资格证据。
 
 ## 组成
 
 - `socket.bpf.c` / `l3_socket_event.h`：单 ringbuf、per-CPU seq 与丢失计数
   （eligible/submitted/reserve_fail/read_err/map_err/discard）。挂点：
-  `kprobe/kretprobe security_socket_connect`（connect 尝试：pid/tgid/comm、
+  `kprobe/kretprobe inet_stream_connect`（connect 尝试：pid/tgid/comm、
   socket/file/sk 指针、family/type、skc_num 本地端口、skc_dport 远端端口、
-  skc_cookie、sockaddr AF_INET peer 地址/端口、返回值）；`kprobe/kretprobe
-  sock_sendmsg`（submit：同一组对象、`msg_iter.count` 长度、返回值）。入口
-  参数按 pid_tgid 暂存于 hash map，kretprobe 每个调用只发一条事件。
+  skc_cookie、sockaddr AF_INET peer 地址/端口；kretprobe 重新读端口并记录
+  返回值，int 返回值做符号扩展）；`kprobe/kretprobe tcp_sendmsg`（submit：
+  由 `sk->sk_socket` 取得同一组对象、len=size 参数、返回实际发送字节数）。
+  说明：本内核上 `security_socket_connect` 返回时端口尚未绑定，
+  `sock_sendmsg` 被内联不触发，因此原型改用 `inet_stream_connect` 与
+  `tcp_sendmsg`。入口参数以 `bpf_map_update_elem` 写入 pid_tgid 键的 hash
+  map，kretprobe 每个调用只发一条事件；原型按 comm 前缀 `producer` 过滤，
+  避免系统其他进程流量撑满 ringbuf。
 - `socket_collector.c`：libbpf 加载 `socket.bpf.o`、attach 全部程序、消费
   ringbuf 写 `<out>/socket_events.jsonl`，停止后 disarm、排空到水位稳定、
   读 counters，写 `<out>/socket_seal.json`（schema 3、complete、counters、
