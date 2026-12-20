@@ -37,6 +37,31 @@
 （留 P2b），探测将 `host_path_invisible` 记为未证，因此评估保持 `BLOCKED`，正式证据与 C-1 未满足
 声明不变。
 
+## P2b 切片 · 角色沙箱隔离探测
+
+在 `tools/c1_equivalent/isolation.py` 扩展角色隔离探测（新增事实字段，向后兼容，旧合成数据缺字段仍 BLOCKED）：
+
+- `bwrap` 启动器：独立 user（bwrap 非特权 userns）/mount/PID/IPC/UTS 命名空间；嵌套
+  `unshare -Urn` 建独立 netns 并仅 `ip link set lo up`（无默认路由）；minimal tmpfs 根，
+  用 tmpfs 遮蔽宿主 HOME/XDG/状态/证据/`/run`/`/tmp`/`/var/tmp`，carve-out 只读 `/usr`（含
+  `ld.so.cache`）、只读项目 `/project`、私有 `/private` 可写 HOME/XDG、一次性 `/workspace` 与 `/tmp`；
+  `--clearenv` 后仅白名单 env（PATH/HOME/XDG_*/TMPDIR/LANG/PYTHONDONTWRITEBYTECODE），无代理/凭据；
+  `setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all` 丢能力；
+  `--remount-ro /` 只读根；关闭额外 FD（仅 stdio）。
+- 新增探测事实与判定：`parent_namespaces` 对比（user/net/pid/mount/ipc/uts 均须与父不同）、
+  `host_path_invisible`（宿主哨兵在角色内不可见）、`state_path_invisible`（宿主状态路径与 `/run` 不可见）、
+  `root_readonly` / `project_readonly`（写应 EROFS）、`tmp_writable`（`TMPDIR` 与 `/workspace` 可写）。
+  任一必需事实缺失/工具或 userns 不可用 → `BLOCKED`；观察到宿主可见、根/项目可写、tmp 不可写、
+  namespace 共享、代理/凭据、默认路由或非回环可达 → `FAIL`；全部完整且满足才 `PASS`。
+- CLI：`python -m tools.c1_equivalent.isolation --check [--layer netns|role|all]`（或 `--layer ...`
+  单独使用），输出 JSON facts/verdict/gaps，退出码 0/1/3；默认 `all` 走角色探测，原 `--check` 兼容。
+- 测试：默认离线合成正负向；opt-in `MOLT_C1_EQUIV_ISOLATION=1` 下若工具/userns 可用则真实运行角色探测
+  （含哨兵不可见、写拒绝、namespace 不同、仅 lo 无默认路由、非回环 ENETUNREACH、回环正控、env 无凭据），
+  不可用则 skip 并给原因。
+
+**限制**：P2b 仅做隔离资格探测；不运行真实 harness、本地模型或 P3 矩阵，不改既有 adapters、
+正式用户状态或 ADR。正式证据仍 `BLOCKED`，C-1 仍 unmet。
+
 ## 证据包布局
 
 ```
