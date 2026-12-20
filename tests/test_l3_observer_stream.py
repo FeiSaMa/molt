@@ -451,6 +451,8 @@ def test_multi_duplicate_recv_seq_fail(tmp_path):
 def test_compile_smoke(tmp_path):
     if not shutil.which("clang") or not shutil.which("bpftool") or not Path("/sys/kernel/btf/vmlinux").is_file():
         pytest.skip("clang/bpftool/kernel BTF unavailable")
+    if not Path("/usr/include/bpf/bpf_helpers.h").is_file():
+        pytest.skip("missing libbpf headers")
     build = tmp_path / "build"
     p = subprocess.run(["bash", str(OBS / "build.sh"), str(build)],
                        capture_output=True, text=True, timeout=180)

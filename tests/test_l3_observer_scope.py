@@ -140,22 +140,24 @@ def test_coverage_table_exists_and_lists_required_paths():
 def test_coverage_table_marks_unverified_paths_unknown_or_unverified():
     text = COVERAGE.read_text(encoding="utf-8")
     rows = [line for line in text.splitlines() if line.startswith("| ")]
-    for key in ("io_uring", "SQPOLL", "sendfile/splice"):
+    for key in ("io_uring", "SQPOLL"):
         matched = [r for r in rows if key.lower() in r.lower()]
         assert matched, f"missing row for {key}"
-        # Every matching path row must be UNKNOWN/UNVERIFIED (or still mention
-        # UNKNOWN/UNVERIFIED for combined sendfile/splice rows).
         for row in matched:
             cells = [c.strip() for c in row.strip("|").split("|")]
             status = cells[-1].upper()
             assert ("UNKNOWN" in status or "UNVERIFIED" in status), (key, row)
             assert "OBSERVED" not in status, (key, row)
             assert "EXCLUDED_BY_DESIGN" not in status, (key, row)
-    # IPv6 must also be unknown (not claimed observed/excluded as safe)
-    ipv6_rows = [r for r in rows if "ipv6" in r.lower()]
-    assert ipv6_rows
-    assert all("UNKNOWN" in r.upper() or "UNVERIFIED" in r.upper()
-               for r in ipv6_rows)
+    # sendfile/splice and IPv6 are OBSERVED by M4b root E2E; they must not
+    # still be presented as unknown/unverified gaps.
+    for key in ("sendfile/splice", "IPv6"):
+        matched = [r for r in rows if key.lower() in r.lower()]
+        assert matched, f"missing row for {key}"
+        for row in matched:
+            cells = [c.strip() for c in row.strip("|").split("|")]
+            status = cells[-1].upper()
+            assert "OBSERVED" in status and "UNKNOWN" not in status, (key, row)
 
 
 def test_coverage_table_fail_closed_wording():
