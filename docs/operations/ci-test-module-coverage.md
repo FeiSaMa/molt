@@ -95,6 +95,49 @@ V8R-14 原验收要求“Test fails on any molt import, socket use, or broker re
 - CI 绑定：`full-suite` 整树运行包含该模块，并有同作业定向阻塞步骤以 `! grep -qi skipped` 防静默跳过；不新增 adapter job（#94/#95）。
 - 局限：这是静态 AST 检查（含静态可判的动态导入形式），不覆盖运行时反射或非 `adapters/**` 代码树的外部修改；不能单独替代 C-3 的全部证据。
 
+## V8R-03 分类映射与跳过语义决策（2026-12-20）
+
+本节补齐 V8R-03 要求的三类映射、两项显式决定及其理由与批准来源；本任务不改代码或既有分类表，仅记录决策。
+
+### 19 个模块到要求类别的映射
+
+| 模块 | 要求类别（每模块恰好一个） |
+| --- | --- |
+| `tests/test_audit_hardening.py` | live |
+| `tests/test_calibrate.py` | live |
+| `tests/test_concurrent_adoption.py` | live |
+| `tests/test_controlled_versions.py` | live |
+| `tests/test_demo_command.py` | live |
+| `tests/test_events_per_run.py` | live |
+| `tests/test_evidence_audit.py` | live |
+| `tests/test_gate_cli.py` | retired-v1-residue |
+| `tests/test_gate_policy.py` | live |
+| `tests/test_genome_hash.py` | live |
+| `tests/test_isolation.py` | live |
+| `tests/test_propose_cli.py` | live |
+| `tests/test_redaction_audit.py` | needs-rewrite |
+| `tests/test_redaction_production.py` | retired-v1-residue |
+| `tests/test_scenario_strictness.py` | live |
+| `tests/test_snapshot_tx.py` | live |
+| `tests/test_synthetic_versions.py` | needs-rewrite |
+| `tests/test_v1_compatibility.py` | retired-v1-residue |
+| `tests/test_v1_proposal_records.py` | retired-v1-residue |
+
+- 映射理由：`live` 断言当前 CLI/运行时的实际行为（含拒绝路径）；`retired-v1-residue` 对应 ADR-0019 冻结的 v1 保真回归（`historical-v1-regression`），不得现代化；`needs-rewrite` 为无 v1 冻结理由、与别的模块重复或部分重复的模块——`test_redaction_audit` 与 `test_evidence_audit` 重复，需重写/合并保留其唯一断言；`test_synthetic_versions` 仅部分重复于 `test_controlled_versions`，需改写以保留独立覆盖（worker 边界、崩溃点与 GC 组合）。
+- 原表中 `live` 13 个、`historical-v1-regression` 4 个、`duplicate-of` 2 个、`obsolete` 0 个；映射后 `live` 13 个、`retired-v1-residue` 4 个、`needs-rewrite` 2 个，合计 19 个。
+
+### 决定一：conformance wrapper 的 assert→skip
+
+- **决定：批准 #94 的运行时 skip 行为**——`tests/test_harness_conformance.py::test_adapter_v0_offline` 在 `MOLT_KERNEL_BIN` 未设置时以 `pytest.skip("set MOLT_KERNEL_BIN ...")` 跳过（不 fail）；`MOLT_KERNEL_BIN` 已设置但路径不存在仍为硬失败。
+- 理由：普通 `pytest -q` 运行不应因缺少可选 fault-injection kernel 构建而失败；CI `full-suite` 显式设置 `MOLT_KERNEL_BIN=target/debug/molt-kernel`，该测试在 CI 中实际执行且零跳过；另设定向阻塞步骤防止静默跳过。
+- 批准来源：维护者 FeiSaMa 于 2026-12-20 授权零间隔自主推进并“无需过问”；本决策为对 #94 已实现行为的明确追认，本任务不修改代码。
+
+### 决定二：`CONTRIBUTING.md:45-48` 措辞
+
+- **决定：保留现有措辞，不改 CONTRIBUTING.md**。现行文本描述 `tests/test_real_harness_pinned_inputs.py` 的逐用例 skip 行为（缺 `MOLT_KERNEL_BIN`、`opencode`/`codex` 或隔离工具时 skip 并 `-rs` 打印原因，模块入口 exit 0），与代码一致；严格 real-harness 验收走 `MOLT_REQUIRE_REAL_HARNESS=1` 入口，缺前置即失败/collection 失败。
+- 理由：措辞已准确区分普通回归入口与严格验收入口；无需改动，避免与 V8R-02(b) 的“plain `pytest -q` exit 0 或修正 CONTRIBUTING，二选一”产生重复变更。
+- 批准来源：同上（2026-12-20 维护者授权自主推进）。
+
 ## 维护
 
 - 新增测试模块时，更新本表的收集数（重跑上面的 `--collect-only` 命令）与分类；分类变化要说明理由。
