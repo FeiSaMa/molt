@@ -86,6 +86,15 @@ V8R-14 的静态隔离检查 `tests/test_adapter_import_isolation.py` 是独立�
 `full-suite` 整树和同作业的定向阻塞步骤执行，后者以 `! grep -qi skipped`
 防止静默跳过。
 
+## V8R-14 all-socket 判据裁决与当前树结果（2026-12-20）
+
+V8R-14 原验收要求“Test fails on any molt import, socket use, or broker read under `adapters/**`”。当前 `tests/test_adapter_import_isolation.py` 对可静态判定的 `molt` 导入、网络模块导入、`AF_UNIX` / `socketpair` 及 broker 状态引用做 AST 检查，并对 `L3_NETWORK_ALLOWLIST` 固定列出的 5 个 L3 探针文件（`adapters/codex/l3/transport.py`、`adapters/l3_support/provider.py`、`adapters/l3_support/sandbox.py`、`adapters/l3_support/scenarios.py`、`adapters/opencode/l3/transport.py`）放行网络模块导入；即使在这些文件中，`molt` 导入、`AF_UNIX` / kernel socket 与 broker 状态访问也一律禁止。
+
+- 裁决（2026-12-20，V8R-14 Next action 授权）：将判据明确为“`adapters/**`（以及存在时的 `conformance/**`）内不得有任何 `molt` 导入、broker 状态引用或 `AF_UNIX`/kernel socket 使用；网络/socket 模块导入仅允许出现在上述固定 L3 loopback 白名单文件中”。理由：这些 opt-in L3 探针按 adapter v0 contract 在独立 network namespace 内只使用 loopback 与本地 fixture HTTP 服务（见 `adapters/README.md` 与 `docs/operations/harness-adapters.md`）。
+- 当前树结果（2026-12-20）：`PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 pytest -q tests/test_adapter_import_isolation.py -p no:cacheprovider` → `5 passed in 0.31s`。
+- CI 绑定：`full-suite` 整树运行包含该模块，并有同作业定向阻塞步骤以 `! grep -qi skipped` 防静默跳过；不新增 adapter job（#94/#95）。
+- 局限：这是静态 AST 检查（含静态可判的动态导入形式），不覆盖运行时反射或非 `adapters/**` 代码树的外部修改；不能单独替代 C-3 的全部证据。
+
 ## 维护
 
 - 新增测试模块时，更新本表的收集数（重跑上面的 `--collect-only` 命令）与分类；分类变化要说明理由。
