@@ -18,6 +18,25 @@
 
 未实现（P1 明确不做）：真实 harness 运行、隔离/netns/root/BPF、本地模型推理、正式双端任务矩阵、独立复跑与凭据/授权链路。
 
+## P2 切片 · 隔离资格骨架（netns + env 层）
+
+新增 `tools/c1_equivalent/isolation.py` 与 `tests/test_c1_equivalent_isolation.py`：
+
+- 离线的 `IsolationFacts` 与 fail-closed `evaluate`：缺任一必需事实 → `BLOCKED`（exit 3）；
+  观察到非回环可达/默认路由/代理或凭据继承/额外 FD/能力未清/宿主路径可见 → `FAIL`（exit 1）；
+  事实完整且全部满足 → `PASS`（exit 0）。
+- 真实探测启动器：`unshare --user --map-root-user --net --fork --kill-child` 建独立 netns，
+  `ip link set lo up`，`setpriv --no-new-privs` 丢能力，白名单环境运行探测子命令；采集 namespace inode、
+  uid_map、`/proc/<pid>/status` CapEff/NoNewPrivs、`ip -j` link/route、非回环负控
+  `192.0.2.1:443` 与 `[2001:db8::1]:443` 均 `ENETUNREACH`、loopback 正控、FD 与环境键。
+  环境不支持（userns/unshare/ip/setpriv 缺失或启动失败）时输出 `BLOCKED` 及原因，不崩溃。
+- CLI：`python -m tools.c1_equivalent.isolation --check` 输出 JSON facts + verdict，退出码 0/1/3。
+- 测试默认离线；真探测测试 opt-in `MOLT_C1_EQUIV_ISOLATION=1`，不可用则 skip 并给原因。
+
+本切片**只覆盖 netns + 环境层**：不实现 bwrap mount/PID/IPC/UTS 角色隔离、私有 HOME 或文件系统隐藏
+（留 P2b），探测将 `host_path_invisible` 记为未证，因此评估保持 `BLOCKED`，正式证据与 C-1 未满足
+声明不变。
+
 ## 证据包布局
 
 ```
