@@ -195,3 +195,84 @@ abort_triggered, reaped, elapsed_ms, cleanup_confirmed`。
 实现边界：M3+（socket/stream/HTTP 字节、范围旁路、交接、矩阵与 adapter 接入）、
 req4–7、34-leg 全部未做；cgroup.kill 清场、PID 重用代次、多 UID 隔离、固定对象
 哈希校验、长时间运行与真实业务证据均未实现。合成原型通过不等于 C-1/L3 资格。
+
+# L3 observer M3a · 单连接单写单 POST 流证据原型
+
+M3a 在 M2 之外新增独立 socket 事件流（schema 3），只覆盖合成 loopback 的
+单连接、单次 `sock_sendmsg` 完整 HTTP POST 与拒连路径。不改变 M1/M2 既有
+行为；不构成 req4–7 或 C-1 资格证据。
+
+## 组成
+
+- `socket.bpf.c` / `l3_socket_event.h`：单 ringbuf、per-CPU seq 与丢失计数
+  （eligible/submitted/reserve_fail/read_err/map_err/discard）。挂点：
+  `kprobe/kretprobe security_socket_connect`（connect 尝试：pid/tgid/comm、
+  socket/file/sk 指针、family/type、skc_num 本地端口、skc_dport 远端端口、
+  skc_cookie、sockaddr AF_INET peer 地址/端口、返回值）；`kprobe/kretprobe
+  sock_sendmsg`（submit：同一组对象、`msg_iter.count` 长度、返回值）。入口
+  参数按 pid_tgid 暂存于 hash map，kretprobe 每个调用只发一条事件。
+- `socket_collector.c`：libbpf 加载 `socket.bpf.o`、attach 全部程序、消费
+  ringbuf 写 `<out>/socket_events.jsonl`，停止后 disarm、排空到水位稳定、
+  读 counters，写 `<out>/socket_seal.json`（schema 3、complete、counters、
+  per_cpu、事件文件 bytes/sha256）。不自行提权。
+- `receiver.py`（stdlib）：独立 loopback HTTP/1.1 receiver。`--out DIR
+  --port-file PATH --ready-file PATH --duration-ms N`；bind 127.0.0.1:0，
+  写端口文件后 listen 并写 ready 文件。先记录原始 recv 流（conn_id / seq /
+  offset / len / sha256），再解析请求行、头与 Content-Length body，写出
+  REQUEST（conn_id / request_seq / offset / len / method / path / sha256），
+  然后回 200。记录写 `<out>/receiver.jsonl`，退出写 `receiver_seal.json`
+  （文件 bytes/sha256、counters、exit_reason、complete）。日志缺失不当零。
+- `synth/producer.c`：`single --port P [--body TEXT]` 单连接、单次 `send`
+  完整 POST（Content-Length + 固定小 body），读响应后 close，stdout JSON
+  摘要；`refused --port P` 连接未监听端口期望 ECONNREFUSED。
+- `verify_stream.py`（stdlib）：离线判定，见下。
+- `build.sh`：追加构建 `socket.bpf.o`、`socket_collector`、`synth/producer`。
+
+## 事件与关联
+
+- socket 事件字段：schema=3, kind(connect|submit), cpu, seq, ktime_ns,
+  pid, tgid, comm, sock, file, sk, sk_cookie, len, ret, family, type,
+  peer_family, peer_port, peer_addr, local_port, remote_port, sockaddr_len,
+  read_error_bits。
+- receiver 事件字段：schema=1, kind(accept|recv|request|error), conn_id,
+  以及各 kind 的 client_port/server_port、seq/offset/len/sha256、
+  request_seq/method/path。
+- 关联规则：CONNECT 按 `peer_port == 服务端口` 过滤且 `ret == 0`；receiver
+  ACCEPT 给出 `client_port`，与 socket 事件的 `local_port` 对应；请求边界
+  两端按同一 socket 指针、`len` 与 `sum(recv.len)` 核对，receiver recv
+  的 `seq` 从 0 连续、`offset` 从 0 连续到 REQUEST 长度；长度必须等于
+  SUBMIT 的 `len` 且 `ret == len`。字节级 sha256 目前只在 receiver 内部
+  自洽（socket 侧未取用户 buffer 摘要，留待后续）。
+- 判定（退出码）：PASS/0 = seal 完整、丢失/读错计数为 0、single 恰有 1 次
+  成功 connect + 1 次匹配 submit + 1 ACCEPT + 1 REQUEST 且长度/offset 连续；
+  refused 恰有 1 次 `ret == -111` 的 connect 且 receiver 零 accept/request/
+  recv。FAIL/1 = 观测数据与形状矛盾（ingress 无 submit 归因、长度不符、
+  offset 洞、多次 submit、拒连出现入站等）。BLOCKED/3 = 缺 seal/日志、
+  sha/bytes 不符、reserve_fail 等计数非零、read_error_bits、解析错误、
+  缺 REQUEST 边界等证据缺口。输出 JSON 到 stdout。
+
+## 命令
+
+```sh
+bash tools/l3_observer/build.sh /tmp/molt-l3-observer-m3
+# 非 root 单测
+PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
+  pytest -q tests/test_l3_observer_stream.py -p no:cacheprovider
+# root E2E（外层授权执行）
+MOLT_L3_OBSERVER_E2E=1 MOLT_L3_OBSERVER_BUILD=/tmp/molt-l3-observer-m3 \
+  PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
+  pytest -q tests/test_l3_observer_stream.py -k root_e2e -p no:cacheprovider
+```
+
+手动 E2E 顺序：启动 `receiver.py`（等待 ready-file 与 port-file）→ 启动
+`socket_collector --object socket.bpf.o --out OUT --duration-ms N
+--ready-file COL_READY` → 等 COL_READY 后运行 `synth/producer single
+--port P`（或 `refused --port P`）→ 向 collector stdin 写一个字节结束 →
+SIGTERM receiver → `python tools/l3_observer/verify_stream.py OUT --mode
+single --port P` 检查退出码 0。
+
+## 未做（后续 M3b+）
+
+dup2 共享 fd 争用、fd 复用、跨进程、ABA 回放、日志丢失负控、多请求/流水线、
+req5 异步旁路与用户 buffer 字节摘要（实际发送值）、req6、req7 独立 recorder
+/私有管道交接、HTTP chunked/边角解析、资格矩阵与原生集成。

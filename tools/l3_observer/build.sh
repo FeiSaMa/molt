@@ -34,6 +34,19 @@ clang -target bpf -O2 -g -D__TARGET_ARCH_x86 -Wno-missing-declarations \
 "$cc" -O2 -g -Wall -Wextra -std=gnu11 -pthread \
     "$here/synth/task.c" -o "$out/synth/task"
 
+# M3a frictionless stream prototype objects/binaries.
+clang -target bpf -O2 -g -D__TARGET_ARCH_x86 -Wno-missing-declarations \
+    -I"$out" -I"$here" \
+    -c "$here/socket.bpf.c" -o "$out/socket.bpf.o"
+
+"$cc" -O2 -g -Wall -Wextra -std=gnu11 \
+    -I"$here" "$here/socket_collector.c" -o "$out/socket_collector" \
+    -lbpf -lelf -lz
+
+"$cc" -O2 -g -Wall -Wextra -std=gnu11 \
+    "$here/synth/producer.c" -o "$out/synth/producer"
+
 printf 'built: %s\n' "$out"
 printf '  %s\n' "$out/observer.bpf.o" "$out/collector" "$out/watchdog" \
-    "$out/synth/task"
+    "$out/synth/task" "$out/socket.bpf.o" "$out/socket_collector" \
+    "$out/synth/producer"
