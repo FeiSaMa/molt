@@ -28,7 +28,7 @@ Task IDs only; status and acceptance criteria live in the task rows.
 
 verified_at: 2026-12-19
 
-- [V8R-07](tasks/phase-1-backlog.md#l0-tasks) · [V8R-08](tasks/phase-1-backlog.md#l0-tasks)
+- [V8R-07](tasks/phase-1-backlog.md#l0-tasks)
 - [V8R-02](tasks/phase-1-backlog.md#l1-evidence-reproducibility-tasks) · [V8R-03](tasks/phase-1-backlog.md#l1-evidence-reproducibility-tasks)
 - [V8R-14](tasks/phase-1-backlog.md#l1-integration-tasks) · [V8R-18](tasks/phase-1-backlog.md#l1-integration-tasks)
 - Externally gated, tracked in the blocker table above: [V8R-11](tasks/phase-1-backlog.md#l1-integration-tasks) · [V8R-12](tasks/phase-1-backlog.md#l1-integration-tasks)
