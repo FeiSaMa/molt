@@ -10,9 +10,9 @@ from threading import Barrier, get_ident
 
 import pytest
 
-from adapters.conformance import claim, write_ledger
-from adapters.conformance.claim import ClaimCorrupt, ClaimHeld, ClaimMissing
-from adapters.conformance.model import (
+from .. import claim, write_ledger
+from ..claim import ClaimCorrupt, ClaimHeld, ClaimMissing
+from ..model import (
     CapabilityStatus,
     CatalogError,
     ClaimError,
@@ -26,7 +26,7 @@ from adapters.conformance.model import (
     validate_identity_domains,
     validate_provenance,
 )
-from adapters.conformance.projection import assert_no_forbidden, diagnostic, project
+from ..projection import assert_no_forbidden, diagnostic, project
 
 
 @pytest.fixture
