@@ -30,8 +30,9 @@ struct {
     __type(value, struct l3_socket_cpu_stats);
 } stats SEC(".maps");
 
+/* Global (not per-CPU) counter so seq is unique across CPUs/tasks. */
 struct {
-    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(max_entries, 1);
     __type(key, __u32);
     __type(value, __u64);
