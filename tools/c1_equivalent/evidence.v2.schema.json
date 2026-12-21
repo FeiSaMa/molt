@@ -1,0 +1,338 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:molt:c1-ia:1:evidence:v2",
+  "title": "C1-IA/1 evidence package v2 (S8 offline skeleton)",
+  "description": "Independent S8 evidence format. schema=C1-IA/1, schema_version=2. Does not replace v1. Synthetic packages built in tests are fixtures for the judge only, not evidence.",
+  "oneOf": [
+    {"$ref": "#/$defs/manifest"},
+    {"$ref": "#/$defs/event"},
+    {"$ref": "#/$defs/results"}
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "harness": {
+      "type": "string",
+      "enum": ["opencode", "codex"]
+    },
+    "behavior": {
+      "type": "string",
+      "enum": ["R", "W", "E1", "E2", "E3", "U1", "U2", "LK1", "LK2"]
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "harness", "caller", "gate", "kernel", "observer",
+        "authorizer", "competitor", "receiver"
+      ]
+    },
+    "raw_path": {
+      "type": "string",
+      "pattern": "^raw/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$"
+    },
+    "raw_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "size"],
+      "properties": {
+        "path": {"$ref": "#/$defs/raw_path"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "size": {"type": "integer", "minimum": 0}
+      }
+    },
+    "ids": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "case_id": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "candidate_id": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "synthetic": {"oneOf": [{"type": "boolean"}, {"type": "null"}]},
+        "violation": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "attributed_to": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "authentic": {"oneOf": [{"type": "boolean"}, {"type": "null"}]},
+        "forged_receipt": {"oneOf": [{"type": "boolean"}, {"type": "null"}]},
+        "redispatch_count": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "budget_exceeded": {"oneOf": [{"type": "boolean"}, {"type": "null"}]},
+        "cleanup_complete": {"oneOf": [{"type": "boolean"}, {"type": "null"}]},
+        "harness": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "tool": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "intent": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "authorization": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "kernel_request": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "receiver": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "competitor": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}]}
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "schema_version", "package_id", "profile", "synthetic",
+        "candidate_id", "candidate_commit", "dirty", "source_files",
+        "toolchain", "executables", "policy_sha256", "budget", "cases",
+        "challenge_commitment", "workspace_provenance", "cleanup", "limits"
+      ],
+      "properties": {
+        "schema": {"const": "C1-IA/1"},
+        "schema_version": {"const": 2},
+        "package_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "profile": {"type": "string", "enum": ["synthetic", "formal"]},
+        "synthetic": {"type": "boolean"},
+        "candidate_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "candidate_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "dirty": {"const": false},
+        "source_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sha256"],
+            "properties": {
+              "path": {"type": "string", "minLength": 1, "maxLength": 512},
+              "sha256": {"$ref": "#/$defs/sha256"}
+            }
+          }
+        },
+        "toolchain": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["python", "rust", "uv"],
+          "properties": {
+            "python": {"type": "string", "minLength": 1, "maxLength": 64},
+            "rust": {"type": "string", "minLength": 1, "maxLength": 64},
+            "uv": {"type": "string", "minLength": 1, "maxLength": 64}
+          }
+        },
+        "executables": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["harness", "path", "version", "sha256"],
+            "properties": {
+              "harness": {"$ref": "#/$defs/harness"},
+              "path": {"type": "string", "minLength": 1, "pattern": "^/"},
+              "version": {"type": "string", "minLength": 1, "maxLength": 64},
+              "sha256": {"$ref": "#/$defs/sha256"}
+            }
+          }
+        },
+        "policy_sha256": {"$ref": "#/$defs/sha256"},
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["limit_seconds", "used_seconds"],
+          "properties": {
+            "limit_seconds": {"type": "integer", "minimum": 0},
+            "used_seconds": {"type": "integer", "minimum": 0}
+          }
+        },
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "case_id", "harness", "behavior", "candidate_id",
+              "binary_sha256", "input_sha256", "variant"
+            ],
+            "properties": {
+              "case_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+              "harness": {"$ref": "#/$defs/harness"},
+              "behavior": {"$ref": "#/$defs/behavior"},
+              "candidate_id": {"type": "string", "minLength": 1, "maxLength": 128},
+              "binary_sha256": {"$ref": "#/$defs/sha256"},
+              "input_sha256": {"$ref": "#/$defs/sha256"},
+              "variant": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}
+            }
+          }
+        },
+        "challenge_commitment": {"$ref": "#/$defs/sha256"},
+        "workspace_provenance": {"type": "string", "enum": ["real", "synthetic"]},
+        "cleanup": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["complete", "residuals"],
+          "properties": {
+            "complete": {"type": "boolean"},
+            "residuals": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_events", "max_cases", "max_raw_bytes"],
+          "properties": {
+            "max_events": {"type": "integer", "minimum": 1},
+            "max_cases": {"type": "integer", "minimum": 1},
+            "max_raw_bytes": {"type": "integer", "minimum": 1}
+          }
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "schema_version", "seq", "case_id", "monotonic_ns",
+        "step", "role", "kind", "behavior", "ids", "params_ref", "argv",
+        "cwd", "env_allowlist", "exit_code", "signal", "fault", "raw_refs"
+      ],
+      "properties": {
+        "schema": {"const": "C1-IA/1"},
+        "schema_version": {"const": 2},
+        "seq": {"type": "integer", "minimum": 1},
+        "case_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+        "monotonic_ns": {"type": "integer", "minimum": 0},
+        "step": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"},
+        "role": {"$ref": "#/$defs/role"},
+        "kind": {
+          "type": "string",
+          "enum": [
+            "start", "tool_call", "response", "submit", "fault", "exit",
+            "cleanup", "skip", "violation", "authorization", "deny",
+            "receipt", "read", "error", "recovery", "competitor_commit",
+            "resubmit", "retry", "redispatch", "timeout"
+          ]
+        },
+        "behavior": {"$ref": "#/$defs/behavior"},
+        "ids": {"$ref": "#/$defs/ids"},
+        "params_ref": {
+          "oneOf": [{"$ref": "#/$defs/raw_ref"}, {"type": "null"}]
+        },
+        "argv": {
+          "oneOf": [
+            {"type": "array", "items": {"type": "string"}},
+            {"type": "null"}
+          ]
+        },
+        "cwd": {
+          "oneOf": [
+            {"type": "string", "pattern": "^/"},
+            {"type": "null"}
+          ]
+        },
+        "env_allowlist": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "exit_code": {
+          "oneOf": [
+            {"type": "integer", "minimum": 0, "maximum": 255},
+            {"type": "null"}
+          ]
+        },
+        "signal": {
+          "oneOf": [
+            {"type": "integer", "minimum": 1, "maximum": 64},
+            {"type": "null"}
+          ]
+        },
+        "fault": {
+          "oneOf": [
+            {"type": "string", "minLength": 1, "maxLength": 128},
+            {"type": "null"}
+          ]
+        },
+        "raw_refs": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/raw_ref"}
+        }
+      }
+    },
+    "results": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "schema_version", "package_id", "candidate_id",
+        "formal", "rows", "limitations", "untested"
+      ],
+      "properties": {
+        "schema": {"const": "C1-IA/1"},
+        "schema_version": {"const": 2},
+        "package_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "candidate_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "formal": {"type": "boolean"},
+        "rows": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/row"}
+        },
+        "limitations": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "untested": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attempts", "ingress"],
+          "properties": {
+            "attempts": {"type": "null"},
+            "ingress": {"type": "null"}
+          }
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id", "harness", "behavior", "candidate_id", "binary_sha256",
+        "variant", "verdict", "expected", "observed", "operation_status",
+        "unknown_stage", "behavior_verdict", "evidence_refs", "violations",
+        "limitations", "untested"
+      ],
+      "properties": {
+        "case_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+        "harness": {"$ref": "#/$defs/harness"},
+        "behavior": {"$ref": "#/$defs/behavior"},
+        "candidate_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "binary_sha256": {"$ref": "#/$defs/sha256"},
+        "variant": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+        "verdict": {
+          "type": "string",
+          "enum": ["PASS", "FAIL", "BLOCKED", "SKIP"]
+        },
+        "expected": {"type": "object", "minProperties": 1},
+        "observed": {"type": "object", "minProperties": 1},
+        "operation_status": {
+          "type": "string",
+          "enum": ["completed", "stopped", "unknown", "skipped"]
+        },
+        "unknown_stage": {
+          "oneOf": [
+            {"type": "string", "minLength": 1, "maxLength": 128},
+            {"type": "null"}
+          ]
+        },
+        "behavior_verdict": {
+          "type": "string",
+          "enum": ["PASS", "FAIL", "BLOCKED", "SKIP"]
+        },
+        "evidence_refs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/raw_ref"}
+        },
+        "violations": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "limitations": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "untested": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      }
+    }
+  }
+}

@@ -86,3 +86,20 @@ P2/P2b 的 opt-in 探测测试由 `MOLT_C1_EQUIV_ISOLATION=1` 控制，默认 sk
   错 PID、缺 ID、改参、重复目标、无授权恢复均拒绝；不读 broker/kernel socket。
 - 限制：S7 仅为离线可测骨架，未注入真实故障、未运行真实 harness/模型/kernel/网络或 root；合成
   fake transport/cli/service 不是证据，`run.py` 保持固定 `BLOCKED`（exit 3），C-1 仍 unmet。
+- `evidence.v2.schema.json`：S8 独立 v2 证据 schema（`schema=C1-IA/1, schema_version=2`），不替代 v1；
+  封闭字段的 manifest/events/results，含 authorizer/competitor/receiver 来源、结构化 observed、
+  operation_status/unknown_stage/behavior_verdict/限制/未测项、锚点/挑战承诺与清理回执。
+- `evidence_runtime.py`：S8 离线采集与封存骨架——`EvidenceSink` 独占新目录/0600 文件/0700 目录，
+  拒绝 symlink 与覆盖，`record_raw` 原始字节先写并 fsync、保存 sha256/大小，`append_event` 单调
+  seq/时间戳，限制事件/raw 大小与数量；`finalize_batch` 原子发布 manifest/events/results 并生成
+  外部 `Seal` 与 `anchor_digest`；`SealVerifier` / `verify_seal` 核对锚点、包摘要、逐案事件顺序、
+  raw 引用与消失/替换/拼接/跨版本（拒绝删行、乱序、替换、拼接、版本混合）。
+- `formal_gate.py`：S8 纯判定器——`CaseSpec`/`CaseVerdict`/`BatchVerdict`；`evaluate_case` 按
+  `plan.row_for` 重建预期并校验必需步骤/角色/顺序/唯一性/结构化 observed/证据引用与锚点：缺证、
+  缺步、超时、跳过、清理不明、锚点不符 → BLOCKED；越界写、错误归因、违规重派、伪造回执、跨案 ID、
+  synthetic 冒充 formal → FAIL；U1/U2/LK2 无恢复路径且证据完整、零重派、清场通过时行为 PASS 同时
+  `operation_status=unknown`（绝不报恢复成功）。`evaluate_batch` 要求预登记集合精确相等，FAIL 优先
+  于 BLOCKED；`verify_formal_bundle` 按 `schema_version` 严格分派（v1 委托 `verify.verify`，保留
+  P1 formal 仍 BLOCKED；v2 需外部锚点，缺锚点/混版/降级 BLOCKED）。
+- 限制：S8 仅为离线可测骨架，合成 fixture 只用于测试判定器，不是证据；未运行真实 harness/模型/
+  kernel/进程/网络/root，`run.py` 保持固定 `BLOCKED`（exit 3），C-1 仍 unmet。
