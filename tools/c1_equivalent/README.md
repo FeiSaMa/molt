@@ -21,6 +21,18 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
   --print-argv|--check-assets`、`--validate-response FILE`、`--validate-health FILE`（须配 `--profile` 或
   `--expected-model`；退出码 0/1/3）。
   仅静态前置逻辑；未启动服务、未加载模型、未产生正式证据，C-1 仍 unmet。
+- `authorization.py`：S6 离线调用方授权骨架（非 root、无网络、无真实 CLI/kernel/harness）——
+  `Proposal`/`ChangeSet`（引用与独立来源回执分离、case/branch/state/generation/head、最终整树完整
+  字节或摘要+路径、显式 deletes、规范化 manifest 摘要、write_namespace、state_dir/stage_root、
+  caller、request_id/tool_request_id、到期时间）、`Grant`（一次性、规范摘要绑定全部字段与授权 id）、
+  `ClaimedWrite`（持久消费回执）；`issue` 仅信任独立 receiver 回执并校验封闭字段、manifest 一致性、
+  路径安全/无链接、策略上限与到期，缺证/不可信来源拒绝签发；`consume` 复核未过期、当前 state/
+  branch/generation/head/write_namespace 与 stage 树精确匹配（保留未变文件完整字节、增改/显式删除、
+  拒绝额外/缺失/类型变化/symlink/hardlink/特殊文件/越界）、基准 A−最终=deletes，校验通过后先以
+  `O_EXCL` 锁加原子 fsync 占用记录持久化再返回一次权限，重复/并发/过期/stale/IO 异常 fail-closed，
+  崩溃残留锁永久占用。纯辅助 `canonical_grant_digest`、`verify_stage_tree`、
+  `evaluate_e2_rejection`（拒绝不写）、`check_stale_conflict`（E3 stale generation/head 不刷新不重提）。
+  未接真实 CLI/kernel/harness，不是证据，`run.py` 保持固定 `BLOCKED`（exit 3），C-1 仍 unmet。
 - `run.py`：P1 占位入口，固定 `BLOCKED`（exit 3）；不运行真实 harness。
 - `pins.py` / `adapters/c1_equivalent/version_cli.py`：S1 离线 E1 诊断骨架——公开 CLI 子进程回执
   （argv/cwd/白名单 env/原始双流/退出码或信号/超时）、`seed_export` 按公开命令种子并校验导出、
