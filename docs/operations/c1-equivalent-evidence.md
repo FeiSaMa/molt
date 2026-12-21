@@ -360,3 +360,31 @@ spawner/probe 与合成夹具不是证据，`run.py` 仍固定 `BLOCKED`（exit 
   真实 harness/kernel/模型/CLI，不写真实状态或正式证据；`run.py` 保持固定 `BLOCKED`（exit 3）。
 - 限制：仅为合成 fake 依赖驱动的离线编排骨架，不是 C1 证据，不能替代真实准入、S2–S7 实测或锚点
   复算；C-1 仍 unmet，B2 未解除。
+
+## 可重复真实 E1 诊断入口 `real_e1.py`（诊断，非正式证据）
+
+`tools/c1_equivalent/real_e1.py` 将已验证的真实 E1 诊断固化为仓库内可重复入口（`python -m
+tools.c1_equivalent.real_e1`），离线测试 `tests/test_c1_equivalent_real_e1.py` 默认只使用
+`tmp_path` 下的 fake kernel/CLI；真实运行需 `MOLT_C1_EQUIV_REAL_E1=1` + 路径环境变量 opt-in：
+
+- 安全默认：未显式 `--allow-real-diagnostic`、kernel 路径不存在/不可执行、CLI 前缀不存在（含
+  配置文件的显式输入）一律 `BLOCKED`（exit 3），不静默降级；全程无 `shell=True`，不 import 网络库、
+  不联网、不 root、不碰正式用户 state。
+- 路径约束：证据目录必须为仓库外新建唯一目录（拒绝已存在/符号链接/仓内路径）；workspace-base
+  拒绝位于 `~/.local/state/molt` 等正式 state 根与仓内路径，Unix socket 路径过长时自动回退
+  `/tmp/molt-c1e1-<随机>` 并在结果记录实际路径与来源。
+- 生命周期：每个 variant（`missing`/`tampered`/`control`/`all`）复用 `pins.SeedSpec`/`E1Spec`/
+  `pins.default_cli`/`pins.run_e1`；`init` 成功后只启动一个真实 `kernel serve --state <ws>/state`
+  （`Popen(shell=False)`），轮询 socket 节点就绪并处理超时/早退；`finally` 中
+  `terminate→wait→kill` 回收并记录 PID/argv/退出码/信号/stderr 尾巴/socket 残留，绝不遗留进程。
+- 证据与判定：逐 CLI receipt 写完整 argv/cwd/env 白名单/退出码/信号/超时/耗时/metadata 与
+  stdout/stderr 原始字节（`cases/<case_id>/cli-metadata.jsonl` + `raw/`）；输出 `DIAGNOSTIC.json`、
+  `RESULT.json`、`SUMMARY.md` 与 `kernel.json`。恒标 `diagnostic=true, formal=false,
+  synthetic=true`（业务状态合成），不写成 C1-IA/1 正式包结构（无 `manifest.json`/`events.jsonl`/
+  `results.json`），不绕过 `formal_gate`。每 variant 调 `orchestrator.evaluate_case_outcome("E1", obs)`
+  输出 verdict/observed_summary/cleanup；seed/init/启动失败/异常一律 `BLOCKED` 并给具体原因，不误报
+  PASS（`control` 按 E1 判定为 FAIL 属既有语义）。
+- 清理：默认移除本次创建的 run root（仅名字 `molt-c1e1-*` 且非链接的目录），`--keep-workspace`
+  保留；无论如何记录 `removed/kept/residual_exists` 与 socket 残留，不删除非本次创建的路径。
+- 限制：仅为真实 E1 诊断，未启动 harness/模型、未做正式矩阵或锚点封存；**不是正式 C-1 证据，
+  C-1 仍 unmet**；`run.py` 保持固定 `BLOCKED`（exit 3），不改既有 L3/adapter 契约与状态声明。
