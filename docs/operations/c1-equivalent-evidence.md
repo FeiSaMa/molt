@@ -303,3 +303,30 @@ spawner/probe 与合成夹具不是证据，`run.py` 仍固定 `BLOCKED`（exit 
   的 current 变化识别 stale generation/head，刷新与重提均不允许且不产生写入。
 - 限制：未接真实 CLI/kernel/harness，未运行真实写、竞争或恢复；离线合成夹具不是证据，`run.py`
   保持固定 `BLOCKED`（exit 3），C-1 仍 unmet，B2 未解除。
+
+## S7 离线 · U1/U2 传输闸门与 LK kernel 断线骨架（未注入真实故障）
+
+`tools/c1_equivalent/intent_runtime.py`、`transport_gate.py`、`kernel_faults.py` 与
+`tests/test_c1_equivalent_faults.py` 提供 S7 的非 root 离线可测骨架，不 import `molt` 或网络/子进程库、
+不连接真实 harness/kernel、不注入真实故障、不联网；合成 fake transport/cli/service 仅用于测试语义，
+不是 C-1 证据，`run.py` 保持固定 `BLOCKED`（exit 3）：
+
+- `intent_runtime`：持久独占 intent 记录先落盘再动作（`intent → dispatching → sent → resolved`；
+  ACK 未交付 `sent_unknown`；ACK 后结果未交付 `execution_unknown`），发送前持久 `dispatching`；
+  异常/崩溃窗口 fail-closed，不自动重发/换新 ID；`restart` 核对占用、零重派、零写、零隐式取消与
+  原参数引用；`harness_request_id` 默认 null 并记录 harness 原因，session/thread/turn/RPC/tool/kernel
+  ID 不得替代原 ID；损坏/symlink/跨 caller 拒绝，见证方 secret 不泄漏。
+- `transport_gate`：`arm(case_id, fault)` 支持 U1（上游明确接受且原生接收后、下游 ACK 未交付时切断）、
+  U2（先交独立 ACK，再截断终态/异步结果）与正常转发；独立观察 `upstream_full_message, downstream_bytes,
+  native_receipt_received, ack_delivered, terminal_read_truncated`；缺原生接收、ACK/终态前提缺失、
+  结果泄漏、通知旁路、写授权开启、直接 status 后抛错、伪造闸门回执均 fail-closed 失败/拒绝，不伪造
+  U1/U2；上下游交付字节旁证与 witness secret 留给独立观察方，调用方不可读。
+- `kernel_faults`：`pause_commit` 仅支持 `head.durable`/`journal.before_persist`，要求本案新建 marker、
+  核对 fake service 身份后只中止该服务，返回 CLI 4 与 stderr/`status.pending_request` 交叉核对的
+  `LostReply` 原 `molt_kernel_request_id`；`inspect_original` 仅经注入 fake cli 查询公开
+  `request-status`/status：LK1 核对唯一提交，LK2 `not_found` 无授权即停，另有完整参数与未使用 recover
+  grant 才恢复并核对同 ID、history/audit/export；旧 marker、错 PID、缺 ID、参数改变、重复目标、
+  无授权恢复均拒绝；不读 broker/kernel socket。真实 kernel 查询可能推进恢复，独立查询不能证明原生
+  回合恢复成功，需另获⑤许可后才注入真实故障。
+- 限制：S7 未注入真实故障、未运行真实 harness/模型/kernel/网络/root，离线合成夹具不是证据；C-1
+  仍 unmet，B2 未解除。
