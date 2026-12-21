@@ -103,3 +103,11 @@ P2/P2b 的 opt-in 探测测试由 `MOLT_C1_EQUIV_ISOLATION=1` 控制，默认 sk
   P1 formal 仍 BLOCKED；v2 需外部锚点，缺锚点/混版/降级 BLOCKED）。
 - 限制：S8 仅为离线可测骨架，合成 fixture 只用于测试判定器，不是证据；未运行真实 harness/模型/
   kernel/进程/网络/root，`run.py` 保持固定 `BLOCKED`（exit 3），C-1 仍 unmet。
+- `execute.py`：集成编排骨架——`Deps` 注入 CLI/版本、pin seed/verify、sandbox/harness/inference/
+  spawner/probe、MCP/receiver、authorization、IntentStore、transport gate、kernel_faults、EvidenceSink
+  与 clock；`execute_case(spec, deps) -> ExecutionResult` 按行分派 E1/R/W/E2/E3/U1/U2/LK1/LK2，复用
+  既有 pins/authorization/intent_runtime/transport_gate/kernel_faults 纯接口并输出与
+  `orchestrator.evaluate_case_outcome` 兼容的 observations（含 `case_state`/`verdict`/
+  `evidence_refs`）。缺依赖/异常/缺观察或缺回执 → BLOCKED；观察到违规 → FAIL；U1/U2 保留
+  `operation_status=unknown`。证据仅写注入的 `EvidenceSink`，不 import 网络库/`molt`/子进程，不运行
+  真实 harness/kernel/模型/CLI；只是离线 fake 依赖编排检查，**不是证据**，`run.py` 不变，C-1 仍 unmet。
