@@ -667,3 +667,18 @@ def test_adapter_import_isolation_includes_new_adapter():
     assert findings["network"] == []
     assert findings["broker"] == []
     assert findings["unix_socket"] == []
+
+
+def test_validate_files_payload_accepts_cli_sha256_prefix():
+    digest = "a" * 64
+    parsed = pins._validate_files_payload(
+        {"files": {"notes.txt": {"sha256": f"sha256:{digest}", "size": 6}}},
+        "show",
+    )
+    assert parsed == {"notes.txt": {"sha256": digest, "size": 6}}
+    for bad in ("sha256:" + "A" * 64, "sha256:" + "a" * 63, "sha1:" + digest, digest + "0"):
+        with pytest.raises(pins.SeedError) as excinfo:
+            pins._validate_files_payload(
+                {"files": {"notes.txt": {"sha256": bad, "size": 6}}}, "show"
+            )
+        assert excinfo.value.error_code == "receipt_parse_error"
