@@ -330,3 +330,19 @@ spawner/probe 与合成夹具不是证据，`run.py` 仍固定 `BLOCKED`（exit 
   回合恢复成功，需另获⑤许可后才注入真实故障。
 - 限制：S7 未注入真实故障、未运行真实 harness/模型/kernel/网络/root，离线合成夹具不是证据；C-1
   仍 unmet，B2 未解除。
+
+## S8 离线证据采集、封存与正式判定骨架（不构成证据）
+
+- 新增独立 `tools/c1_equivalent/evidence.v2.schema.json`（`schema=C1-IA/1, schema_version=2`），
+  保留 v1 schema 与 P1 验证路径不变。
+- `evidence_runtime.py` 提供 `EvidenceSink`（独占新目录、拒绝 symlink/覆盖、raw 先写并 fsync、
+  单调 seq、限大小/数量、文件 0600/目录 0700）、`finalize_batch`（manifest/results/events 摘要与
+  外部 `Seal`/`anchor_digest`）以及 `SealVerifier`/`verify_seal`（拒绝删行、乱序、替换、拼接、
+  版本混合与 raw 摘要不符；本地摘要不证明执行真实性）。
+- `formal_gate.py` 提供 `evaluate_case`/`evaluate_batch`/`verify_formal_bundle`：按 row 重建预期，
+  缺证/缺步/超时/跳过/清理不明/锚点不符 → BLOCKED；观察到违规 → FAIL；U1/U2/LK2 在无可用恢复
+  路径且证据完整、持久停止、零重派、清场通过时行为 PASS 且保留 `operation_status=unknown`，绝不
+  报恢复成功。`verify_formal_bundle` 按 `schema_version` 严格分派，v1 formal 仍 BLOCKED，拒绝
+  混版/降级，v2 formal 包必须提供外部锚点。
+- 限制：S8 为离线可测骨架，测试中完整合成 fixture 仅用于验证判定器，**不是证据**；未运行真实
+  harness/模型/kernel/进程/网络/root，`run.py` 保持固定 `BLOCKED`，C-1 仍 unmet。
