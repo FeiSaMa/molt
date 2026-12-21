@@ -29,6 +29,18 @@ def _is_hex64(value: object) -> bool:
     )
 
 
+def _normalize_sha256(value: object) -> str | None:
+    """Accept a bare 64-hex digest or the public CLI's ``sha256:<hex>`` form."""
+
+    if _is_hex64(value):
+        return str(value)
+    if isinstance(value, str) and value.startswith("sha256:"):
+        digest = value[len("sha256:") :]
+        if _is_hex64(digest):
+            return digest
+    return None
+
+
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -552,9 +564,9 @@ def _validate_files_payload(payload: dict[str, Any], stage: str) -> dict[str, di
             raise SeedError("receipt_parse_error", stage, f"unsafe path {rel!r}")
         if not isinstance(meta, Mapping):
             raise SeedError("receipt_parse_error", stage, "file metadata must be object")
-        sha = meta.get("sha256")
+        sha = _normalize_sha256(meta.get("sha256"))
         size = meta.get("size")
-        if not _is_hex64(sha):
+        if sha is None:
             raise SeedError("receipt_parse_error", stage, f"bad sha256 for {rel}")
         if isinstance(size, bool) or not isinstance(size, int) or size < 0:
             raise SeedError("receipt_parse_error", stage, f"bad size for {rel}")
