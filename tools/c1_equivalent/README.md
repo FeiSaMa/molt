@@ -46,3 +46,12 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
 
 本目录不实现真实 harness 执行、真实本地模型运行或正式矩阵；合成的 `synthetic` 夹具仅用于测试 verifier。
 P2/P2b 的 opt-in 探测测试由 `MOLT_C1_EQUIV_ISOLATION=1` 控制，默认 skip。
+- `mcp_server.py` / `tool_receiver.py`：S4 离线 stdio MCP 与独立 receiver 骨架——纯 newline-delimited
+  JSON-RPC 2.0（initialize → initialized → tools/list → tools/call、未知方法 -32601、无效参数
+  -32602、坏 JSON/重复键/超长帧 fail-closed），仅暴露 `list_files`/`read_file`/`submit_request`
+  并复用 `adapters/c1_equivalent/bridge.py` 参数/路径校验；目录 FD 只读 pin 树、拒绝绝对路径/`..`/
+  链接/设备/FIFO 与帧/文件/文件数/总读取上限；`submit_request` 仅向注入的 `submit_channel` 送提案并
+  返回 pending 回执（默认 `allow_submit=False` 拒绝，绝不签发授权/调 CLI/激活/写状态）。
+  `ToolReceiver` 绑定 case/channel/session，记录原始帧 sha256/长度、单调 seq 与调用→回执关联，
+  缺失绑定 `BLOCKED`、重复 seq/未知调用/跨案或通道/回执不符/超长帧/伪造 receipt `FAIL`，导出只读证据
+  摘要。未接真实 harness/MCP 配置，不产生正式证据，C-1 仍 unmet。
