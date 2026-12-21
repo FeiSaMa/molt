@@ -197,3 +197,35 @@ PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
   缺回执拒绝、非 PASS 记 violation。
 - 限制：本轮仅离线骨架，未验证真实 namespace/角色连通/清场；不是证据，`run.py` 仍固定 `BLOCKED`
   （exit 3），C-1 仍 unmet；正式执行须另行授权并按 S2 真实探测与独立验收补齐。
+
+## S3 离线 · llama-server 生命周期、预算与协议归一化骨架（未启动服务/未加载模型）
+
+`tools/c1_equivalent/inference_runtime.py`、`tools/c1_equivalent/provider_protocol.py` 与
+`tests/test_c1_equivalent_inference_runtime.py` 提供 S3 的非 root 离线可测骨架，不启动
+`llama-server`、不加载模型、不发 HTTP/网络请求、不创建子进程、不 root，也不产生正式证据：
+
+- `InferenceBudget`：在 `supervisor.Budget` 闭集字段上扩展加载/首回包/回合/清场时限与
+  CPU/内存/PID/输出/原始字节/磁盘/请求次数/token 上限；缺失、未知、非正、类型错误或
+  `case_seconds > batch_seconds` 均拒（`budget_missing`/`budget_invalid` -> `BLOCKED`）。
+- `InferenceHandle`：记录 profile、planned_argv、绑定进程引用/角色、host/port、model alias、
+  server/model sha256、profile 指纹与 lifecycle_state。`start` 复用 `load_profile`/
+  `build_server_argv`/`verify_assets`/`profile_fingerprint`：资产缺失 `BLOCKED`、摘要不符 `FAIL`；
+  **未注入 fake spawner 时固定返回 `BLOCKED`（`real_inference_execution_not_implemented`），
+  绝不真实 spawn**。注入 fake spawner 仅用于离线绑定语义测试（role=inference、exe sha 与
+  profile 一致、仅 stdio FD、监听 socket 仅 `127.0.0.1:port`）。
+- `wait_ready`：必须由注入 probe 提供 health JSON、models 列表与最小生成/原生请求证据；
+  校验 `validate_health(profile=...)`、model alias 与 `provider_protocol.normalize_reply`，
+  记录 probe 原始响应摘要（canonical JSON SHA-256）。缺证/超时/probe 抛错 -> `BLOCKED`，
+  unhealthy/模型不符/canned/畸形响应 -> `FAIL`，不伪造 ready。
+- `stop`：要求进程退出、端口释放、模型不再监听、预算回收与清场耗时事实；缺证 -> `BLOCKED`，
+  残留/超时 -> `FAIL`，合法 -> `PASS`；终态回执幂等，`BLOCKED` 清场可重试。
+- `check_budget_usage`：实耗任一超限 -> `FAIL`，缺字段/非法值 -> `BLOCKED`。
+- `provider_protocol.normalize_reply`：纯离线归一化 `opencode_chat_completions`
+  （`/v1/chat/completions`）与 `codex_responses`（`/v1/responses`）的纯 JSON、聚合 dict 与 SSE
+  `data:` 帧序列；提取 text、tool_calls（id/name/arguments JSON 解析）、reasoning、finish、model；
+  拒绝 canned/synthetic/fixture、error、错误 model alias、畸形/截断、空/多 choices；允许
+  `content=null` 且 tool_calls 合法；未知 route 归 `LocalInferenceError`（`BLOCKED`），观察违规
+  归 `ValidationError`（`FAIL`）。既有 `validate_chat_response` 仅保留给纯文本用途。
+
+限制：本轮未启动或加载任何真实服务/模型，未运行真实工具编解码或 P3 正式矩阵；离线假
+spawner/probe 与合成夹具不是证据，`run.py` 仍固定 `BLOCKED`（exit 3），C-1 仍 unmet，B2 未解除。
