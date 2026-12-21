@@ -67,3 +67,22 @@ P2/P2b 的 opt-in 探测测试由 `MOLT_C1_EQUIV_ISOLATION=1` 控制，默认 sk
   `ToolReceiver` 绑定 case/channel/session，记录原始帧 sha256/长度、单调 seq 与调用→回执关联，
   缺失绑定 `BLOCKED`、重复 seq/未知调用/跨案或通道/回执不符/超长帧/伪造 receipt `FAIL`，导出只读证据
   摘要。未接真实 harness/MCP 配置，不产生正式证据，C-1 仍 unmet。
+- `intent_runtime.py`：S7 离线 dispatch/restart 状态机——严格状态 `intent → dispatching → sent → resolved`
+  与 `dispatching → sent_unknown`、`sent → execution_unknown`；发字节前持久 `intent` 再持久
+  `dispatching`，任何异常/崩溃窗口 fail-closed（不自动重发、不换 ID、保持占用）；`restart` 只读持久
+  状态返回占用/零重派/零写/零取消与 `params_ref`；`harness_request_id` 默认 null 并记原因
+  （opencode `no_verified_original_request_identity`，codex `original_request_identity_unverified`），
+  拒绝 session/thread/turn/RPC/tool/kernel ID 替代原 ID；见证方 secret 不落盘不返回。
+- `transport_gate.py`：S7 U1/U2 离线传输闸门——`arm(case_id, fault)` / `forward(frame, policy)` /
+  `DeliveryReceipt` 记录独立观察的 `upstream_full_message, downstream_bytes, native_receipt_received,
+  ack_delivered, terminal_read_truncated`；U1 上游接受并收到原生接收后切断 ACK，U2 先交真实 ACK 再截断
+  终态；缺原生接收/缺独立 ACK/结果已泄/通知或写授权旁路/直接 status 后抛错/假回执均 fail-closed 拒绝，
+  不伪造 U1/U2；旁证与 witness secret 留在闸门内，调用方不可读取；无真实网络。
+- `kernel_faults.py`：S7 LK1/LK2 离线 kernel 断线骨架——`pause_commit(point, marker, cli, service)`
+  支持 `head.durable`/`journal.before_persist`，要求本案新建 marker、核对 fake service 身份后仅中止
+  该服务，返回 CLI 4 的 `LostReply` 并交叉核对 stderr/`pending_request` 原 `molt_kernel_request_id`；
+  `inspect_original(rid, cli, grant)` 仅经注入 fake cli 查公开状态：LK1 核唯一提交，LK2 `not_found`
+  无授权即停，有完整未改参数与未用 recover grant 才恢复并核同 ID/history/audit/export；旧 marker、
+  错 PID、缺 ID、改参、重复目标、无授权恢复均拒绝；不读 broker/kernel socket。
+- 限制：S7 仅为离线可测骨架，未注入真实故障、未运行真实 harness/模型/kernel/网络或 root；合成
+  fake transport/cli/service 不是证据，`run.py` 保持固定 `BLOCKED`（exit 3），C-1 仍 unmet。
