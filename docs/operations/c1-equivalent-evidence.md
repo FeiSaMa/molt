@@ -174,3 +174,26 @@ PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
 
 限制：路径常量（如 `/usr/bin/llama-server`）仅为配置默认/示例，不实际加载；未运行 P3 正式矩阵，
 未写正式证据，C-1 仍 unmet，B2 未解除。
+
+## S2 离线 · 监督器、角色连通与清场骨架（未启动真实进程）
+
+`tools/c1_equivalent/supervisor.py` 与 `tests/test_c1_equivalent_supervisor.py` 提供 S2 的非 root
+离线可测骨架，不启动真实 harness/模型/CLI/kernel/服务，不联网、不 root、不产生正式证据：
+
+- `Budget`（case/batch/cpu/mem/pid/output/cleanup 上限，封闭字段，缺失/未知/非正/超界拒绝）
+  与 `CasePolicy`（case_id、workspace、runtime、weights、private 分离，禁转发/未知字段/宿主路径）
+  严格校验；`RoleSpec`/`RolePlan` 复用 `isolation.py` 的角色 env/宿主遮蔽常量构建 harness 与
+  inference 分离的只读挂载、env 白名单、可写 tmp、stdin/stdout 管道声明（仅 lo、无默认路由、
+  禁代理/凭据/宿主路径；不实际执行）。
+- 纯校验 `verify_binding`：pid、start_ticks、exe_sha256、六类 namespace inode、uid_map、仅 stdio
+  FD、socket inode/peer 缺失或格式非法 → `BLOCKED`；PID 复用/start_ticks 变化、冒名 exe、namespace
+  不匹配或共享、uid_map 不匹配、继承 FD、socket inode 不符、错 peer → `FAIL`；完整一致 → `PASS`。
+- 纯校验 `verify_cleanup`：完整子树 pid 为空、端口释放、无超时且耗时在预算内、挂载与目录前后清单
+  一致 → `PASS`；残留进程/端口仍监听/超时/清单变化 → `FAIL`；缺字段或非法预算 → `BLOCKED`。
+  `check_resource_sample` 对 cpu/mem/pid/output/时间任一超限 → `FAIL`，缺失 → `BLOCKED`。
+- `CaseSandbox` 真实方法在隔离未实现时明确失败：`spawn`/`attest_peer` 抛受控 `BLOCKED` 错误，
+  `close` 返回 `BLOCKED` 清场回执且幂等；`OfflineSupervisor` 与 `FakeClock` 注入假 spawn/probe/
+  cleanup 供离线单测，从不创建子进程。`record_supervisor_evidence` 将回执写入 `EvidenceWriter`，
+  缺回执拒绝、非 PASS 记 violation。
+- 限制：本轮仅离线骨架，未验证真实 namespace/角色连通/清场；不是证据，`run.py` 仍固定 `BLOCKED`
+  （exit 3），C-1 仍 unmet；正式执行须另行授权并按 S2 真实探测与独立验收补齐。
