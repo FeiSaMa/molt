@@ -33,6 +33,16 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
   合法时行为 `PASS` 同时记录 `operation_status=unknown`。提供纯校验
   `check_commit_authorization`、`check_unknown_stop`、`check_fault_location`。
   不运行真实 harness/模型/内核/网络/子进程；仍不是证据，`run.py` 保持固定 `BLOCKED`，C-1 仍 unmet。
+- `supervisor.py`：S2 离线监督骨架（未启动真实进程/模型/网络，非 root 可测）——封闭校验的
+  `Budget` / `CasePolicy`；`RoleSpec` / `RolePlan` 经 `build_role_plan` 生成 harness 与 inference
+  分离的只读运行时/workspace 或权重挂载、env 白名单、可写 tmp、stdin/stdout 管道声明（仅 lo、
+  无默认路由、禁转发/代理/凭据/宿主路径）；纯校验 `verify_binding`（pid/start_ticks/exe_sha256/
+  六类 namespace inode/uid_map/stdio FD/socket inode/peer，缺失→BLOCKED，不匹配/冒名/继承 FD/
+  错 peer→FAIL）、`verify_cleanup`（残留 pid/端口监听/超时/挂载与目录清单变化→FAIL，缺失→BLOCKED）
+  与 `check_resource_sample`（超限 FAIL）。`CaseSandbox` 真实方法尚未实现隔离，spawn/attest_peer
+  抛受控 BLOCKED 错误、close 返回 BLOCKED 清场回执；`OfflineSupervisor` + `FakeClock` 注入假
+  spawn/probe/cleanup 供单测；`record_supervisor_evidence` 将事实写入 `EvidenceWriter`（缺回执
+  拒绝、非 PASS 记 violation）。未运行真实 harness/模型/CLI/kernel/root，不是证据，C-1 仍 unmet。
 
 本目录不实现真实 harness 执行、真实本地模型运行或正式矩阵；合成的 `synthetic` 夹具仅用于测试 verifier。
 P2/P2b 的 opt-in 探测测试由 `MOLT_C1_EQUIV_ISOLATION=1` 控制，默认 skip。
