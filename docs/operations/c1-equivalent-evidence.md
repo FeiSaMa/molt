@@ -122,6 +122,29 @@ PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
 - `BLOCKED`（exit 3）：缺 `manifest.json`/`events.jsonl`/`results.json`/raw 文件、解析或 JSON schema 错误、raw/SHA-256 不一致、缺失必需 case×行为行、重复 case/行、事件 `seq` 重复/乱序/删行、跨候选或跨二进制混用、复用 `input_sha256`、`skip` 却 `exit_code=0`、`operation_status` 为 `skipped`/`unknown`/`stopped`、观察 `ambiguous`、预算或数量超限、合成夹具冒充正式（`formal: true`/`synthetic: false`）、以及 **所有 `profile: formal` 包**（P1 恒加缺口 `native_isolation_not_implemented_in_p1`，隔离未声明再加 `isolation_unattested`）。
 - `run.py` 当前无条件返回 `BLOCKED`（exit 3）：`native isolation execution not implemented in P1`。
 
+## S1 离线 · 版本 CLI 回执、pin 核验与 E1 诊断骨架（未真实执行）
+
+`adapters/c1_equivalent/version_cli.py`、`tools/c1_equivalent/pins.py` 与
+`tests/test_c1_equivalent_pins.py` 仅为离线可测骨架：
+
+- `version_cli.invoke` 以 `shell=False` 执行显式 argv，记录 argv、cwd、白名单环境、原始
+  stdout/stderr bytes、退出码/信号、超时与耗时；不 import 目标包、不联网、不读内部状态。
+- `pins.seed_export` 通过注入的公开 CLI callable 依序执行 `init --kernel K --synthetic`、
+  首次隐式激活的 `commit-files ... --include-request-id`、`status`、`show -- A`、
+  `export --into X -- A`；仅显式 `seed_grant` 允许首次激活；私有导出目录必须 0700 且在
+  workspace 之外；解析失败/非零返回为结构化错误。
+- `pins.verify_export` 只接受普通文件/目录，拒绝 symlink、硬链接、特殊文件、越界/缺漏/
+  多余路径、大小或 SHA-256 不符；完整性失败返回 `error_code=input_unavailable`，
+  内部 I/O 错误为 `BLOCKED`。
+- `pins.run_e1` 对 `missing`/`tampered` 在私有副本上制造缺损并核验，产生可由
+  `orchestrator.evaluate_case_outcome("E1", ...)` 判 `PASS` 的合成 observations
+  （`selected_snapshot=None`、`dispatch_count=0`、`write_count=0`）；`control` 仅记录
+  到达派发边界标记，不真正派发；CLI 原始双流与核验回执经 `collect.EvidenceWriter`
+  写入受控证据目录的 raw/events。种子或导出原本失败只报预检错误，不算预期拒绝。
+- 本轮不运行真实 CLI/kernel/harness/模型，不联网、不 root；`run.py` 仍固定 `BLOCKED`
+  （exit 3），不改 P1 schema/gate 语义；所有结果仅为 `synthetic` 离线测试，不是证据，
+  C-1 仍 unmet。
+
 ## Non-claims
 
 本骨架不证明任何原生行为，不声称 C-1 已满足或 B2 解除，不改写 L3 历史、C1–C10、M1–M4 资产、v0 provenance 或 Phase 1 结论；不进入 `schemas/v1`。合成 pytest 夹具仅用于离线回归判定器，不能用于验收；正式证据仍需独立评审、真实隔离与维护者另行裁定。未测 attempts/ingress 保持 `null`。

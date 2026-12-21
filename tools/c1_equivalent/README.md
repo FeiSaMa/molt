@@ -22,6 +22,11 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
   `--expected-model`；退出码 0/1/3）。
   仅静态前置逻辑；未启动服务、未加载模型、未产生正式证据，C-1 仍 unmet。
 - `run.py`：P1 占位入口，固定 `BLOCKED`（exit 3）；不运行真实 harness。
+- `pins.py` / `adapters/c1_equivalent/version_cli.py`：S1 离线 E1 诊断骨架——公开 CLI 子进程回执
+  （argv/cwd/白名单 env/原始双流/退出码或信号/超时）、`seed_export` 按公开命令种子并校验导出、
+  `verify_export` 严格拒绝链接/特殊文件/缺漏/多余/大小或摘要不符、`run_e1` missing/tampered/control
+  仅经注入 CLI 与私有副本离线运行并通过 `EvidenceWriter` 写 raw/events。未运行真实 CLI/kernel/harness，
+  不产生正式证据，C-1 仍 unmet。
 - `orchestrator.py`：P3 单案离线编排骨架（纯状态机）。按 `plan.py` 九行生成确定性
   `CasePlan`（步骤角色/动作/前置/期望观察/允许状态），fail-closed 评估合成 observations：
   缺必需观察/证据引用/回执 → `BLOCKED`，观察到违规 → `FAIL`，完整合法 → `PASS`；U1/U2
