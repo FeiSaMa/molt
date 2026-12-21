@@ -279,3 +279,27 @@ spawner/probe 与合成夹具不是证据，`run.py` 仍固定 `BLOCKED`（exit 
 - 限制：本轮未连接真实 harness、未做真实 HTTP/WS I/O、未验证原生公开 API 方言/鉴权/路由；
   离线假 transport/spawner/probe 与合成夹具不是证据，`run.py` 保持固定 `BLOCKED`（exit 3），
   C-1 仍 unmet，B2 未解除。
+
+## S6 离线 · W/E2/E3 调用方授权骨架（未接真实 CLI/kernel）
+
+`tools/c1_equivalent/authorization.py` 与 `tests/test_c1_equivalent_authorization.py` 提供 S6 的
+非 root 离线可测授权骨架，不 import `molt` 或网络/子进程库、不调用真实 CLI/kernel/harness、不写
+工作区状态，仅可在测试 `state_dir` 落一次消费占用记录，且不是正式证据：
+
+- `Proposal`/`ChangeSet`、`Grant`、`ClaimedWrite`：封闭字段绑定原生工具请求引用与独立 receiver 来源、
+  case/branch/state_id/generation/head、最终整树完整字节或 `sha256+size`、显式 deletes、规范化
+  manifest 摘要（排序文件表+deletes）、write_namespace_id、规范化 state_dir/stage_root、caller、
+  request_id/tool_request_id 与到期时间；`Grant` 另绑定授权 id 与全部字段规范摘要。
+- `issue`：仅信任独立 `SourceReceipt`（独立角色、receipt id、proposal 规范摘要与 case/tool 绑定），
+  拒绝模型自报字段、缺来源、不可信角色、manifest/字节/路径不一致（绝对路径/`..`/重复/越界）、
+  链接根目录、state/stage 重叠、策略文件数/总字节/到期上限；任何失败不签发授权。
+- `verify_stage_tree` 与 `consume`：串行/排他复核授权未过期、当前 state/branch/generation/head/
+  write_namespace 与 grant 一致、`A_paths − final_paths == deletes`，stage 树必须精确等于最终整树
+  （保留未变文件完整一致、允许增改/移除显式删除，拒绝额外/缺失/类型变化/symlink/hardlink/特殊文件/
+  越界与 manifest 不符）；全部通过后先以 `O_EXCL` 锁持久占用并原子 fsync 写入 claim 回执再返回一次
+  `ClaimedWrite`；重复消费、线程并发（仅一个成功）、过期、stale、占用锁残留、损坏 claim、IO 失败
+  均 fail-closed，崩溃后保持占用。
+- `evaluate_e2_rejection` 返回明确拒绝回执且零写/零重提；`check_stale_conflict` 对 E3 竞争者提交后
+  的 current 变化识别 stale generation/head，刷新与重提均不允许且不产生写入。
+- 限制：未接真实 CLI/kernel/harness，未运行真实写、竞争或恢复；离线合成夹具不是证据，`run.py`
+  保持固定 `BLOCKED`（exit 3），C-1 仍 unmet，B2 未解除。

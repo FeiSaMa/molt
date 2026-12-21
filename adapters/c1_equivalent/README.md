@@ -35,3 +35,15 @@ injected byte transports only (no socket/ssl/http client import, no real I/O).
 plans with private role env isolation; without an injected fake spawner it
 returns fixed BLOCKED (`real_harness_execution_not_implemented`). These are
 offline skeletons, not evidence; C-1 remains unmet and `run.py` stays BLOCKED.
+
+## S6 offline caller-mediated authorization
+
+`tools/c1_equivalent/authorization.py` adds an offline one-shot write
+authorization skeleton (`issue` / `consume`, closed `Proposal`/`Grant`/
+`ClaimedWrite`, strict `verify_stage_tree`, `evaluate_e2_rejection`,
+`check_stale_conflict`). It only trusts a separate independent receiver source
+receipt, binds the full final tree and explicit deletes in a canonical
+manifest, revalidates current state and stage bytes at consume time, and
+persists an exclusive lock plus atomically fsynced claim before returning once.
+It does not call any CLI, kernel or harness, is not evidence, and C-1 remains
+unmet; `run.py` stays fixed BLOCKED.
