@@ -346,3 +346,17 @@ spawner/probe 与合成夹具不是证据，`run.py` 仍固定 `BLOCKED`（exit 
   混版/降级，v2 formal 包必须提供外部锚点。
 - 限制：S8 为离线可测骨架，测试中完整合成 fixture 仅用于验证判定器，**不是证据**；未运行真实
   harness/模型/kernel/进程/网络/root，`run.py` 保持固定 `BLOCKED`，C-1 仍 unmet。
+
+## 集成编排离线骨架 `execute.py`（不构成证据）
+
+- `tools/c1_equivalent/execute.py` 提供 `Deps`/`CaseSpec`/`ExecutionResult`/`execute_case`：
+  仅通过注入的 fake 依赖（CLI/version、pin、sandbox/harness/inference/spawner/probe、
+  MCP/receiver、authorization、IntentStore、transport gate、kernel_faults、EvidenceSink、clock）
+  串联既有模块，按 `spec.row` 分派 E1/R/W/E2/E3/U1/U2/LK1/LK2，输出与
+  `orchestrator.evaluate_case_state` / `evaluate_case_outcome` 兼容的 observations，并由注入的
+  `EvidenceSink` 记录最小 raw 证据引用。
+- 所有路径 fail-closed：缺必需依赖/缺观察/缺回执/异常 → BLOCKED；观察到违规 → FAIL；U1/U2 保留
+  `operation_status=unknown`（重启保持占用、零重派、零写）。不 import 网络库/`molt`/子进程，不启动
+  真实 harness/kernel/模型/CLI，不写真实状态或正式证据；`run.py` 保持固定 `BLOCKED`（exit 3）。
+- 限制：仅为合成 fake 依赖驱动的离线编排骨架，不是 C1 证据，不能替代真实准入、S2–S7 实测或锚点
+  复算；C-1 仍 unmet，B2 未解除。
