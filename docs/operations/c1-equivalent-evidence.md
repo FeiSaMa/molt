@@ -229,3 +229,26 @@ PYTHONDONTWRITEBYTECODE=1 uv run --offline --extra dev --python 3.12.13 \
 
 限制：本轮未启动或加载任何真实服务/模型，未运行真实工具编解码或 P3 正式矩阵；离线假
 spawner/probe 与合成夹具不是证据，`run.py` 仍固定 `BLOCKED`（exit 3），C-1 仍 unmet，B2 未解除。
+
+## S4 离线 · stdio MCP 服务端、独立接收方与原生来源骨架（未接真实 harness/MCP 配置）
+
+`tools/c1_equivalent/mcp_server.py`、`tools/c1_equivalent/tool_receiver.py` 与
+`tests/test_c1_equivalent_mcp_server.py` 提供 S4 的非 root 离线可测骨架，不联网、不启动子进程/
+真实 harness/模型、不 root、不写 pin 树，也不产生正式证据：
+
+- `mcp_server.serve(stdin, stdout, pin, submit_channel, config=McpConfig())`：注入二进制流的
+  newline-delimited JSON-RPC 2.0 骨架，处理 `initialize`（protocolVersion/capabilities.tools/
+  serverInfo）、`notifications/initialized`（无响应）、`tools/list`、`tools/call`；乱序握手拒绝，
+  未知 method → -32601，无效参数/路径 → -32602，坏 JSON/非 UTF-8/重复键/非对象/超长帧/不完整帧
+  fail-closed（非零退出）。仅暴露 `list_files`、`read_file`、`submit_request`，全部复用
+  `adapters/c1_equivalent/bridge.py` 校验；目录 FD 逐级 `O_NOFOLLOW` 只读遍历 pin 树，拒绝绝对路径、
+  `..`、symlink 逃逸、设备/FIFO 与非常规文件，并限制单帧、单文件读取、文件数与会话总读取字节。
+  `submit_request` 只构造 proposal 交注入 `submit_channel` 并返回 pending 回执，不签发授权、不调用
+  CLI、不激活、不写状态；默认 `allow_submit=False` 固定拒绝（R/U 只读案）。
+- `tool_receiver.ToolReceiver` / `ToolBinding` / `ToolReceipt` / `DeliveryReceipt`：独立接收方绑定
+  case/channel/session，记录原始上下行字节 SHA-256 与长度、严格单调 seq、call_id→receipt 关联
+  （`record_call`/`record_reply`/`verify_correlation`）；缺失/非法来源绑定或输入 → `BLOCKED`，
+  重复 seq、未知 call、跨 case/通道/会话、回执 id 不符、重复调用/回执、超长帧与伪造 receipt →
+  `FAIL`，并导出只读证据摘要（不含原始字节，可由 `EvidenceWriter` 只读引用）。
+- 未接真实 harness/MCP 配置、真实 native 工具通道或模型，未验证真实工具调用；离线合成测试不是
+  正式证据，`run.py` 保持固定 `BLOCKED`（exit 3），C-1 仍 unmet，B2 未解除。
