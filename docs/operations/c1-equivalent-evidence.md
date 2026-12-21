@@ -252,3 +252,30 @@ spawner/probe 与合成夹具不是证据，`run.py` 仍固定 `BLOCKED`（exit 
   `FAIL`，并导出只读证据摘要（不含原始字节，可由 `EvidenceWriter` 只读引用）。
 - 未接真实 harness/MCP 配置、真实 native 工具通道或模型，未验证真实工具调用；离线合成测试不是
   正式证据，`run.py` 保持固定 `BLOCKED`（exit 3），C-1 仍 unmet，B2 未解除。
+
+## S5 离线 · HTTP/WS 公开传输与 harness 启动骨架（未连接真实 harness）
+
+`tools/c1_equivalent/http_transport.py`、`tools/c1_equivalent/ws_transport.py`、
+`tools/c1_equivalent/harness_runtime.py` 与 `tests/test_c1_equivalent_transports.py` 提供 S5 的
+非 root 离线可测骨架，不联网、不建真实 socket/WebSocket 连接、不启动 `opencode`/`codex`
+或任何子进程、不 root，也不产生正式证据：
+
+- `http_transport`：`HttpRequest`/`HttpResponse`/`HttpError` 与纯 HTTP/1.1 `serialize_request`、
+  `parse_response_bytes`（状态行、headers 大小写/重复、Content-Length、chunked、截断/超限/坏编码
+  拒绝）；`send(request, transport_callable, deadline_seconds, max_bytes)` 仅调用注入 transport
+  一次，未注入固定 `blocked`，超时/截断/畸形 fail-closed，失败不自动重试（POST 尤其禁重发）。
+- `ws_transport`：RFC6455 客户端握手构造/`verify_handshake_response`（SHA1+GUID accept、101/
+  Upgrade/Connection 校验）、掩码客户端帧、未掩码服务端帧（126/127 长度、分片、ping/pong/close、
+  坏 opcode/RSV/控制帧过长/超限/截断拒绝）与消息重组；JSON-RPC 2.0 构造/解析区分 response/
+  notification/server request，按 id 关联，拒绝错/重复 id，`turn/start` 禁自动重试；
+  `exchange_via_transport` 仅用注入字节 transport。模块仅 import `hashlib/base64/struct/os/json`
+  等非网络库。
+- `harness_runtime`：`build_launch_plan` 仅支持 `opencode serve --hostname 127.0.0.1 --port H`
+  与 `codex app-server --listen ws://127.0.0.1:H`，严格校验 loopback host、端口范围、配置键白名单、
+  私有 `HOME/XDG/CODEX_HOME/TMPDIR` 隔离及 env 白名单（禁代理/凭据/任意参数注入）；
+  `start_harness` 无注入 spawner 固定 `BLOCKED`（`real_harness_execution_not_implemented`），
+  绝不真实 spawn，注入 fake spawner 仅测绑定语义；`wait_ready` 需注入 probe 的独立连接事实，
+  缺证 `BLOCKED`；`stop` 清场需注入 cleanup 事实，缺证 `BLOCKED`、残留 `FAIL`、合法 `PASS` 且幂等。
+- 限制：本轮未连接真实 harness、未做真实 HTTP/WS I/O、未验证原生公开 API 方言/鉴权/路由；
+  离线假 transport/spawner/probe 与合成夹具不是证据，`run.py` 保持固定 `BLOCKED`（exit 3），
+  C-1 仍 unmet，B2 未解除。
