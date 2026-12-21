@@ -33,6 +33,15 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
   崩溃残留锁永久占用。纯辅助 `canonical_grant_digest`、`verify_stage_tree`、
   `evaluate_e2_rejection`（拒绝不写）、`check_stale_conflict`（E3 stale generation/head 不刷新不重提）。
   未接真实 CLI/kernel/harness，不是证据，`run.py` 保持固定 `BLOCKED`（exit 3），C-1 仍 unmet。
+- `real_e1.py`：可重复真实 E1 诊断入口（`python -m tools.c1_equivalent.real_e1`）。需显式
+  `--allow-real-diagnostic`、存在的绝对 kernel 路径与显式 CLI 前缀（无 `shell=True`），证据目录须为
+  仓库外新建唯一目录、workspace-base 拒绝正式 state（过长时自动回退 `/tmp/molt-c1e1-<随机>`）；
+  按 variant（`missing`/`tampered`/`control`/`all`）复用 `pins` 并在 `init` 成功后启动唯一
+  `kernel serve --state`，记录 PID/argv/退出码/信号与 `terminate→wait→kill` 清场及 socket 残留，
+  默认清理本次 run root（`--keep-workspace` 保留）。输出 `DIAGNOSTIC.json`/`RESULT.json`/
+  `SUMMARY.md`/逐案 `cli-metadata.jsonl`+raw 双流；恒标 `diagnostic=true, formal=false,
+  synthetic=true`，不写 C1-IA/1 正式包结构、不绕过 `formal_gate`；seed/init/启动失败→`BLOCKED`。
+  仅为诊断，不是正式证据，C-1 仍 unmet；`run.py` 保持固定 `BLOCKED`。
 - `run.py`：P1 占位入口，固定 `BLOCKED`（exit 3）；不运行真实 harness。
 - `pins.py` / `adapters/c1_equivalent/version_cli.py`：S1 离线 E1 诊断骨架——公开 CLI 子进程回执
   （argv/cwd/白名单 env/原始双流/退出码或信号/超时）、`seed_export` 按公开命令种子并校验导出、
