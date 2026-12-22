@@ -157,3 +157,8 @@ OpenCode 的两个 GET 或 Codex 的 WebSocket 握手和 JSON-RPC `initialize`�
 prompt 或工具，不满足正式 C-1 隔离要求。`run.py` 保持固定 `BLOCKED`。
 真实测试默认跳过。另获授权后，设置 `MOLT_C1_EQUIV_REAL_HARNESS=1` 和对应的
 `MOLT_C1_EQUIV_{OPENCODE,CODEX}_{BINARY,SHA256}`，可运行所选候选的启动与公共协议探测。
+
+隔离版入口为 `python -m tools.c1_equivalent.real_harness_isolated`。需要显式传
+`--allow-isolated-harness`、候选路径与 SHA-256。默认只探测角色内回环监听，传
+`--probe-public-service` 才执行 HTTP GET 或 WebSocket 握手与 Initialize。
+隔离条件无法确认时返回 `BLOCKED`。使用与约束见[隔离启动诊断](../../docs/operations/c1-equivalent-evidence.md#隔离角色内-harness-启动诊断)。

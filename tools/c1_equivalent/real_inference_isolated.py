@@ -96,7 +96,7 @@ def _pin(role, raw, expected, deadline, received, stack, facts):
     return fd, identity
 
 
-def _runtime(server_path, server_fd, deadline, received):
+def _runtime(server_path, server_fd, deadline, received, *, extra_extensions=()):
     """Resolve the Arch ELF dependency closure without executing the candidate."""
     if any(not os.access(path, os.X_OK) for path in TOOLS.values()):
         raise ri.Blocked("isolation_runtime_tool_missing")
@@ -126,7 +126,7 @@ def _runtime(server_path, server_fd, deadline, received):
     pending.extend(
         (lib, str(lib), False)
         for lib in sorted((stdlib / "lib-dynload").glob("*.so"))
-        if ext.match(lib.name)
+        if ext.match(lib.name) or lib.name.partition(".")[0] in extra_extensions
     )
     visited = set()
     while pending:
@@ -340,6 +340,8 @@ def _response(label, data, profile):
 
 
 class Launcher(ri.Server):
+    control_limit = CONTROL_LIMIT
+
     def start(self, argv, fds):
         self.proc = subprocess.Popen(
             argv,
@@ -364,13 +366,16 @@ class Launcher(ri.Server):
                 self.selector.unregister(key.fileobj)
                 key.fileobj.close()
             else:
-                limit = CONTROL_LIMIT if label == "stdout" else ri.STREAM_LIMIT
+                limit = self.control_limit if label == "stdout" else ri.STREAM_LIMIT
                 self.counts[label] += len(chunk)
                 self.data[label].extend(chunk[: max(0, limit - len(self.data[label]))])
 
     def collect(self, deadline, received):
         while True:
-            if self.counts["stdout"] > CONTROL_LIMIT or self.counts["stderr"] > ri.STREAM_LIMIT:
+            if (
+                self.counts["stdout"] > self.control_limit
+                or self.counts["stderr"] > ri.STREAM_LIMIT
+            ):
                 raise Failed("sandbox_output_limit_exceeded")
             exited = self.exited()
             if exited and not self.selector.get_map():
