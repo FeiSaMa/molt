@@ -362,13 +362,13 @@ def test_w_sink_failure_stops_and_preserves_known_write_facts(tmp_path: Path):
         calls = []
 
         class FailingSink:
-            def record_raw(self, name, raw):
-                if name.endswith(f"/{step}.json"):
+            def record_raw(self, name, raw, _step=step, _sink=sink):
+                if name.endswith(f"/{_step}.json"):
                     raise OSError("injected evidence failure")
-                return sink.record_raw(name, raw)
+                return _sink.record_raw(name, raw)
 
-        def cli(argv):
-            calls.append(argv)
+        def cli(argv, _calls=calls):
+            _calls.append(argv)
             return FakeCliResult(exit_code=1, request_id="original-write")
 
         result = execute.execute_case(
