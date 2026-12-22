@@ -388,3 +388,18 @@ tools.c1_equivalent.real_e1`），离线测试 `tests/test_c1_equivalent_real_e1
   保留；无论如何记录 `removed/kept/residual_exists` 与 socket 残留，不删除非本次创建的路径。
 - 限制：仅为真实 E1 诊断，未启动 harness/模型、未做正式矩阵或锚点封存；**不是正式 C-1 证据，
   C-1 仍 unmet**；`run.py` 保持固定 `BLOCKED`（exit 3），不改既有 L3/adapter 契约与状态声明。
+
+### 复核后的诊断入口要求
+
+- 每次运行都须传完整 `--allow-real-diagnostic` 和独立核定的 `--kernel-sha256`、
+  `--cli-sha256`。配置不接受授权键。候选须是已解析的绝对普通可执行文件，
+  `--cli-prefix` 只接受该 CLI 路径和 `version` 两项。首次执行前及后续调用前复核候选。
+- `init` 独占创建 workspace 叶子。内核和 CLI 使用各自独立的 cwd、固定环境与进程组；
+  只有内核存活并且公开 `status` 证实空状态后才允许 seed。捕获限量双流，收到中断或达到时限时
+  进入同一清场流程。该进程组监督依赖已核候选及其运行时，不提供主机隔离。
+- 清理以父目录 FD 和 run root 的设备号、inode 为依据。发现身份变化时拒删并判 `FAIL`，
+  无法证实进程退出时保留目录并停跑，清场失败不能通过。socket 节点的残留与监听状态分别记录。
+- 在逐案 `raw/` 保留 CLI 与完整性原件并回读核验。先同步写入，再原子发布完整文件且拒绝覆盖。
+  以 `RESULT.json` 为完成记录，发布失败时从标准输出读取结构化结果及已知违规。
+- 离线回归无需真实程序。若另行获准运行真实 opt-in 测试，还须提供
+  `MOLT_C1_EQUIV_KERNEL_SHA256` 与 `MOLT_C1_EQUIV_CLI_SHA256`。

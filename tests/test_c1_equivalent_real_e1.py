@@ -8,11 +8,14 @@ network is used. Real execution is opt-in via ``MOLT_C1_EQUIV_REAL_E1=1``.
 from __future__ import annotations
 
 import ast
+import errno
+import hashlib
 import json
 import os
 import shutil
 import signal
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -22,10 +25,16 @@ from tools.c1_equivalent import real_e1
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-FAKE_CLI = r'''#!{python}
+FAKE_CLI = r"""#!{python}
 import hashlib, json, os, sys
 from pathlib import Path
 
+assert not any(k in os.environ for k in (
+    "MOLT_KERNEL_PAUSE_AT", "MOLT_KERNEL_PAUSE_MARKER", "OPENAI_API_KEY",
+    "HTTPS_PROXY", "PYTHONDONTWRITEBYTECODE",
+))
+assert os.environ["PATH"] == "/usr/bin:/bin"
+assert os.environ["HOME"] == os.environ["TMPDIR"] == os.getcwd()
 raw = sys.argv[1:]
 if raw and raw[0] == "version":
     raw = raw[1:]
@@ -48,11 +57,28 @@ if cmd == "init":
         sys.stdout.buffer.write(b"partial")
         sys.stderr.buffer.write(b"init-failed")
         raise SystemExit(7)
-    emit({{"state": "initialized"}})
+    workspace = Path(ws)
+    workspace.mkdir(mode=0o700, exist_ok=False)
+    state = workspace / "state"
+    state.mkdir()
+    emit({{"workspace": ws, "state": str(state), "provenance": "synthetic"}})
 elif cmd == "commit-files":
+    assert (Path(ws) / "observed-ready").is_file()
+    (Path(ws) / "committed").touch(exist_ok=False)
     emit({{"snapshot": SNAPSHOT, "changed": True}})
 elif cmd == "status":
-    emit({{"state_id": "state-1", "provenance": {{"synthetic": True}}, "generation": 1,
+    import socket
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        try:
+            sock.connect(str(Path(ws) / "state" / "kernel.sock"))
+        except ConnectionRefusedError:
+            emit({{}}, 2)
+    if not (Path(ws) / "committed").exists():
+        (Path(ws) / "observed-ready").touch()
+        emit({{"state_id": "state-1", "provenance": "synthetic", "generation": 0,
+              "current": None, "last_event": None, "branches": {{}}, "active": None,
+              "pending_request": None}})
+    emit({{"state_id": "state-1", "provenance": "synthetic", "generation": 1,
           "branches": {{"main": SNAPSHOT}}, "active": SNAPSHOT, "pending_request": None}})
 elif cmd == "show":
     files = {{name: {{"sha256": "sha256:" + hashlib.sha256(data).hexdigest(),
@@ -71,12 +97,18 @@ elif cmd == "export":
 else:
     sys.stderr.buffer.write(b"unexpected command")
     raise SystemExit(9)
-'''
+"""
 
-FAKE_KERNEL = r'''#!{python}
+FAKE_KERNEL = r"""#!{python}
 import os, socket, sys, time
 from pathlib import Path
 
+assert not any(k in os.environ for k in (
+    "MOLT_KERNEL_PAUSE_AT", "MOLT_KERNEL_PAUSE_MARKER", "OPENAI_API_KEY",
+    "HTTPS_PROXY", "PYTHONDONTWRITEBYTECODE",
+))
+assert os.environ["PATH"] == "/usr/bin:/bin"
+assert os.environ["HOME"] == os.environ["TMPDIR"] == os.getcwd()
 args = sys.argv[1:]
 if args[:1] == ["serve"]:
     state = Path(args[args.index("--state") + 1])
@@ -86,25 +118,27 @@ if args[:1] == ["serve"]:
         sock_path.unlink()
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(sock_path))
-    server.listen(4)
+    {listen_delay}
+    server.listen(16)
     while True:
-        time.sleep(1)
+        conn, _ = server.accept()
+        conn.close()
 else:
     sys.stderr.write("bad args")
     raise SystemExit(2)
-'''
+"""
 
-KERNEL_EARLY_EXIT = r'''#!{python}
+KERNEL_EARLY_EXIT = r"""#!{python}
 import sys
 sys.stderr.buffer.write(b"boom-early-exit")
 raise SystemExit(2)
-'''
+"""
 
-KERNEL_NO_SOCKET = r'''#!{python}
+KERNEL_NO_SOCKET = r"""#!{python}
 import time
 while True:
     time.sleep(1)
-'''
+"""
 
 
 def _write_exec(path: Path, template: str, **values) -> Path:
@@ -122,7 +156,14 @@ def _fake_cli(tmp_path: Path, *, fail_init: bool = False) -> Path:
 
 
 def _fake_kernel(tmp_path: Path, template: str = FAKE_KERNEL, name: str = "fake-kernel") -> Path:
-    return _write_exec(tmp_path / name, template)
+    return _write_exec(tmp_path / name, template, listen_delay="pass")
+
+
+def _digest_args(kernel: Path, cli: Path) -> list[str]:
+    def sha(path):
+        return hashlib.sha256(path.read_bytes() if path.is_file() else b"").hexdigest()
+
+    return ["--kernel-sha256", sha(kernel), "--cli-sha256", sha(cli)]
 
 
 def _base_args(
@@ -144,6 +185,7 @@ def _base_args(
         "--workspace-base",
         str(workspace_base),
         "--allow-real-diagnostic",
+        *_digest_args(kernel, cli),
     ]
     if extra:
         args.extend(extra)
@@ -220,15 +262,18 @@ def test_rejects_existing_symlink_and_in_repo_evidence_dir(tmp_path: Path, capsy
     cli = _fake_cli(tmp_path)
     existing = tmp_path / "existing"
     existing.mkdir()
-    assert real_e1.main(
-        _base_args(
-            kernel=kernel,
-            cli=cli,
-            evidence_dir=existing,
-            workspace_base=tmp_path / "ws",
-            extra=["--variant", "missing"],
+    assert (
+        real_e1.main(
+            _base_args(
+                kernel=kernel,
+                cli=cli,
+                evidence_dir=existing,
+                workspace_base=tmp_path / "ws",
+                extra=["--variant", "missing"],
+            )
         )
-    ) == 3
+        == 3
+    )
     assert json.loads(capsys.readouterr().out)["reason"] == "evidence_dir_exists"
     assert list(existing.iterdir()) == []
 
@@ -236,27 +281,33 @@ def test_rejects_existing_symlink_and_in_repo_evidence_dir(tmp_path: Path, capsy
     target.mkdir()
     link = tmp_path / "link"
     link.symlink_to(target)
-    assert real_e1.main(
-        _base_args(
-            kernel=kernel,
-            cli=cli,
-            evidence_dir=link,
-            workspace_base=tmp_path / "ws",
-            extra=["--variant", "missing"],
+    assert (
+        real_e1.main(
+            _base_args(
+                kernel=kernel,
+                cli=cli,
+                evidence_dir=link,
+                workspace_base=tmp_path / "ws",
+                extra=["--variant", "missing"],
+            )
         )
-    ) == 3
+        == 3
+    )
     assert json.loads(capsys.readouterr().out)["reason"] == "evidence_dir_symlink"
 
     inside_repo = REPO_ROOT / "tmp-real-e1-should-not-exist"
-    assert real_e1.main(
-        _base_args(
-            kernel=kernel,
-            cli=cli,
-            evidence_dir=inside_repo,
-            workspace_base=tmp_path / "ws",
-            extra=["--variant", "missing"],
+    assert (
+        real_e1.main(
+            _base_args(
+                kernel=kernel,
+                cli=cli,
+                evidence_dir=inside_repo,
+                workspace_base=tmp_path / "ws",
+                extra=["--variant", "missing"],
+            )
         )
-    ) == 3
+        == 3
+    )
     assert json.loads(capsys.readouterr().out)["reason"] == "evidence_dir_inside_repo"
     assert not inside_repo.exists()
 
@@ -266,15 +317,18 @@ def test_rejects_workspace_base_under_formal_state(tmp_path: Path, capsys):
     cli = _fake_cli(tmp_path)
     formal = Path.home() / ".local" / "state" / "molt" / "c1e1-test-should-not-exist"
     evidence = tmp_path / "evidence"
-    assert real_e1.main(
-        _base_args(
-            kernel=kernel,
-            cli=cli,
-            evidence_dir=evidence,
-            workspace_base=formal,
-            extra=["--variant", "missing"],
+    assert (
+        real_e1.main(
+            _base_args(
+                kernel=kernel,
+                cli=cli,
+                evidence_dir=evidence,
+                workspace_base=formal,
+                extra=["--variant", "missing"],
+            )
         )
-    ) == 3
+        == 3
+    )
     report = json.loads(capsys.readouterr().out)
     assert report["reason"] == "workspace_base_formal_state"
     assert not formal.exists()
@@ -339,15 +393,34 @@ def test_run_all_variants_records_evidence_verdicts_and_cleanup(tmp_path: Path, 
 
     case_dir = evidence / "cases" / "e1-missing"
     metadata_lines = (case_dir / "cli-metadata.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(metadata_lines) == 5
+    metadata = [json.loads(line) for line in metadata_lines]
+    assert [row["argv"][4] for row in metadata] == [
+        "init",
+        "status",
+        "commit-files",
+        "status",
+        "show",
+        "export",
+    ]
+    assert [row["argv"][4] for row in metadata if row["readiness_probe"]] == ["status"]
     first = json.loads(metadata_lines[0])
     assert first["argv"][0] == str(cli)
     assert first["cwd"]
-    assert set(first["env_allowlist"]) <= {"PATH", "LANG", "LC_ALL"}
+    assert first["env_allowlist"] == {
+        **real_e1._CLI_ENV,
+        "HOME": first["cwd"],
+        "TMPDIR": first["cwd"],
+    }
+    assert first["cwd"] != by_variant["missing"]["kernel"]["cwd"]
+    assert first["cwd"] != str(REPO_ROOT)
     stdout_file = case_dir / first["raw_stdout"]["path"]
     stderr_file = case_dir / first["raw_stderr"]["path"]
     assert stdout_file.is_file() and stderr_file.is_file()
-    assert stdout_file.read_bytes() == b'{"state": "initialized"}'
+    assert json.loads(stdout_file.read_bytes())["provenance"] == "synthetic"
+    refs = by_variant["missing"]["observations"]["evidence_refs"]
+    assert {ref["path"] for ref in refs} >= {"raw/cli-01.log", "raw/integrity-baseline.log"}
+    for ref in refs:
+        assert hashlib.sha256((case_dir / ref["path"]).read_bytes()).hexdigest() == ref["sha256"]
     assert stderr_file.read_bytes() == b"fake-cli-stderr"
     kernel_facts = json.loads((case_dir / "kernel.json").read_text(encoding="utf-8"))
     assert kernel_facts["started"] is True
@@ -467,7 +540,7 @@ def test_cli_init_failure_is_blocked_not_pass(tmp_path: Path, capsys):
     metadata = (evidence / "cases" / "e1-missing" / "cli-metadata.jsonl").read_text(
         encoding="utf-8"
     )
-    assert "init-failed" not in metadata  # raw bytes live in raw files, not metadata
+    assert json.loads(metadata)["receipt"]["stderr_size"] == len(b"init-failed")
     stderr_raw = evidence / "cases" / "e1-missing" / "raw" / "cli-0001-stderr.bin"
     assert stderr_raw.read_bytes() == b"init-failed"
 
@@ -489,23 +562,392 @@ def test_config_file_inputs_and_timeout_validation(tmp_path: Path, capsys):
         ),
         encoding="utf-8",
     )
-    assert real_e1.main(["--config", str(config)]) == 0
+    assert real_e1.main(["--config", str(config)]) == 3
+    assert json.loads(capsys.readouterr().out)["reason"] == "invalid_argument"
+    assert not evidence.exists()
+    payload = json.loads(config.read_text())
+    payload.pop("allow_real_diagnostic")
+    config.write_text(json.dumps(payload))
+    assert real_e1.main(["--config", str(config)]) == 3
+    assert json.loads(capsys.readouterr().out)["reason"] == "allow_real_diagnostic_required"
+    assert not evidence.exists()
+    assert (
+        real_e1.main(
+            [
+                "--config",
+                str(config),
+                "--allow-real-diagnostic",
+                *_digest_args(kernel, cli),
+            ]
+        )
+        == 0
+    )
     capsys.readouterr()
     assert _load_result(evidence)["results"][0]["verdict"] == "PASS"
 
     bad = tmp_path / "bad-evil"
-    assert real_e1.main(
-        _base_args(
-            kernel=kernel,
-            cli=cli,
-            evidence_dir=bad,
-            workspace_base=tmp_path / "ws",
-            extra=["--variant", "missing", "--deadline-seconds", "0"],
+    assert (
+        real_e1.main(
+            _base_args(
+                kernel=kernel,
+                cli=cli,
+                evidence_dir=bad,
+                workspace_base=tmp_path / "ws",
+                extra=["--variant", "missing", "--deadline-seconds", "0"],
+            )
         )
-    ) == 3
+        == 3
+    )
     report = json.loads(capsys.readouterr().out)
     assert report["reason"] == "invalid_argument"
     assert not bad.exists()
+
+
+def _single_args(tmp_path, *, cli=None, kernel=None, extra=()):
+    return _base_args(
+        kernel=kernel or _fake_kernel(tmp_path),
+        cli=cli or _fake_cli(tmp_path),
+        evidence_dir=tmp_path / "evidence",
+        workspace_base=tmp_path / "wsbase",
+        extra=["--variant", "missing", "--cleanup-timeout", "0.2", *extra],
+    )
+
+
+@pytest.mark.parametrize("flag", ["--allow-real", "--allow-real-diagnosti"])
+def test_authorization_flag_cannot_be_abbreviated(tmp_path, capsys, flag):
+    args = _single_args(tmp_path)
+    args[args.index("--allow-real-diagnostic")] = flag
+    assert real_e1.main(args) == 3
+    assert json.loads(capsys.readouterr().out)["reason"] == "invalid_argument"
+    assert not (tmp_path / "evidence").exists()
+    assert not (tmp_path / "wsbase").exists()
+
+
+def test_candidate_digest_prefix_and_duplicate_workspace_rejected(tmp_path, capsys):
+    args = _single_args(tmp_path)
+    invalid_digest = args.copy()
+    invalid_digest[args.index("--kernel-sha256") + 1] = "a" * 64
+    assert real_e1.main(invalid_digest) == 3
+    assert json.loads(capsys.readouterr().out)["reason"] == "candidate_digest_mismatch"
+    invalid_prefix = args.copy()
+    invalid_prefix[args.index("--cli-prefix") + 2] = "init"
+    assert real_e1.main(invalid_prefix) == 3
+    assert json.loads(capsys.readouterr().out)["reason"] == "cli_prefix_invalid"
+    assert real_e1.main([*args, "--workspace", str(tmp_path)]) == 3
+    assert not (tmp_path / "evidence").exists()
+    workspace = tmp_path / "ws"
+    with pytest.raises(real_e1.DiagnosticError, match="cli_workspace_boundary"):
+        real_e1._validate_command(
+            ["/bin/molt", "version", "--workspace", str(workspace), "status", "--workspace=/other"],
+            ("/bin/molt", "version"),
+            workspace,
+        )
+
+
+def test_changed_candidate_is_rejected_before_exec(tmp_path, capsys, monkeypatch):
+    cli = _fake_cli(tmp_path)
+    args = _single_args(tmp_path, cli=cli)
+    original = real_e1._write_diagnostic_marker
+
+    def change_candidate(*args):
+        original(*args)
+        with cli.open("a") as f:
+            f.write("\n# changed after preflight\n")
+
+    monkeypatch.setattr(real_e1, "_write_diagnostic_marker", change_candidate)
+    assert real_e1.main(args) == 3
+    (entry,) = _load_result(tmp_path / "evidence")["results"]
+    assert "candidate_changed" in entry["reason"]
+    assert entry["processes"] == []
+    capsys.readouterr()
+
+
+def test_public_status_retries_and_environment_is_fixed(tmp_path, capsys, monkeypatch):
+    marker = tmp_path / "pause-marker"
+    for key, value in {
+        "MOLT_KERNEL_PAUSE_AT": "head.durable",
+        "MOLT_KERNEL_PAUSE_MARKER": str(marker),
+        "OPENAI_API_KEY": "synthetic-only",
+        "HTTPS_PROXY": "synthetic-only",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PATH": "/inherited/untrusted",
+    }.items():
+        monkeypatch.setenv(key, value)
+    kernel = _write_exec(tmp_path / "delayed-kernel", FAKE_KERNEL, listen_delay="time.sleep(0.3)")
+    assert real_e1.main(_single_args(tmp_path, kernel=kernel)) == 0
+    (entry,) = _load_result(tmp_path / "evidence")["results"]
+    rows = [json.loads(line) for line in Path(entry["cli_metadata_log"]).read_text().splitlines()]
+    probes = [row for row in rows if row["readiness_probe"]]
+    assert probes[0]["exit_code"] == 2 and probes[-1]["exit_code"] == 0
+    assert [row["argv"][4] for row in rows if not row["readiness_probe"]] == [
+        "init",
+        "commit-files",
+        "status",
+        "show",
+        "export",
+    ]
+    assert entry["kernel"]["env_allowlist"] == {
+        **real_e1._CHILD_ENV,
+        "HOME": entry["kernel"]["cwd"],
+        "TMPDIR": entry["kernel"]["cwd"],
+    }
+    assert not marker.exists()
+    capsys.readouterr()
+
+
+def test_bound_socket_without_listener_never_seeds(tmp_path, capsys):
+    kernel = _write_exec(tmp_path / "unready-kernel", FAKE_KERNEL, listen_delay="time.sleep(20)")
+    assert (
+        real_e1.main(_single_args(tmp_path, kernel=kernel, extra=["--kernel-start-timeout", "0.4"]))
+        == 3
+    )
+    (entry,) = _load_result(tmp_path / "evidence")["results"]
+    assert entry["cleanup"]["socket_exists_after_stop"] is True
+    assert entry["cleanup"]["reaped"] is True
+    cmds = [p["argv"][4] for p in entry["processes"] if p["argv"][1] == "version"]
+    assert len(cmds) >= 2 and set(cmds) == {"init", "status"}
+    capsys.readouterr()
+
+
+def test_cli_timeout_kills_group_and_caps_both_pipes(tmp_path, capsys):
+    cli = _write_exec(
+        tmp_path / "slow-cli",
+        r"""#!{python}
+import os, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+for _ in range(50):
+    os.write(1, b"x" * 4096)
+    os.write(2, b"y" * 4096)
+while True:
+    time.sleep(1)
+""",
+    )
+    start = time.monotonic()
+    assert real_e1.main(_single_args(tmp_path, cli=cli, extra=["--deadline-seconds", "0.4"])) == 3
+    assert time.monotonic() - start < 3
+    (entry,) = _load_result(tmp_path / "evidence")["results"]
+    (process,) = entry["processes"]
+    assert process["timed_out"] and process["output_truncated"]
+    assert process["signals_sent"] == ["SIGTERM", "SIGKILL"]
+    assert process["exit_signal"] == signal.SIGKILL
+    assert process["reaped"] and not _pid_alive(process["pid"])
+    row = json.loads(Path(entry["cli_metadata_log"]).read_text())
+    assert row["raw_stdout"]["size"] == row["raw_stderr"]["size"] == real_e1._STREAM_LIMIT
+    capsys.readouterr()
+
+
+def test_cli_descendant_holding_pipes_is_stopped_with_group(tmp_path, capsys):
+    cli = _write_exec(
+        tmp_path / "forking-cli",
+        r"""#!{python}
+import os, signal, time
+pid = os.fork()
+if pid == 0:
+    while True:
+        time.sleep(1)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print(pid, flush=True)
+os.waitpid(pid, 0)
+""",
+    )
+    assert real_e1.main(_single_args(tmp_path, cli=cli, extra=["--deadline-seconds", "0.4"])) == 3
+    (entry,) = _load_result(tmp_path / "evidence")["results"]
+    (process,) = entry["processes"]
+    assert process["timed_out"] and process["signals_sent"] == ["SIGTERM"]
+    assert process["reaped"] is True and process["unreaped_pids"] == []
+    raw_path = Path(entry["cli_metadata_log"]).parent / "raw" / "cli-0001-stdout.bin"
+    assert not _pid_alive(int(raw_path.read_bytes()))
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_runner_signals_follow_cleanup_path(tmp_path, capsys, sig):
+    cli = _write_exec(
+        tmp_path / "interrupting-cli",
+        r"""#!{python}
+import os, time
+os.kill(os.getppid(), {sig})
+while True:
+    time.sleep(1)
+""",
+        sig=int(sig),
+    )
+    before = signal.getsignal(sig)
+    assert real_e1.main(_single_args(tmp_path, cli=cli)) == 3
+    report = _load_result(tmp_path / "evidence")
+    assert report["runner_signal"] == sig
+    (process,) = report["results"][0]["processes"]
+    assert process["reaped"] and process["exit_signal"] == signal.SIGTERM
+    assert report["workspace_cleanup"]["removed"]
+    assert signal.getsignal(sig) is before
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("replace", ["root", "parent"])
+def test_cleanup_identity_change_refuses_to_delete_substitute(
+    tmp_path, capsys, monkeypatch, replace
+):
+    original = real_e1._RunRoot.cleanup
+    with tempfile.TemporaryDirectory(prefix="molt-e1-test-", dir="/tmp") as short:
+        base = Path(short) / "ws"
+        moved = Path(short) / "moved-original"
+
+        def replace_then_cleanup(root, **kwargs):
+            assert root.path.parent == base  # Never touch the fallback parent.
+            target = root.path if replace == "root" else base
+            assert target != Path("/tmp")
+            target.rename(moved)
+            target.mkdir()
+            sentinel = target / "leave-intact"
+            sentinel.write_text("unrelated contents")
+            facts = original(root, **kwargs)
+            assert sentinel.read_text() == "unrelated contents"
+            return facts
+
+        args = _base_args(
+            kernel=_fake_kernel(tmp_path),
+            cli=_fake_cli(tmp_path),
+            evidence_dir=tmp_path / "evidence",
+            workspace_base=base,
+            extra=["--variant", "missing"],
+        )
+        monkeypatch.setattr(real_e1._RunRoot, "cleanup", replace_then_cleanup)
+        assert real_e1.main(args) == 1
+        report = _load_result(tmp_path / "evidence")
+        assert report["workspace_cleanup"]["boundary_violation"]
+        assert report["results"][0]["verdict"] == "FAIL"
+        assert any(moved.iterdir())
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("failure", ["rmtree", "unreaped"])
+def test_cleanup_failure_cannot_pass(tmp_path, capsys, monkeypatch, failure):
+    if failure == "rmtree":
+        rmtree = shutil.rmtree
+
+        def deny(*args, **kwargs):
+            if kwargs.get("dir_fd") is not None:
+                raise OSError(errno.EIO, "simulated cleanup failure")
+            return rmtree(*args, **kwargs)
+
+        deny.avoids_symlink_attacks = rmtree.avoids_symlink_attacks
+        monkeypatch.setattr(shutil, "rmtree", deny)
+    else:
+        stop = real_e1._Processes.stop
+
+        def unconfirmed(self, child, **kwargs):
+            facts = stop(self, child, **kwargs)
+            if child.argv[1] == "serve":
+                facts["reaped"] = False
+                facts["unreaped_pids"] = [child.pid]
+            return facts
+
+        monkeypatch.setattr(real_e1._Processes, "stop", unconfirmed)
+    with tempfile.TemporaryDirectory(prefix="molt-e1-test-", dir="/tmp") as short:
+        base = Path(short) / "ws"
+        args = _single_args(tmp_path, extra=["--workspace-base", str(base)])
+        assert real_e1.main(args) == 3
+        report = _load_result(tmp_path / "evidence")
+        assert report["results"][0]["verdict"] == "BLOCKED"
+        assert report["workspace_cleanup"]["error"]
+        assert report["workspace_cleanup"]["residual_exists"]
+        assert Path(report["workspace_cleanup"]["run_root"]).parent == base
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "DIAGNOSTIC.json",
+        "cli-01.log",
+        "integrity-missing.log",
+        "kernel.json",
+        "SUMMARY.md",
+        "RESULT.json",
+    ],
+)
+def test_evidence_io_failure_is_structured_and_cleans_up(tmp_path, capsys, monkeypatch, name):
+    write = real_e1._write_new
+
+    def fail(path, payload):
+        if path.name == name:
+            raise OSError(errno.ENOSPC, "simulated evidence disk full")
+        write(path, payload)
+
+    monkeypatch.setattr(real_e1, "_write_new", fail)
+    assert real_e1.main(_single_args(tmp_path)) == 3
+    output = json.loads(capsys.readouterr().out)
+    evidence = tmp_path / "evidence"
+    report = output.get("report") or _load_result(evidence)
+    assert report["workspace_cleanup"]["removed"]
+    for item in report["results"]:
+        assert not any(_pid_alive(process["pid"]) for process in item["processes"])
+    if name == "cli-01.log":
+        assert [
+            process["argv"][4]
+            for process in report["results"][0]["processes"]
+            if process["argv"][1] == "version"
+        ] == ["init", "status"]
+    if name in ("SUMMARY.md", "RESULT.json"):
+        assert output["reason"] == "evidence_io"
+        assert not (evidence / "RESULT.json").exists()
+
+
+def test_evidence_publication_failure_preserves_observed_violation(tmp_path, capsys, monkeypatch):
+    run_e1 = real_e1.pins.run_e1
+
+    def violation(*args, **kwargs):
+        observation = run_e1(*args, **kwargs)
+        observation["violations"] = ["observed_test_violation"]
+        return observation
+
+    write = real_e1._write_new
+
+    def fail(path, payload):
+        if path.name == "RESULT.json":
+            raise OSError(errno.ENOSPC, "simulated evidence disk full")
+        write(path, payload)
+
+    monkeypatch.setattr(real_e1.pins, "run_e1", violation)
+    monkeypatch.setattr(real_e1, "_write_new", fail)
+    assert real_e1.main(_single_args(tmp_path)) == 1
+    output = json.loads(capsys.readouterr().out)
+    assert output["reason"] == "evidence_io"
+    assert output["report"]["results"][0]["violations"] == ["observed_test_violation"]
+
+
+def test_atomic_no_overwrite_and_no_partial_final_file(tmp_path, monkeypatch):
+    path = tmp_path / "result"
+    real_e1._write_new(path, b"first")
+    with pytest.raises(FileExistsError):
+        real_e1._write_new(path, b"second")
+    assert path.read_bytes() == b"first"
+
+    def fail(_fd):
+        raise OSError(errno.ENOSPC, "simulated fsync failure")
+
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(OSError, match="simulated fsync failure"):
+        real_e1._write_new(tmp_path / "other", b"unpublished")
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_directory_sync_failure_rolls_back_new_result(tmp_path, monkeypatch):
+    fsync = os.fsync
+    calls = 0
+
+    def fail_after_publish(fd):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            assert (tmp_path / "result").read_bytes() == b"synchronized payload"
+            raise OSError(errno.EIO, "simulated directory synchronization failure")
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_after_publish)
+    with pytest.raises(OSError, match="simulated directory synchronization failure"):
+        real_e1._write_new(tmp_path / "result", b"synchronized payload")
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_static_no_network_imports_or_shell_true():
@@ -559,10 +1001,10 @@ def test_static_no_network_imports_or_shell_true():
 def test_opt_in_real_e1_diagnostic(tmp_path: Path, capsys):
     kernel = os.environ.get("MOLT_C1_EQUIV_KERNEL")
     cli = os.environ.get("MOLT_C1_EQUIV_CLI")
-    if not kernel or not cli:
-        pytest.skip(
-            "real E1 opt-in requires MOLT_C1_EQUIV_KERNEL and MOLT_C1_EQUIV_CLI env vars"
-        )
+    kernel_sha = os.environ.get("MOLT_C1_EQUIV_KERNEL_SHA256")
+    cli_sha = os.environ.get("MOLT_C1_EQUIV_CLI_SHA256")
+    if not all((kernel, cli, kernel_sha, cli_sha)):
+        pytest.skip("real E1 opt-in requires approved executable paths and SHA-256 digests")
     evidence = tmp_path / "evidence"
     cli_parts = cli.split()
     rc = real_e1.main(
@@ -571,6 +1013,10 @@ def test_opt_in_real_e1_diagnostic(tmp_path: Path, capsys):
             kernel,
             "--cli-prefix",
             *cli_parts,
+            "--kernel-sha256",
+            kernel_sha,
+            "--cli-sha256",
+            cli_sha,
             "--evidence-dir",
             str(evidence),
             "--variant",
@@ -578,6 +1024,18 @@ def test_opt_in_real_e1_diagnostic(tmp_path: Path, capsys):
             "--allow-real-diagnostic",
         ]
     )
-    assert rc in (0, 1, 3)
-    assert (evidence / "RESULT.json").is_file()
+    assert rc == 0
+    (entry,) = _load_result(evidence)["results"]
+    assert entry["verdict"] == "PASS"
+    assert entry["cleanup"]["pid"] and entry["cleanup"]["reaped"] is True
+    assert not _pid_alive(entry["cleanup"]["pid"])
+    rows = [json.loads(line) for line in Path(entry["cli_metadata_log"]).read_text().splitlines()]
+    assert [row["argv"][4] for row in rows if not row["readiness_probe"]] == [
+        "init",
+        "commit-files",
+        "status",
+        "show",
+        "export",
+    ]
+    assert rows[1]["readiness_probe"] and rows[1]["argv"][4] == "status"
     capsys.readouterr()
