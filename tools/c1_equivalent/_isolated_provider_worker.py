@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -202,6 +203,10 @@ class Client(WireProbe):
         super().__init__(services.config["ports"][role])
         self.services = services
         self.role = role
+        self.authorization = None
+
+    def authorize(self, token: bytes) -> None:
+        self.authorization = "Basic " + base64.b64encode(b"opencode:" + token).decode("ascii")
 
     def check(self):
         return self.services.check()
@@ -220,6 +225,8 @@ class Client(WireProbe):
         ]
         if data is not None:
             headers.append(("Content-Type", "application/json"))
+        if self.authorization is not None:
+            headers.append(("Authorization", self.authorization))
         request = http.HttpRequest(
             method, path, tuple(headers), json.dumps(data).encode() if data is not None else b""
         )
@@ -330,6 +337,18 @@ def flow(services, server, opencode):
     preliminary("models", reply.status, reply.body, config)
     services.start("opencode")
     services.ready("opencode")
+    match = None
+    for _ in range(MAX_HEALTH):
+        opcode_stdout = bytes(services.roles["opencode"].streams["stdout"])
+        match = re.search(rb"server password ([A-Za-z0-9_-]+)", opcode_stdout)
+        if match:
+            break
+        services.pause(0.05)
+    if match is None:
+        raise ProbeError("opencode_server_password_missing")
+    token = match.group(1)
+    services.secret_token = token
+    opencode.authorize(token)
     model = {"providerID": "local", "id": config["alias"]}
     session = payload(
         "session",
@@ -419,12 +438,21 @@ def main(config):
             try:
                 emit("cleanup", facts=services.stop())
             finally:
+                secret = getattr(services, "secret_token", None)
+                secret_forms = [secret] if secret else []
+                if secret:
+                    secret_forms.append(base64.b64encode(secret).rstrip(b"="))
+                def _redact(data: bytes) -> bytes:
+                    for item in secret_forms:
+                        if item:
+                            data = data.replace(item, b"*" * len(item))
+                    return data
                 for name, role in services.roles.items():
                     for stream_name, data in role.streams.items():
-                        _artifact(f"{name}.{stream_name}.bin", data)
+                        _artifact(f"{name}.{stream_name}.bin", _redact(data))
                 for client in clients:
                     for name, data in client.evidence.items():
-                        _artifact(name, data)
+                        _artifact(name, _redact(data))
     if interrupted:
         reason = f"interrupted:{signal.Signals(interrupted[0]).name}"
     if reason is not None:

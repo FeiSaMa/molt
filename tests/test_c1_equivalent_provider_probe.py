@@ -30,6 +30,7 @@ if role == 'opencode':
     cfg = json.loads(Path(os.environ['OPENCODE_CONFIG']).read_bytes())
     assert cfg['enabled_providers'] == ['local'] and cfg['model'] == 'local/demo'
     assert list(cfg['provider']) == ['local']
+    print('server password testpass', flush=True)
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, obj=None, status=200, content_type='application/json'):
@@ -40,7 +41,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _auth(self):
+        import base64
+        expected = 'Basic ' + base64.b64encode(b'opencode:testpass').decode()
+        assert self.headers.get('Authorization') == expected
+
     def do_GET(self):
+        if self.path.startswith('/api/'):
+            self._auth()
         if self.path == '/health':
             if mode == 'timeout':
                 time.sleep(10)
@@ -59,6 +67,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(status=404)
 
     def do_POST(self):
+        self._auth()
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         if self.path == '/api/session':
             assert json.loads(body)['model'] == {'providerID': 'local', 'id': 'demo'}
