@@ -42,6 +42,9 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
   `SUMMARY.md`/逐案 `cli-metadata.jsonl`+raw 双流；恒标 `diagnostic=true, formal=false,
   synthetic=true`，不写 C1-IA/1 正式包结构、不绕过 `formal_gate`；seed/init/启动失败→`BLOCKED`。
   仅为诊断，不是正式证据，C-1 仍 unmet；`run.py` 保持固定 `BLOCKED`。
+  当前入口还要求通过命令行传入独立核定的 `--kernel-sha256` 和 `--cli-sha256`。CLI 前缀
+  固定为 `<绝对可执行路径> version`，配置文件不能授权。由 `init` 独占创建 workspace，公开
+  `status` 确认空状态后才执行 seed。进程组和目录身份均纳入清场判定，逐案 raw 引用可回读。
 - `run.py`：P1 占位入口，固定 `BLOCKED`（exit 3）；不运行真实 harness。
 - `pins.py` / `adapters/c1_equivalent/version_cli.py`：S1 离线 E1 诊断骨架——公开 CLI 子进程回执
   （argv/cwd/白名单 env/原始双流/退出码或信号/超时）、`seed_export` 按公开命令种子并校验导出、
