@@ -80,6 +80,7 @@ expectations and [AGENTS.md](AGENTS.md) for project rules.
 | [Project CLI guide](docs/operations/version-cli.md) | Workspace setup, saves, branches, pinned reads, and recovery |
 | [Kernel CLI](docs/operations/kernel-cli.md) | Kernel commands and transaction behavior |
 | [Contributing](CONTRIBUTING.md) | Development setup, validation, and pull requests |
+| [Isolated CPU inference diagnostic](docs/operations/c1-equivalent-evidence.md#隔离角色内-cpu-推理诊断) | Opt-in local calibration with separate binary and model pins |
 
 Operations · [Kernel service](docs/operations/molt-kernel-systemd.md) · [Synthetic versions](docs/operations/synthetic-versions.md) · [Backup and restore](docs/operations/v2-backup-restore.md) · [Legacy state archive](docs/operations/kernel-cli.md#旧状态归档)
 
