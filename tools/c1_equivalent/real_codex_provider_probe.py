@@ -1,0 +1,399 @@
+"""Diagnose Codex Responses with a pinned CPU llama-server in one offline sandbox."""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+import re
+import selectors
+import subprocess
+import time
+from contextlib import ExitStack
+
+from . import isolation
+from . import local_inference as li
+from . import provider_config as pc
+from . import real_harness_isolated as harness
+from . import real_inference as ri
+from . import real_inference_isolated as iso
+from . import real_provider_probe as provider
+from ._isolated_harness_worker import isolation_ok
+from ._isolated_inference_worker import ProbeError, preliminary
+from ._isolated_provider_worker import checked_id
+from .gate import EXIT
+
+PORTS = {"server": iso.PORT, "codex": iso.PORT + 1}
+CODEX = harness.BINARIES["codex"]
+TARGETS = {"server": iso.SERVER, "model": iso.MODEL, "codex": CODEX}
+BUNDLE = (
+    *harness.BUNDLE_FILES,
+    "tools/c1_equivalent/_isolated_provider_worker.py",
+    "tools/c1_equivalent/_isolated_codex_provider_worker.py",
+)
+CLEANUP_RESERVE = 4.0
+ARTIFACT = re.compile(
+    r"(?:server|codex)\.(?:stdout|stderr)\.bin|ws\.(?:tx|rx)\.bin|"
+    r"(?:health-[0-9]{2}|models)\.(?:tx|rx|body)\.bin"
+)
+Failed = provider.Failed
+
+
+class Launcher(iso.Launcher):
+    control_limit = 16 * 1024 * 1024
+
+
+def _prepare(args, stack, evidence, result, raw, deadline, received):
+    if not args.allow_codex_provider_probe:
+        raise ri.Blocked("explicit_allow_codex_provider_probe_required")
+    if os.geteuid() == 0:
+        raise ri.Blocked("unprivileged_host_user_required")
+    if (
+        not math.isfinite(args.deadline_seconds)
+        or not CLEANUP_RESERVE < args.deadline_seconds <= 150
+    ):
+        raise ri.Blocked("deadline_out_of_range")
+    profile = pc.LocalProviderProfile(
+        host="127.0.0.1", port=PORTS["server"], model_alias=args.model_alias
+    )
+    if not (
+        128 <= args.ctx_size <= 32768
+        and 1 <= args.threads <= 64
+        and 0 <= args.seed <= 2**32 - 2
+        and 1 <= args.max_tokens <= 512
+    ):
+        raise ri.Blocked("profile_out_of_range")
+    assets = result.setdefault("assets", {})
+    pins = {
+        role: iso._pin(
+            role,
+            getattr(args, role),
+            getattr(args, role + "_sha256"),
+            deadline,
+            received,
+            stack,
+            assets.setdefault(role, {}),
+        )
+        for role in TARGETS
+    }
+    server, model, codex = (pins[role][0] for role in TARGETS)
+    mode = os.fstat(codex).st_mode
+    if not mode & 0o111 or mode & 0o6000:
+        raise ri.Blocked("codex_not_safe_executable")
+    if os.pread(model, 4, 0) != b"GGUF":
+        raise ri.Blocked("model_gguf_magic_missing")
+    inference = li.InferenceProfile(
+        iso.MODEL,
+        args.model_sha256,
+        server_path=iso.SERVER,
+        server_sha256=args.server_sha256,
+        model_alias=args.model_alias,
+        ctx_size=args.ctx_size,
+        threads=args.threads,
+        n_gpu_layers=0,
+        device="none",
+        port=PORTS["server"],
+        seed=args.seed,
+        max_tokens=args.max_tokens,
+    )
+    stdlib, server_mounts = iso._runtime(args.server, server, deadline, received)
+    codex_stdlib, codex_mounts, vendor = harness._runtime("codex", codex, deadline, received, stack)
+    if stdlib != codex_stdlib or any(
+        server_mounts[key] != codex_mounts[key]
+        for key in server_mounts.keys() & codex_mounts.keys()
+    ):
+        raise ri.Blocked("sandbox_runtime_mount_conflict")
+    mounts = server_mounts | codex_mounts
+    if vendor is None or "/usr/bin/codex" in mounts:
+        raise ri.Blocked("codex_runtime_mount_invalid")
+    bundle, bundle_sha256 = harness._bundle(stack, evidence, files=BUNDLE)
+    config_toml = pc.render_codex_config(profile)
+    raw["codex.config.toml"] = config_toml.encode()
+    evidence.publish("host-sentinel", os.urandom(32))
+    codex_usr = os.dup(codex)
+    stack.callback(os.close, codex_usr)
+    config = {
+        "kind": "codex",
+        "env": harness.ROLE_ENV,
+        "ports": PORTS,
+        "alias": profile.model_alias,
+        "deadline": deadline,
+        "provider_config": config_toml,
+        "hidden": harness._hidden(evidence),
+        "runtime_ro": ["/worker.zip", str(stdlib), str(harness.CODEX_RUNTIME), *sorted(mounts)],
+        "host_namespaces": {
+            key: os.stat(f"/proc/self/ns/{entry}").st_ino
+            for key, entry in isolation.PROC_NS_NAMES.items()
+        },
+        "asset_identities": {
+            **{target: list(pins[role][1]) for role, target in TARGETS.items()},
+            "/usr/bin/codex": list(pins["codex"][1]),
+        },
+        "argv": {
+            "server": li.build_server_argv(inference)
+            + ["--jinja", "--no-ui-mcp-proxy", "--n-predict", str(args.max_tokens)],
+            "codex": [CODEX, "app-server", "--listen", f"ws://127.0.0.1:{PORTS['codex']}"],
+        },
+    }
+    argv = harness._command(
+        config,
+        codex,
+        bundle,
+        (stdlib, mounts, vendor),
+        extra_binds=((server, iso.SERVER), (model, iso.MODEL), (codex_usr, "/usr/bin/codex")),
+        worker="_isolated_codex_provider_worker",
+    )
+    raw["launch.json"] = ri._json(
+        {
+            "launcher_argv": argv,
+            "launcher_env_allowlist": ri.ENV,
+            "config": config,
+            "worker_bundle_sha256": bundle_sha256,
+            "private_storage": "namespace_tmpfs_only",
+        }
+    )
+    return config, argv, (server, model, codex, codex_usr, vendor, bundle), pins
+
+
+def _decode(data, raw, result):
+    events = result.setdefault("events", {})
+    for line in data.splitlines():
+        try:
+            row = json.loads(line)
+            kind = row["event"]
+            if kind == "artifact":
+                name = row["name"]
+                if not ARTIFACT.fullmatch(name) or name in raw:
+                    raise Failed("invalid_or_duplicate_worker_artifact")
+                raw[name] = base64.b64decode(row["base64"], validate=True)
+            else:
+                events.setdefault(kind, []).append(row)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise Failed(f"invalid_worker_event:{exc}") from exc
+    for kind in (
+        "isolation",
+        "cleanup",
+        "initialize",
+        "thread",
+        "turn",
+        "assistant",
+        "observed",
+        "error",
+    ):
+        rows = events.get(kind, [])
+        if len(rows) > 1:
+            raise Failed(f"duplicate_worker_event:{kind}")
+        if rows:
+            result[kind] = rows[0].get("facts", rows[0])
+    for row in events.get("response", []):
+        try:
+            row["body_json"] = json.loads(raw.get(f"{row['label']}.body.bin", b""))
+        except (ValueError, UnicodeError):
+            pass
+
+
+def _assess(config, raw, result, issue):
+    provider._check_cleanup(result, raw)
+    if issue is not None:
+        raise ri.Blocked(str(issue))
+    if error := result.get("error"):
+        error_reason = error["reason"]
+        if error_reason == "codex_assistant_output_not_ok":
+            raise Failed(error_reason)
+        raise ri.Blocked(error_reason)
+    if result["launcher_cleanup"].get("returncode") != 0:
+        raise ri.Blocked("sandbox_setup_or_worker_failed")
+    if not result.get("isolation") or not isolation_ok(result["isolation"], config):
+        raise ri.Blocked("sandbox_attestation_missing_or_invalid")
+    if not result.get("observed") or set(result.get("cleanup", {}).get("roles", {})) != set(PORTS):
+        raise Failed("probe_observation_missing")
+    events = result["events"]
+    listeners = [(row["role"], row["host"], row["port"]) for row in events.get("listening", [])]
+    if sorted(listeners) != [(role, "127.0.0.1", port) for role, port in sorted(PORTS.items())]:
+        raise Failed("listener_evidence_missing")
+    requests, responses = events.get("request", []), events.get("response", [])
+    labels = [row["label"] for row in requests]
+    if (
+        len(labels) < 2
+        or labels[-1] != "models"
+        or labels[:-1] != [f"health-{i:02}" for i in range(len(labels) - 1)]
+        or labels != [row["label"] for row in responses if row.get("complete") is True]
+        or len(requests) != len(responses)
+    ):
+        raise Failed("http_evidence_missing")
+    provider._check_wire(requests, responses, raw)
+    for req, response in zip(requests, responses, strict=True):
+        label = req["label"]
+        path = "/v1/models" if label == "models" else "/health"
+        if (req["method"], req["path"], req["role"]) != ("GET", path, "server"):
+            raise Failed("http_probe_route_invalid")
+        if label in labels[-2:]:
+            try:
+                preliminary(
+                    path.rsplit("/", 1)[-1], response["status"], raw[f"{label}.body.bin"], config
+                )
+            except (ProbeError, ValueError) as exc:
+                raise Failed("http_readiness_evidence_invalid") from exc
+        elif response["status"] != 503:
+            raise Failed("http_readiness_retry_invalid")
+    thread, turn, answer = (result.get(key, {}) for key in ("thread", "turn", "assistant"))
+    if (
+        not result.get("initialize", {}).get("user_agent")
+        or not raw.get("ws.tx.bin")
+        or not raw.get("ws.rx.bin")
+        or thread.get("model") != config["alias"]
+        or thread.get("provider") != "local"
+        or answer.get("output") != "OK"
+        or thread.get("thread_id") != turn.get("thread_id")
+        or thread.get("thread_id") != answer.get("thread_id")
+        or turn.get("turn_id") != answer.get("turn_id")
+    ):
+        raise Failed("codex_wire_or_identity_evidence_invalid")
+    try:
+        for key in ("thread_id", "turn_id", "message_id", "user_message_id"):
+            checked_id(answer.get(key))
+    except ProbeError as exc:
+        raise Failed("codex_identity_evidence_missing") from exc
+
+
+def _run(args, stack, evidence, result, raw, received, started):
+    deadline = started + args.deadline_seconds - CLEANUP_RESERVE
+    config, argv, fds, pins = _prepare(args, stack, evidence, result, raw, deadline, received)
+    for role, (fd, identity) in pins.items():
+        if ri._identity(os.fstat(fd)) != identity:
+            raise ri.Blocked(f"{role}_changed_before_launch")
+    issue = None
+    with selectors.DefaultSelector() as selector:
+        launcher = Launcher(selector)
+        try:
+            ri._remaining(deadline, received)
+            launcher.start(argv, fds)
+            launcher.collect(deadline + 1.25, received)
+        except (OSError, ri.Blocked, iso.Failed) as exc:
+            issue = exc
+        finally:
+            try:
+                if launcher.proc is not None:
+                    result["launcher_cleanup"] = launcher.cleanup()
+            finally:
+                raw["sandbox.events.jsonl"] = bytes(launcher.data["stdout"])
+                raw["sandbox.stderr.bin"] = bytes(launcher.data["stderr"])
+                result["launcher_byte_counts"] = launcher.counts
+    if launcher.proc is None:
+        raise ri.Blocked(f"sandbox_launch_failed:{issue}")
+    if not result["launcher_cleanup"]["ok"]:
+        raise Failed("launcher_cleanup_unconfirmed")
+    if (
+        launcher.counts["stdout"] > launcher.control_limit
+        or launcher.counts["stderr"] > ri.STREAM_LIMIT
+    ):
+        raise Failed("sandbox_stream_incomplete")
+    _decode(raw["sandbox.events.jsonl"], raw, result)
+    for role, (fd, identity) in pins.items():
+        if ri._identity(os.fstat(fd)) != identity:
+            raise Failed(f"{role}_changed_during_run")
+    _assess(config, raw, result, issue)
+    ri._remaining(started + args.deadline_seconds, received)
+
+
+def _parser():
+    parser = ri.Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--allow-codex-provider-probe", action="store_true")
+    for role in TARGETS:
+        parser.add_argument(f"--{role}", required=True)
+        parser.add_argument(f"--{role}-sha256")
+    parser.add_argument("--model-alias", default="local-model")
+    parser.add_argument("--ctx-size", type=int, default=4096)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--deadline-seconds", type=float, default=90)
+    parser.add_argument("--max-tokens", type=int, default=64)
+    parser.add_argument("--evidence-dir", required=True)
+    return parser
+
+
+def _next_step(reason):
+    if "cleanup" in reason:
+        return (
+            "Inspect lifecycle.json and confirm namespace and launcher teardown before another run."
+        )
+    if any(word in reason for word in ("sha256", "regular", "absolute", "allow")):
+        return "Supply explicit CLI authorization and independently verify the three pinned files."
+    if any(word in reason for word in ("sandbox", "runtime", "unprivileged")):
+        return "Inspect sandbox.stderr.bin and the namespace/runtime requirements before retrying."
+    if reason.startswith(("health", "models", "server")):
+        return "Inspect llama-server logs and raw HTTP readiness replies for the pinned model."
+    return (
+        "Inspect raw WS bytes and both service logs for config/authentication, model catalog, "
+        "Responses compatibility, and the observed terminal reply before retrying."
+    )
+
+
+def main(argv=None):
+    started = time.monotonic()
+    result = dict(
+        ri.MARKERS, verdict="BLOCKED", reason=None, result_path=None, started_at=ri._now()
+    )
+    raw = {}
+    with ExitStack() as stack, ri._interrupts() as received:
+        evidence = None
+        try:
+            args = _parser().parse_args(argv)
+            evidence = harness.Evidence(args.evidence_dir, stack)
+            result.update(
+                result_path=str(evidence.path / "RESULT.json"),
+                deadline_seconds=args.deadline_seconds,
+                max_tokens=args.max_tokens,
+                model_alias=args.model_alias,
+            )
+            _run(args, stack, evidence, result, raw, received, started)
+            result.update(verdict="PASS", reason="isolated_codex_responses_reply_observed")
+        except (Failed, harness.Failed) as exc:
+            result.update(verdict="FAIL", reason=str(exc))
+        except (ri.Blocked, OSError, subprocess.TimeoutExpired) as exc:
+            result.update(reason=str(exc))
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            result.update(reason=f"invalid_input_or_evidence:{exc}")
+        if result["verdict"] != "PASS":
+            result["next_step"] = _next_step(result["reason"])
+        result["finished_at"] = ri._now()
+        if evidence is not None:
+            try:
+                raw["lifecycle.json"] = ri._json(
+                    {
+                        key: result.get(key)
+                        for key in ("events", "cleanup", "launcher_cleanup", "launcher_byte_counts")
+                    }
+                )
+                result["raw_files"] = {
+                    f"raw/{name}": evidence.publish(name, data, raw=True)
+                    for name, data in sorted(raw.items())
+                }
+                evidence.publish(
+                    "SUMMARY.md",
+                    (
+                        "# Isolated Codex Responses provider diagnostic\n\n"
+                        f"Verdict **{result['verdict']}**\n\n"
+                        f"Reason {json.dumps(result['reason'], ensure_ascii=True)}\n\n"
+                        f"{result.get('next_step', 'Exact assistant output observed.')}\n\n"
+                        "diagnostic=true, formal=false, synthetic=true\n"
+                    ).encode(),
+                )
+                evidence.publish("RESULT.json", ri._json(result))
+                evidence.verify()
+            except (OSError, ValueError) as exc:
+                result.update(
+                    verdict="FAIL", reason=f"evidence_publish_failed:{exc}", result_path=None
+                )
+    print(
+        json.dumps(
+            {k: result[k] for k in (*ri.MARKERS, "verdict", "reason", "result_path")},
+            sort_keys=True,
+        )
+    )
+    return EXIT[result["verdict"]]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

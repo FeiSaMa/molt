@@ -174,3 +174,17 @@ prompt 或工具，不满足正式 C-1 隔离要求。`run.py` 保持固定 `BLO
 尚不存在的 `--evidence-dir`。启动器在同一非特权隔离沙箱中运行 CPU-only llama-server
 和 OpenCode 2.6.4，使用独立 HOME、XDG 和 TMP。所有探针请求都在私有回环上完成。
 证据写入 `raw/`、`RESULT.json`、`SUMMARY.md`。即使诊断 PASS，`run.py` 仍固定 BLOCKED。
+
+### Codex Responses 接线诊断
+
+运行 `python -m tools.c1_equivalent.real_codex_provider_probe --help` 查看参数。需要显式传入
+`--allow-codex-provider-probe`、`--server`、`--model`、`--codex` 的普通文件绝对路径及各自
+SHA-256，并指定仓库外已有父目录下的新 `--evidence-dir`。同一非特权沙箱仅开放私有回环，
+运行 CPU-only llama-server 和使用私有 `CODEX_HOME` 的 Codex app-server。通过 `/v1/responses`
+配置和公开 WebSocket API 校验一轮固定提示，要求最终助手文本严格等于 `OK`。
+
+`RESULT.json`、`SUMMARY.md` 和 `raw/` 均为诊断材料。原始字节覆盖健康、模型列表与探针
+WebSocket 收发，不包含 Codex 与 llama-server 之间的抓包。协议或前置条件未确认时返回
+`BLOCKED`（退出 3），非 `OK` 或清场未确认时返回 `FAIL`（退出 1）。`run.py` 仍固定 `BLOCKED`。
+真实 pytest 默认跳过。另获授权后，设置 `MOLT_C1_EQUIV_CODEX_PROVIDER_PROBE=1` 及
+`MOLT_C1_EQUIV_{SERVER,MODEL,CODEX}` 和对应的 `_SHA256` 环境变量。

@@ -1,0 +1,422 @@
+"""Exercise the real supervisor and loopback protocol with synthetic services."""
+
+import hashlib
+import json
+import os
+import socket
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from tools.c1_equivalent import real_codex_provider_probe as probe
+from tools.c1_equivalent._isolated_codex_provider_worker import parse_codex_event
+from tools.c1_equivalent._isolated_inference_worker import ProbeError
+
+FAKE_SERVICE = r"""
+import json
+import os
+import struct
+import sys
+import time
+import tomllib
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, REPO)
+from tools.c1_equivalent.ws_transport import websocket_accept_key
+
+mode = MODE
+role, port = sys.argv[1:3]
+if role == 'server' and mode == 'early' or role == 'codex' and mode == 'codex-early':
+    print('startup refused', file=sys.stderr)
+    sys.exit(23)
+if role == 'codex':
+    cfg = tomllib.loads((Path(os.environ['CODEX_HOME']) / 'config.toml').read_text())
+    assert cfg['model'] == 'demo' and cfg['model_provider'] == 'local'
+    assert cfg['model_providers']['local']['base_url'] == f'http://127.0.0.1:{sys.argv[3]}/v1'
+    assert cfg['model_providers']['local']['wire_api'] == 'responses'
+    assert not (Path(os.environ['CODEX_HOME']) / 'auth.json').exists()
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def data(self, obj):
+        raw = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def frame(self, obj, opcode=0x81):
+        raw = json.dumps(obj).encode() if isinstance(obj, dict) else obj
+        if len(raw) < 126:
+            return bytes((opcode, len(raw))) + raw
+        return bytes((opcode, 126)) + struct.pack('!H', len(raw)) + raw
+
+    def rpc(self, method, request_id=None):
+        first, length = self.rfile.read(2)
+        assert first == 0x81 and length & 128
+        length &= 127
+        if length == 126:
+            length = struct.unpack('!H', self.rfile.read(2))[0]
+        mask = self.rfile.read(4)
+        raw = self.rfile.read(length)
+        req = json.loads(bytes(x ^ mask[i % 4] for i, x in enumerate(raw)))
+        assert req['method'] == method and req.get('id') == request_id, req
+        return req.get('params')
+
+    def do_POST(self):
+        assert role == 'server' and self.path == '/v1/responses'
+        req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        assert req == {'model': 'demo', 'input': 'Reply with exactly: OK'}
+        self.data({'output_text': ' OK ' if mode == 'wrong' else 'OK'})
+
+    def do_GET(self):
+        if role == 'server':
+            if self.path == '/health':
+                self.data({'status': 'bad' if mode == 'health' else 'ok'})
+            elif self.path == '/v1/models':
+                self.data({'data': [{'id': 'wrong' if mode == 'alias' else 'demo'}]})
+            return
+        assert self.path == '/'
+        if mode == 'bad-ws':
+            self.send_error(404)
+            return
+        self.send_response(101)
+        self.send_header('Upgrade', 'websocket')
+        self.send_header('Connection', 'Upgrade')
+        self.send_header('Sec-WebSocket-Accept', websocket_accept_key(self.headers['Sec-WebSocket-Key']))
+        self.end_headers()
+        self.rpc('initialize', 1)
+        self.wfile.write(self.frame({'id': 1, 'result': {'userAgent': 'codex/0.179.0 fake'}}))
+        self.rpc('initialized')
+        self.wfile.write(self.frame({'method': 'configWarning', 'params': {
+            'summary': 'Codex could not find bubblewrap on PATH.', 'details': None},
+            'emittedAtMs': 1797940671786}))
+        self.wfile.write(self.frame({'method': 'remoteControl/status/changed', 'params': {
+            'status': 'disabled', 'serverName': 'sandbox', 'installationId': 'synthetic',
+            'environmentId': None}, 'emittedAtMs': 1797940671786}))
+        params = self.rpc('thread/start', 2)
+        assert (params['model'], params['modelProvider'], params['sandbox'], params['approvalPolicy']) == (
+            'demo', 'local', 'read-only', 'never')
+        if mode == 'rpc-error':
+            self.wfile.write(self.frame({'id': 2, 'error': {'code': -32000, 'message': 'requires auth'}}))
+            return
+        thread = {'id': 'th1', 'modelProvider': 'local', 'turns': []}
+        self.wfile.write(self.frame({'id': 2, 'result': {'thread': thread,
+            'model': 'wrong' if mode == 'wrong-thread-model' else 'demo', 'modelProvider': 'local'}}))
+        if mode == 'wrong-thread-model':
+            return
+        params = self.rpc('turn/start', 3)
+        assert params == {'threadId': 'th1', 'input': [
+            {'type': 'text', 'text': 'Reply with exactly: OK', 'text_elements': []}]}
+        start = {'id': 'turn1', 'status': 'inProgress', 'error': None, 'items': []}
+        done = {**start, 'status': 'completed'}
+        result = self.frame({'id': 3, 'result': {'turn': start}})
+        self.wfile.write(result)
+        if mode == 'timeout':
+            time.sleep(10)
+            return
+        provider = HTTPConnection('127.0.0.1', int(sys.argv[3]), timeout=2)
+        try:
+            provider.request('POST', '/v1/responses', json.dumps({
+                'model': cfg['model'], 'input': params['input'][0]['text']}))
+            reply = provider.getresponse()
+            assert reply.status == 200
+            output = json.loads(reply.read())['output_text']
+        finally:
+            provider.close()
+        notice = {'method': 'turn/completed', 'emittedAtMs': 1797940671790, 'params': {'threadId': 'th1',
+            'turn': {**done, 'id': 'other' if mode == 'wrong-turn' else 'turn1'}}}
+        # Send a fragmented notification to exercise the production assembler.
+        raw = json.dumps(notice).encode()
+        self.wfile.write(self.frame(raw[:20], opcode=0x01) + self.frame(raw[20:], opcode=0x80))
+        if mode == 'wrong-turn':
+            return
+        assert self.rpc('thread/read', 4) == {'threadId': 'th1', 'includeTurns': True}
+        done['items'] = [
+            {'type': 'userMessage', 'id': 'user1', 'content': params['input']},
+            {'type': 'agentMessage', 'id': 'msg1', 'text': output,
+             'phase': 'final_answer'},
+        ]
+        if mode == 'missing-id':
+            del done['items'][-1]['id']
+        self.wfile.write(self.frame({'id': 4, 'result': {'thread': {**thread, 'turns': [done]}}}))
+
+HTTPServer(('127.0.0.1', int(port)), Handler).serve_forever()
+"""
+
+# Replace isolation setup in the worker only. Both executable groups, HTTP sockets,
+# wire capture, deadline, cleanup and the outer supervisor use their real logic.
+FAKE_SANDBOX = r"""
+import json
+import sys
+import time
+from pathlib import Path
+
+repo, root, binary, mode, config = sys.argv[1:]
+sys.path.insert(0, repo)
+from tools.c1_equivalent import _isolated_codex_provider_worker as w
+from tools.c1_equivalent import _isolated_provider_worker as shared
+from tools.c1_equivalent._isolated_harness_worker import PRIVATE_KEYS
+from tools.c1_equivalent.real_inference import _group_members
+
+c = json.loads(config)
+if mode == 'sandbox':
+    print('unshare: Operation not permitted', file=sys.stderr)
+    sys.exit(1)
+
+def attest(cfg):
+    facts = dict(pid=1, env=cfg['env'], caps_dropped=True, no_new_privs=True,
+                 read_only_assets=True, private_tmpfs=True, private_writable=True,
+                 private_modes=dict.fromkeys(PRIVATE_KEYS, 0o700), runtime_read_only=True,
+                 root_read_only=True, open_fds=[0, 1, 2], asset_identities=cfg['asset_identities'],
+                 namespaces={k: v + 1 for k, v in cfg['host_namespaces'].items()},
+                 hidden=dict.fromkeys(cfg['hidden'], True),
+                 links=[{'ifname': 'lo', 'flags': ['UP']}], routes=[])
+    w.emit('isolation', facts=facts)
+    cfg['env'] = dict(cfg['env'])
+    for key in PRIVATE_KEYS:
+        new = Path(root) / key
+        new.mkdir(mode=0o700)
+        cfg['env'][key] = str(new)
+
+w.attest = attest
+roles = []
+start = w.Services.start
+
+def start_proc(self, role):
+    service = start(self, role)
+    roles.append(service.proc.pid)
+    return service
+
+w.Services.start = start_proc
+shared._namespace_pids = lambda: sorted({pid for pgid in roles for pid in _group_members(pgid)})
+listeners = shared._listeners
+ports = set(c['ports'].values())
+shared._listeners = lambda: [row for row in listeners() if int(row.split()[1].split(':')[1], 16) in ports]
+for role in c['argv']:
+    c['argv'][role] = [binary, role, str(c['ports'][role]), str(c['ports']['server'])]
+if mode == 'timeout':
+    c['deadline'] = time.monotonic() + 1.5
+if mode == 'leak':
+    stop = w.Services.stop
+    def report(self):
+        facts = stop(self)
+        facts['remaining_pids'] = [999999]
+        return facts
+    w.Services.stop = report
+if mode == 'missing':
+    artifact = w._artifact
+    w._artifact = lambda name, data: None if name == 'ws.rx.bin' else artifact(name, data)
+sys.exit(w.main(c))
+"""
+
+
+def args_for(assets, path):
+    return [
+        "--evidence-dir",
+        str(path),
+        *(
+            arg
+            for role, (file, digest) in assets.items()
+            for arg in ("--" + role, str(file), "--" + role + "-sha256", digest)
+        ),
+    ]
+
+
+@pytest.fixture
+def launch(tmp_path, monkeypatch):
+    def run(mode="ok", *, allow=True, pin="ok", occupied=False):
+        fake = tmp_path / "fake"
+        fake.write_text(
+            f"#!{sys.executable} -B\n"
+            + FAKE_SERVICE.replace("MODE", repr(mode), 1).replace(
+                "REPO", repr(str(probe.ri.REPO)), 1
+            )
+        )
+        fake.chmod(0o700)
+        model = tmp_path / "model"
+        model.write_bytes(b"GGUFfake")
+        digest = hashlib.sha256(fake.read_bytes()).hexdigest()
+        assets = {
+            "server": (fake, digest),
+            "codex": (fake, digest),
+            "model": (model, hashlib.sha256(model.read_bytes()).hexdigest()),
+        }
+        if pin == "mismatch":
+            assets["codex"] = (fake, "0" * 64)
+        elif pin == "symlink":
+            link = tmp_path / "link"
+            link.symlink_to(fake)
+            assets["codex"] = (link, digest)
+        with socket.socket() as s1, socket.socket() as s2:
+            for sock in (s1, s2):
+                sock.bind(("127.0.0.1", 0))
+            ports = {"server": s1.getsockname()[1], "codex": s2.getsockname()[1]}
+        monkeypatch.setattr(probe, "PORTS", ports)
+        monkeypatch.setattr(probe.iso, "_runtime", lambda *a, **kw: (Path("/stdlib"), {}))
+
+        # Keep the real supervisor, but replace the namespaced launcher in offline tests.
+        def fake_runtime(_kind, _fd, _deadline, _received, stack):
+            fd = os.open(tmp_path, os.O_RDONLY)
+            stack.callback(os.close, fd)
+            return Path("/stdlib"), {}, fd
+
+        monkeypatch.setattr(probe.harness, "_runtime", fake_runtime)
+        monkeypatch.setattr(
+            probe.harness,
+            "_command",
+            lambda cfg, *a, **kw: [
+                sys.executable,
+                "-I",
+                "-B",
+                "-c",
+                FAKE_SANDBOX,
+                str(probe.ri.REPO),
+                str(tmp_path),
+                str(fake),
+                mode,
+                json.dumps(cfg),
+            ],
+        )
+        evidence = tmp_path / "evidence"
+        argv = args_for(assets, evidence) + ["--model-alias", "demo", "--deadline-seconds", "9"]
+        if allow:
+            argv += ["--allow-codex-provider-probe"]
+        if pin == "missing":
+            i = argv.index("--codex-sha256")
+            del argv[i : i + 2]
+        if occupied:
+            evidence.mkdir()
+            (evidence / "sentinel").write_text("keep")
+        rc = probe.main(argv)
+        if occupied:
+            return rc, None, evidence
+        return rc, json.loads((evidence / "RESULT.json").read_bytes()), evidence
+
+    return run
+
+
+def test_fake_provider_flow(launch):
+    rc, result, path = launch()
+    assert rc == 0, result
+    assert {key: result[key] for key in probe.ri.MARKERS} == probe.ri.MARKERS
+    assert result["thread"]["model"] == "demo"
+    assert result["assistant"] == {
+        "event": "assistant",
+        "thread_id": "th1",
+        "turn_id": "turn1",
+        "message_id": "msg1",
+        "user_message_id": "user1",
+        "output": "OK",
+    }
+    assert result["isolation"]["hidden"]["/dev/dri"]
+    assert result["cleanup"]["remaining_pids"] == result["cleanup"]["remaining_listeners"] == []
+    assert result["launcher_cleanup"]["ok"]
+    for receipt in result["cleanup"]["roles"].values():
+        assert receipt["signals_sent"] == ["SIGTERM"]
+    raw = path / "raw"
+    assert (raw / "ws.tx.bin").read_bytes().startswith(b"GET / HTTP/1.1\r\n")
+    assert (raw / "ws.rx.bin").read_bytes().startswith(b"HTTP/1.1 101")
+    assert b'"text": "OK"' in (raw / "ws.rx.bin").read_bytes()
+    assert b"POST /v1/responses" in (raw / "server.stderr.bin").read_bytes()
+    assert tomllib.loads((raw / "codex.config.toml").read_text())["model"] == "demo"
+    launch_config = json.loads((raw / "launch.json").read_bytes())["config"]
+    assert "/usr/bin/codex" in launch_config["asset_identities"]
+    assert "--device" in launch_config["argv"]["server"]
+    assert launch_config["argv"]["server"][-2:] == ["--n-predict", "64"]
+    for name, meta in result["raw_files"].items():
+        assert hashlib.sha256((path / name).read_bytes()).hexdigest() == meta["sha256"]
+    assert "formal=false" in (path / "SUMMARY.md").read_text()
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason", "exit_code", "artifact"),
+    [
+        ("sandbox", "sandbox_setup_or_worker_failed", 3, "sandbox.stderr.bin"),
+        ("early", "server_early_exit", 3, "server.stderr.bin"),
+        ("codex-early", "codex_early_exit", 3, "codex.stderr.bin"),
+        ("timeout", "deadline_exceeded", 3, "ws.rx.bin"),
+        ("health", "health_not_ok", 3, "health-00.rx.bin"),
+        ("alias", "models_alias_mismatch", 3, "models.rx.bin"),
+        ("bad-ws", "bad_status", 3, "ws.rx.bin"),
+        ("rpc-error", "codex_rpc_error:thread/start:-32000", 3, "ws.rx.bin"),
+        ("wrong-thread-model", "codex_thread_model_or_provider_mismatch", 3, "ws.rx.bin"),
+        ("wrong-turn", "codex_turn_completion_identity_mismatch", 3, "ws.rx.bin"),
+        ("missing-id", "invalid_session_or_message_id", 3, "ws.rx.bin"),
+        ("wrong", "codex_assistant_output_not_ok", 1, "ws.rx.bin"),
+        ("leak", "namespace_cleanup_unconfirmed", 1, "sandbox.events.jsonl"),
+        ("missing", "codex_wire_or_identity_evidence_invalid", 1, "ws.tx.bin"),
+    ],
+)
+def test_fail_closed(launch, mode, reason, exit_code, artifact):
+    rc, result, path = launch(mode)
+    assert rc == exit_code, result
+    assert reason in result["reason"]
+    assert result["next_step"] and result["launcher_cleanup"]["ok"]
+    assert (path / "raw" / artifact).exists()
+    if mode not in {"sandbox", "leak"}:
+        assert result["cleanup"]["ok"]
+    if mode == "wrong":
+        assert result["assistant"]["output"] == " OK "
+    if mode == "rpc-error":
+        assert b"requires auth" in (path / "raw" / artifact).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("allow", "pin", "reason"),
+    [
+        (False, "ok", "explicit_allow_codex_provider_probe_required"),
+        (True, "missing", "codex_sha256_required"),
+        (True, "mismatch", "codex_sha256_mismatch"),
+        (True, "symlink", "codex_not_regular"),
+    ],
+)
+def test_authorization_and_pins(launch, monkeypatch, allow, pin, reason):
+    monkeypatch.setenv("MOLT_C1_EQUIV_CODEX_PROVIDER_PROBE", "1")
+    rc, result, _ = launch(allow=allow, pin=pin)
+    assert rc == 3 and result["reason"] == reason
+    assert "launcher_cleanup" not in result
+
+
+def test_no_overwrite(launch):
+    rc, _, path = launch(occupied=True)
+    assert rc == 3
+    assert sorted(p.name for p in path.iterdir()) == ["sentinel"]
+    assert (path / "sentinel").read_text() == "keep"
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        b'{"id":1,"result":{},"emittedAtMs":10}',
+        b'{"id":1,"method":"request","emittedAtMs":10}',
+        b'{"method":"configWarning","emittedAtMs":true}',
+        b'{"method":"configWarning","emittedAtMs":-1}',
+    ],
+)
+def test_timestamp_only_allowed_on_notifications(wire):
+    with pytest.raises(ProbeError, match="codex_notification_timestamp_invalid"):
+        parse_codex_event(wire)
+
+
+@pytest.mark.skipif(
+    os.environ.get("MOLT_C1_EQUIV_CODEX_PROVIDER_PROBE") != "1",
+    reason="real Codex provider probe opt-in",
+)
+def test_real_codex_provider_opt_in(tmp_path):
+    assets = {}
+    for role in probe.TARGETS:
+        prefix = f"MOLT_C1_EQUIV_{role.upper()}"
+        assets[role] = (os.environ[prefix], os.environ[prefix + "_SHA256"])
+    path = tmp_path / "real"
+    rc = probe.main(
+        args_for(assets, path) + ["--allow-codex-provider-probe", "--deadline-seconds", "120"]
+    )
+    result = json.loads((path / "RESULT.json").read_bytes())
+    assert rc == 0, result
+    assert result["assistant"]["output"] == "OK"
