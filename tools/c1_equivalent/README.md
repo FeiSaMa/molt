@@ -68,7 +68,22 @@ C1-IA/1 隔离见证原生接入证据的 P1 离线骨架。详见
   spawn/probe/cleanup 供单测；`record_supervisor_evidence` 将事实写入 `EvidenceWriter`（缺回执
   拒绝、非 PASS 记 violation）。未运行真实 harness/模型/CLI/kernel/root，不是证据，C-1 仍 unmet。
 
-本目录不实现真实 harness 执行、真实本地模型运行或正式矩阵；合成的 `synthetic` 夹具仅用于测试 verifier。
+真实本地推理校准入口为 `python -m tools.c1_equivalent.real_inference`。仅在实际候选和本地执行获准后使用。
+
+```bash
+python -m tools.c1_equivalent.real_inference --allow-real-inference \
+  --server /absolute/llama-server --server-sha256 "$SERVER_SHA256" \
+  --model /absolute/model.gguf --model-sha256 "$MODEL_SHA256" \
+  --model-alias local-model --ctx-size 4096 --threads 4 --seed 0 \
+  --deadline-seconds 120 --max-tokens 64 --evidence-dir /tmp/new-calibration
+```
+
+默认自动选择回环端口，Linux `/proc` 用于核对监听归属及清场。期限涵盖摘要核验、启动和 HTTP 探测，
+清场另有固定宽限。新目录的父目录须已存在且路径不含符号链接。原始 HTTP 字节、有限日志和清场事实
+写入证据目录，结果标记为 `diagnostic=true, formal=false, synthetic=true`。校准无完整隔离或资源隔离，
+仅对已信任的候选使用。该入口未接入 harness 或正式矩阵，`run.py` 仍固定返回 `BLOCKED`。
+真实校准测试默认跳过，由 `MOLT_C1_EQUIV_REAL_INFERENCE=1` 与 `MOLT_C1_EQUIV_SERVER`、
+`MOLT_C1_EQUIV_SERVER_SHA256`、`MOLT_C1_EQUIV_MODEL`、`MOLT_C1_EQUIV_MODEL_SHA256` 启用。
 P2/P2b 的 opt-in 探测测试由 `MOLT_C1_EQUIV_ISOLATION=1` 控制，默认 skip。
 - `mcp_server.py` / `tool_receiver.py`：S4 离线 stdio MCP 与独立 receiver 骨架——纯 newline-delimited
   JSON-RPC 2.0（initialize → initialized → tools/list → tools/call、未知方法 -32601、无效参数
