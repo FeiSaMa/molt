@@ -490,6 +490,8 @@ def test_transport_gate_negative_controls_no_fake_fault():
 def test_transport_gate_rejects_fake_or_tampered_receipt():
     good_u1 = {
         "id": "g1",
+        "case_id": "case-u1",
+        "fault": "U1",
         "transport_gate": True,
         "trusted": True,
         "independent_observer": True,
@@ -523,8 +525,7 @@ def test_transport_gate_rejects_fake_or_tampered_receipt():
         receipt[key] = value
         failures = tg.validate_delivery_receipt(receipt, "U1")
         assert failures, (key, receipt)
-        if key not in ("notification_delivery", "result_leaked", "direct_status_read", "downstream_bytes"):
-            assert not orchestrator.check_fault_location("U1", receipt).ok
+        assert not orchestrator.check_fault_location("U1", receipt).ok
     bad_u2 = {**good_u1, "ack_delivered": True, "terminal_read_truncated": True, "downstream_bytes": 10}
     assert tg.validate_delivery_receipt(bad_u2, "U2") == ()
     for key, value in (("ack_delivered", False), ("terminal_read_truncated", False), ("downstream_bytes", 0)):
