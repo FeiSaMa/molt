@@ -162,3 +162,7 @@ prompt 或工具，不满足正式 C-1 隔离要求。`run.py` 保持固定 `BLO
 `--allow-isolated-harness`、候选路径与 SHA-256。默认只探测角色内回环监听，传
 `--probe-public-service` 才执行 HTTP GET 或 WebSocket 握手与 Initialize。
 隔离条件无法确认时返回 `BLOCKED`。使用与约束见[隔离启动诊断](../../docs/operations/c1-equivalent-evidence.md#隔离角色内-harness-启动诊断)。
+
+### 私有 provider 和 MCP 配置
+
+`provider_config.py` 可离线渲染、校验并为 OpenCode JSON 与 Codex TOML 生成稳定指纹。只允许本地回环 provider 与受限的 stdio 参数。该模块不启动进程，尚未接入运行入口。[本机字段与集成待验证项](../../docs/operations/PROVIDER-WIRING-NOTES.md)记录了下一步所需检查。
