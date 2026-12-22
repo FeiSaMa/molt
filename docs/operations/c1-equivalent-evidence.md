@@ -430,3 +430,19 @@ PYTHONDONTWRITEBYTECODE=1 python -m tools.c1_equivalent.real_inference_isolated 
 `PASS`、`FAIL` 和 `BLOCKED` 分别返回 0、1、3，结论见 `RESULT.json`。证据固定为 `diagnostic=true, formal=false, synthetic=true`。正式入口 `run.py` 保持 `BLOCKED`。2026 年 12 月 22 日在本机使用 Vulkan 发行包的 `llama-server` 和 Qwen 3.5 9B Q4_K_M 完成一次 CPU-only 隔离校准，通过三项 HTTP 检查和进程清理。该结果仅覆盖当时的本机候选和环境。
 
 默认 pytest 使用假进程。真实测试需设置 `MOLT_C1_EQUIV_ISOLATED_INFERENCE=1`，并提供 `MOLT_C1_ISOLATED_SERVER`、`MOLT_C1_ISOLATED_SERVER_SHA256`、`MOLT_C1_ISOLATED_MODEL` 和 `MOLT_C1_ISOLATED_MODEL_SHA256`。
+
+## 隔离角色内 harness 启动诊断
+
+在 Arch Linux x86_64 上，用独立核定的绝对路径和 SHA-256 启动一次诊断。证据目录须为仓库外的新目录，父目录须已存在。宿主须支持非特权 user namespace、`bwrap`、`unshare`、`ip`、`readelf` 和系统 Python。
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m tools.c1_equivalent.real_harness_isolated \
+  --allow-isolated-harness --harness-kind opencode --binary "$BINARY" --binary-sha256 "$SHA256" \
+  --deadline-seconds 8 --probe-public-service --evidence-dir "$NEW_EVIDENCE_DIR"
+```
+
+可选 `--harness-kind codex`，其 `/opt/openai-codex` 运行时只读挂载。角色只允许 `lo`，没有默认路由，使用私有 HOME、XDG、CODEX_HOME 和临时目录。探针验明隔离后才启动候选。默认只验证回环监听。启用公开探测后，OpenCode 的两个 GET 保存状态与原始响应，HTTP 4xx 仅证明收到响应。Codex 验证 RFC 6455 握手并调用 `initialize`，支持 0.179.0 省略 `jsonrpc` 的回包。全程无模型、prompt 或工具调用。
+
+`RESULT.json`、`SUMMARY.md` 与 `raw/` 仅用于诊断，固定为 `diagnostic=true, formal=false, synthetic=true`。观测和清场都得到确认才返回 0，发现清场问题返回 1，前置条件或观测不足返回 3。`run.py` 保持 `BLOCKED`。默认测试用假进程，真实测试还须设置 `MOLT_C1_EQUIV_ISOLATED_HARNESS=1` 与 `MOLT_C1_EQUIV_{OPENCODE,CODEX}_{BINARY,SHA256}`。
+
+2026 年 12 月 22 日，本机两次真实候选自测均在启动前被隔离验明拦截。验明误计了探针自身提前创建的 epoll FD。调整验明顺序后，以 `/usr/bin/true` 复测两套挂载布局，均通过隔离验明，随后按预期因假候选立即退出而返回 `BLOCKED`，无进程或监听残留。修正后未重跑真实候选。
