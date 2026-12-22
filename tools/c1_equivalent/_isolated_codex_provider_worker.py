@@ -1,0 +1,300 @@
+"""PID 1 for the isolated Codex Responses diagnostic."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import resource
+import signal
+import sys
+from contextlib import ExitStack
+from pathlib import Path
+
+from . import http_transport as http
+from . import ws_transport as ws
+from ._harness_wire import HOST, WireError, _strict_json
+from ._isolated_harness_worker import _artifact, attest
+from ._isolated_inference_worker import ProbeError, emit, preliminary
+from ._isolated_provider_worker import MAX_HEALTH, PROMPT, Client, Services, checked_id
+
+
+class CodexClient(Client):
+    # One bounded capture per direction includes handshake, frames and partial reads.
+    wire_limit = 256 * 1024
+
+    def __init__(self, services):
+        super().__init__(services, "codex")
+        self.pending = bytearray()
+        self.assembler = ws.MessageAssembler(max_bytes=self.wire_limit)
+        self.messages = iter(())
+        self.completed = []
+
+    def open(self, stack):
+        self.sent, self.received = self.capture("ws")
+        self.sock = stack.enter_context(self.connect())
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        self.send(self.sock, ws.build_handshake_request(HOST, self.port, "/", key), self.sent)
+        while self.read(self.sock, self.received):
+            try:
+                handshake = ws.verify_handshake_response(self.received, key)
+            except ws.WsError as exc:
+                if exc.code == "truncated":
+                    continue
+                raise
+            self.pending.extend(handshake.remaining)
+            return
+        raise ProbeError("websocket_handshake_eof")
+
+    def send_rpc(self, request):
+        self.send(
+            self.sock, ws.encode_client_frame(ws.OP_TEXT, ws.encode_rpc_message(request)), self.sent
+        )
+
+    def event(self):
+        while True:
+            self.check()
+            message = next(self.messages, None)
+            if message is None:
+                try:
+                    frame = ws.parse_server_frame(self.pending, max_bytes=self.wire_limit)
+                except ws.WsError as exc:
+                    if exc.code != "truncated":
+                        raise
+                    chunk = self.read(self.sock, self.received)
+                    if not chunk:
+                        raise ProbeError("websocket_response_eof") from exc
+                    self.pending.extend(chunk)
+                    continue
+                del self.pending[: frame.consumed]
+                self.messages = iter(self.assembler.feed(frame))
+            elif message.kind == "ping":
+                self.send(self.sock, ws.encode_client_frame(ws.OP_PONG, message.payload), self.sent)
+            elif message.kind == "text":
+                return parse_codex_event(message.payload)
+            elif message.kind != "pong":
+                raise ProbeError(f"unexpected_websocket_message:{message.kind}")
+
+    def notification(self, event):
+        if event.method == "error":
+            # The bounded wire capture retains the complete error payload.
+            details = obj(event.params, "error_notification")
+            if details.get("willRetry") is not True:
+                raise ProbeError("codex_error_notification")
+        if event.method == "turn/completed":
+            self.completed.append(obj(event.params, "turn_completed"))
+
+    def call(self, request):
+        self.send_rpc(request)
+        while True:
+            event = self.event()
+            if event.kind == "notification":
+                self.notification(event)
+                continue
+            if event.kind == "server_request":
+                raise ProbeError(f"unexpected_codex_server_request:{event.method}")
+            if type(event.id) is not int or event.id != request["id"]:
+                raise ProbeError(f"codex_rpc_response_id_mismatch:{request['method']}")
+            if event.error is not None:
+                raise ProbeError(f"codex_rpc_error:{request['method']}:{event.error['code']}")
+            return obj(event.result, request["method"])
+
+    def wait_turn(self, thread_id, turn_id):
+        while not self.completed:
+            event = self.event()
+            if event.kind != "notification":
+                raise ProbeError(f"unexpected_codex_event:{event.kind}:{event.method}")
+            self.notification(event)
+        if len(self.completed) != 1:
+            raise ProbeError("codex_duplicate_turn_completion")
+        notice = self.completed[0]
+        turn = obj(notice.get("turn"), "completed_turn")
+        if notice.get("threadId") != thread_id or turn.get("id") != turn_id:
+            raise ProbeError("codex_turn_completion_identity_mismatch")
+        if turn.get("status") != "completed" or turn.get("error") is not None:
+            raise ProbeError(f"codex_turn_terminal_error:{turn.get('status')}")
+
+
+def parse_codex_event(payload):
+    message = _strict_json(payload)
+    # Codex 0.179.0 adds this timestamp to unsolicited notifications. Keep
+    # the original frame in the wire capture and normalize only the envelope.
+    if isinstance(message, dict) and "emittedAtMs" in message:
+        timestamp = message["emittedAtMs"]
+        if (
+            "id" in message
+            or not isinstance(message.get("method"), str)
+            or type(timestamp) is not int
+            or timestamp < 0
+        ):
+            raise ProbeError("codex_notification_timestamp_invalid")
+        del message["emittedAtMs"]
+    return ws.parse_rpc_payload(message)
+
+
+def obj(value, label):
+    if not isinstance(value, dict):
+        raise ProbeError(f"codex_expected_object:{label}")
+    return value
+
+
+def inspect_turn(thread, thread_id, turn_id):
+    if thread.get("id") != thread_id or thread.get("modelProvider") != "local":
+        raise ProbeError("codex_thread_read_identity_mismatch")
+    turns = thread.get("turns")
+    if not isinstance(turns, list) or len(turns) != 1:
+        raise ProbeError("codex_thread_read_turns_missing_or_ambiguous")
+    turn = obj(turns[0], "read_turn")
+    if (
+        turn.get("id") != turn_id
+        or turn.get("status") != "completed"
+        or turn.get("error") is not None
+    ):
+        raise ProbeError("codex_thread_read_turn_mismatch")
+    items = turn.get("items")
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise ProbeError("codex_thread_read_items_missing")
+    prompts = [item for item in items if item.get("type") == "userMessage"]
+    if (
+        len(prompts) != 1
+        or not isinstance(content := prompts[0].get("content"), list)
+        or (
+            len(content) != 1
+            or obj(content[0], "user_content").get("type") != "text"
+            or content[0].get("text") != PROMPT
+        )
+    ):
+        raise ProbeError("codex_user_message_mismatch")
+    answers = [
+        item
+        for item in items
+        if item.get("type") == "agentMessage" and item.get("phase") != "commentary"
+    ]
+    if len(answers) != 1 or answers[0].get("phase") not in (None, "final_answer"):
+        raise ProbeError("codex_final_message_missing_or_ambiguous")
+    answer = answers[0]
+    message_id = checked_id(answer.get("id"))
+    user_message_id = checked_id(prompts[0].get("id"))
+    if message_id == user_message_id or not isinstance(answer.get("text"), str):
+        raise ProbeError("codex_assistant_message_invalid")
+    return {
+        "thread_id": thread_id,
+        "turn_id": turn_id,
+        "message_id": message_id,
+        "user_message_id": user_message_id,
+        "output": answer["text"],
+    }
+
+
+def flow(services, server, codex):
+    config = services.config
+    for attempt in range(MAX_HEALTH):
+        reply = server.call(f"health-{attempt:02}", "GET", "/health")
+        if reply.status != 503:
+            preliminary("health", reply.status, reply.body, config)
+            break
+        services.pause(min(2.0, 0.25 * (attempt + 1)))
+    else:
+        raise ProbeError("health_stayed_unavailable")
+    reply = server.call("models", "GET", "/v1/models")
+    preliminary("models", reply.status, reply.body, config)
+    services.start("codex")
+    services.ready("codex")
+    with ExitStack() as stack:
+        codex.open(stack)
+        init = codex.call(ws.build_initialize_request(1))
+        if not isinstance(init.get("userAgent"), str) or not init["userAgent"].strip():
+            raise ProbeError("codex_initialize_user_agent_missing")
+        emit("initialize", user_agent=init["userAgent"])
+        codex.send_rpc(ws.build_initialized_notification())
+        started = codex.call(
+            ws.build_thread_start_request(
+                2,
+                {
+                    "model": config["alias"],
+                    "modelProvider": "local",
+                    "cwd": config["env"]["HOME"],
+                    "approvalPolicy": "never",
+                    "sandbox": "read-only",
+                },
+            )
+        )
+        thread = obj(started.get("thread"), "started_thread")
+        thread_id = checked_id(thread.get("id"))
+        emit(
+            "thread",
+            thread_id=thread_id,
+            model=started.get("model"),
+            provider=started.get("modelProvider"),
+        )
+        if (
+            started.get("model") != config["alias"]
+            or started.get("modelProvider") != "local"
+            or thread.get("modelProvider") != "local"
+        ):
+            raise ProbeError("codex_thread_model_or_provider_mismatch")
+        request = ws.build_turn_start_request(3, thread_id, PROMPT)
+        request["params"]["input"][0]["text_elements"] = []
+        turn = obj(codex.call(request).get("turn"), "started_turn")
+        turn_id = checked_id(turn.get("id"))
+        emit("turn", thread_id=thread_id, turn_id=turn_id, status=turn.get("status"))
+        if turn.get("status") not in ("inProgress", "completed") or turn.get("error") is not None:
+            raise ProbeError("codex_turn_start_status_invalid")
+        codex.wait_turn(thread_id, turn_id)
+        read = codex.call(ws.build_thread_read_request(4, thread_id))
+        answer = inspect_turn(obj(read.get("thread"), "read_thread"), thread_id, turn_id)
+        emit("assistant", **answer)
+        if answer["output"] != "OK":
+            raise ProbeError("codex_assistant_output_not_ok")
+
+
+def main(config):
+    interrupted = []
+
+    def interrupt(signum, _frame):
+        if not interrupted:
+            interrupted.append(signum)
+            config["deadline"] = 0
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, interrupt)
+    reason = None
+    with ExitStack() as stack:
+        services = Services(config, stack)
+        server, codex = Client(services, "server"), CodexClient(services)
+        try:
+            attest(config)
+            os.umask(0o077)
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            with (Path(config["env"]["CODEX_HOME"]) / "config.toml").open("xb") as stream:
+                stream.write(config["provider_config"].encode())
+            services.start("server")
+            services.ready("server")
+            flow(services, server, codex)
+            services.check()
+            if not all(services.listener(role) for role in config["ports"]):
+                raise ProbeError("service_listener_disappeared")
+            emit("observed")
+        except TimeoutError:
+            reason = "deadline_exceeded"
+        except (ValueError, OSError, ProbeError, WireError, http.HttpError, ws.WsError) as exc:
+            reason = str(exc)
+        finally:
+            try:
+                emit("cleanup", facts=services.stop())
+            finally:
+                for name, service in services.roles.items():
+                    for stream, data in service.streams.items():
+                        _artifact(f"{name}.{stream}.bin", data)
+                for client in (server, codex):
+                    for name, data in client.evidence.items():
+                        _artifact(name, data)
+    if interrupted:
+        reason = f"interrupted:{signal.Signals(interrupted[0]).name}"
+    if reason is not None:
+        emit("error", reason=reason)
+    return int(reason is not None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(json.loads(sys.argv[1])))
