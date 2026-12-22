@@ -22,7 +22,6 @@ from typing import Any, BinaryIO
 
 from adapters.c1_equivalent import version_cli
 
-
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
 _REQUEST_ID = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}"
