@@ -44,7 +44,11 @@ args = raw[idx + 2:]
 cmd = args[0]
 
 FILES = {{"notes.txt": b"alpha\n", "config.json": b'{{"k":"v"}}\n'}}
-SNAPSHOT = "snap-a"
+SNAPSHOT = "a" * 64
+STATE_ID = "sha256:" + "1" * 64
+EVENT = "sha256:" + "2" * 64
+CURRENT = {{"generation": 1}}
+commit_marker = Path(ws) / "fake-commit"
 
 def emit(payload, code=0, raw_override=None):
     data = raw_override if raw_override is not None else json.dumps(payload).encode("utf-8")
@@ -65,7 +69,8 @@ if cmd == "init":
 elif cmd == "commit-files":
     assert (Path(ws) / "observed-ready").is_file()
     (Path(ws) / "committed").touch(exist_ok=False)
-    emit({{"snapshot": SNAPSHOT, "changed": True}})
+    emit({{"snapshot": SNAPSHOT, "changed": True, "current": CURRENT, "event": EVENT,
+          "request_id": "synthetic-versions-506abbe7-7c24-4259-a876-42dda981d016"}})
 elif cmd == "status":
     import socket
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -75,15 +80,16 @@ elif cmd == "status":
             emit({{}}, 2)
     if not (Path(ws) / "committed").exists():
         (Path(ws) / "observed-ready").touch()
-        emit({{"state_id": "state-1", "provenance": "synthetic", "generation": 0,
+        emit({{"state_id": STATE_ID, "provenance": "synthetic", "generation": 0,
               "current": None, "last_event": None, "branches": {{}}, "active": None,
               "pending_request": None}})
-    emit({{"state_id": "state-1", "provenance": "synthetic", "generation": 1,
+    emit({{"state_id": STATE_ID, "provenance": "synthetic", "generation": 1,
+          "current": CURRENT, "last_event": EVENT,
           "branches": {{"main": SNAPSHOT}}, "active": SNAPSHOT, "pending_request": None}})
 elif cmd == "show":
     files = {{name: {{"sha256": "sha256:" + hashlib.sha256(data).hexdigest(),
                     "size": len(data)}} for name, data in FILES.items()}}
-    emit({{"snapshot": SNAPSHOT, "files": files}})
+    emit({{"snapshot": SNAPSHOT, "descriptor": {{"files": files}}, "files": files}})
 elif cmd == "export":
     into = Path(args[args.index("--into") + 1])
     snapshot = args[args.index("--") + 1]
@@ -416,7 +422,12 @@ def test_run_all_variants_records_evidence_verdicts_and_cleanup(tmp_path: Path, 
     stdout_file = case_dir / first["raw_stdout"]["path"]
     stderr_file = case_dir / first["raw_stderr"]["path"]
     assert stdout_file.is_file() and stderr_file.is_file()
-    assert json.loads(stdout_file.read_bytes())["provenance"] == "synthetic"
+    workspace = by_variant["missing"]["workspace"]
+    assert json.loads(stdout_file.read_bytes()) == {
+        "workspace": workspace,
+        "state": str(Path(workspace) / "state"),
+        "provenance": "synthetic",
+    }
     refs = by_variant["missing"]["observations"]["evidence_refs"]
     assert {ref["path"] for ref in refs} >= {"raw/cli-01.log", "raw/integrity-baseline.log"}
     for ref in refs:

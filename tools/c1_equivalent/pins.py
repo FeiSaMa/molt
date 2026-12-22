@@ -11,14 +11,21 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from adapters.c1_equivalent import version_cli
+
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_FILE_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
+_REQUEST_ID = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}"
 
 
 def _is_hex64(value: object) -> bool:
@@ -62,6 +69,7 @@ class SeedError(Exception):
         *,
         verdict: str = "BLOCKED",
         receipt: version_cli.CliReceipt | None = None,
+        request_id: str | None = None,
     ) -> None:
         super().__init__(f"{error_code} ({stage}): {detail}")
         self.error_code = error_code
@@ -69,6 +77,7 @@ class SeedError(Exception):
         self.detail = detail
         self.verdict = verdict
         self.receipt = receipt
+        self.request_id = request_id
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -80,6 +89,8 @@ class SeedError(Exception):
         if self.receipt is not None:
             data["receipt"] = self.receipt.to_evidence()
             data["receipt_digest"] = self.receipt.canonical_digest()
+        if self.error_code == "seed_commit_unknown":
+            data.update(operation_status="unknown", request_id=self.request_id)
         return data
 
 
@@ -111,6 +122,8 @@ def _validate_grant(grant: object) -> SeedGrant:
         raise SeedError(
             "seed_not_authorized", "grant", "allow_first_activation must be true"
         )
+    if parsed.synthetic is not True:
+        raise SeedError("seed_not_authorized", "grant", "synthetic seed grant required")
     if not parsed.grant_id or not isinstance(parsed.grant_id, str):
         raise SeedError("seed_grant_invalid", "grant", "grant_id must be a string")
     return parsed
@@ -281,88 +294,165 @@ def _failed_integrity(
     )
 
 
+class _UnsafeDirectory(OSError):
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _identity(info: os.stat_result) -> tuple[int, int, int]:
+    return info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode)
+
+
+def _stamp(info: os.stat_result) -> tuple[int, int, int]:
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def _checked_open(
+    parent: int, name: str, expected: os.stat_result, flags: int, *, unlinked: bool = False
+) -> Iterator[int]:
+    directory = bool(flags & os.O_DIRECTORY)
+    is_expected_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if not is_expected_type(expected.st_mode) or (not directory and expected.st_nlink != 1):
+        raise OSError(f"unsafe entry: {name}")
+    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        opened = os.fstat(fd)
+        if _identity(opened) != _identity(expected) or (not directory and opened.st_nlink != 1):
+            raise OSError(f"entry replaced before open: {name}")
+        yield fd
+        if not unlinked:
+            linked = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if _identity(linked) != _identity(opened) or (not directory and linked.st_nlink != 1):
+                raise OSError(f"entry replaced during use: {name}")
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _open_directory(path: Path) -> Iterator[int]:
+    """Keep each component anchored until use ends and reject symlink ancestors."""
+
+    path = path.absolute()
+    with ExitStack() as stack:
+        fd = os.open(path.anchor, _DIR_FLAGS)
+        stack.callback(os.close, fd)
+        for name in path.parts[1:]:
+            if name == "..":
+                raise _UnsafeDirectory("unsafe_path")
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise _UnsafeDirectory("missing") from exc
+            if stat.S_ISLNK(info.st_mode):
+                raise _UnsafeDirectory("symlink")
+            if not stat.S_ISDIR(info.st_mode):
+                raise _UnsafeDirectory("not_directory")
+            fd = stack.enter_context(_checked_open(fd, name, info, _DIR_FLAGS))
+        yield fd
+
+
+@contextmanager
+def _open_regular(path: Path) -> Iterator[int]:
+    with _open_directory(path.parent) as parent:
+        info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        with _checked_open(parent, path.name, info, os.O_RDONLY | _FILE_FLAGS) as fd:
+            yield fd
+
+
+def _measure_file(
+    fd: int, copy_to: BinaryIO | None = None, *, limit: int | None = None
+) -> tuple[str, int]:
+    before = os.fstat(fd)
+    digest = hashlib.sha256()
+    size = 0
+    while chunk := os.read(fd, 65536):
+        size += len(chunk)
+        if limit is not None and size > limit:
+            raise OSError("file exceeds size limit")
+        digest.update(chunk)
+        if copy_to is not None:
+            copy_to.write(chunk)
+    if size != before.st_size or _stamp(os.fstat(fd)) != _stamp(before):
+        raise OSError("file changed while reading")
+    return digest.hexdigest(), size
+
+
+def _walk_tree(
+    directory: int,
+    prefix: str,
+    actual: dict[str, tuple[str, int]],
+    rejected: list[str],
+    seen_dirs: set[str],
+    *,
+    copy_to: int | None = None,
+) -> None:
+    before = os.fstat(directory)
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            name = entry.name
+            rel = f"{prefix}{name}"
+            if _valid_rel_path(rel) is None:
+                rejected.append(f"{rel}:unsafe_name")
+                continue
+            info = entry.stat(follow_symlinks=False)
+            mode = info.st_mode
+            if stat.S_ISLNK(mode):
+                rejected.append(f"{rel}:symlink")
+            elif stat.S_ISDIR(mode):
+                seen_dirs.add(rel)
+                with ExitStack() as stack:
+                    child = stack.enter_context(_checked_open(directory, name, info, _DIR_FLAGS))
+                    child_copy = None
+                    if copy_to is not None:
+                        os.mkdir(name, mode=0o700, dir_fd=copy_to)
+                        child_info = os.stat(name, dir_fd=copy_to, follow_symlinks=False)
+                        child_copy = stack.enter_context(
+                            _checked_open(copy_to, name, child_info, _DIR_FLAGS)
+                        )
+                    _walk_tree(child, rel + "/", actual, rejected, seen_dirs, copy_to=child_copy)
+            elif stat.S_ISREG(mode):
+                if info.st_nlink != 1:
+                    rejected.append(f"{rel}:hardlink")
+                    continue
+                with _checked_open(directory, name, info, os.O_RDONLY | _FILE_FLAGS) as fd:
+                    if copy_to is None:
+                        actual[rel] = _measure_file(fd)
+                    else:
+                        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _FILE_FLAGS
+                        with os.fdopen(os.open(name, flags, 0o600, dir_fd=copy_to), "wb") as out:
+                            actual[rel] = _measure_file(fd, out)
+            else:
+                rejected.append(f"{rel}:special_file")
+    if _stamp(os.fstat(directory)) != _stamp(before):
+        raise OSError("directory changed during scan")
+
+
 def verify_export(pin: Pin, export_dir: str | os.PathLike[str]) -> IntegrityReceipt:
-    """Strictly verify an exported tree against a Pin without following links."""
+    """Strictly verify a pinned tree using directory and file descriptors."""
 
     expected = _validate_pin_files(pin) if isinstance(pin, Pin) else None
     if expected is None:
         return _blocked_integrity("invalid_pin")
     expected_digest = pin.expected_tree_digest()
-    root = Path(export_dir)
-    try:
-        root_info = os.lstat(root)
-    except FileNotFoundError:
-        missing = sorted(expected)
-        return _failed_integrity(
-            checked=0,
-            mismatch=[],
-            missing=missing,
-            extra=[],
-            rejected=["<root>"],
-            tree_digest=_sha256(b""),
-            expected_digest=expected_digest,
-        )
-    except OSError:
-        return _blocked_integrity("root_stat_io", expected_digest)
-    if stat.S_ISLNK(root_info.st_mode):
-        return _failed_integrity(
-            checked=0,
-            mismatch=[],
-            missing=sorted(expected),
-            extra=[],
-            rejected=["<root>:symlink"],
-            tree_digest=_sha256(b""),
-            expected_digest=expected_digest,
-        )
-    if not stat.S_ISDIR(root_info.st_mode):
-        return _failed_integrity(
-            checked=0,
-            mismatch=[],
-            missing=sorted(expected),
-            extra=[],
-            rejected=["<root>:not_directory"],
-            tree_digest=_sha256(b""),
-            expected_digest=expected_digest,
-        )
-
     actual: dict[str, tuple[str, int]] = {}
     rejected: list[str] = []
     seen_dirs: set[str] = set()
-    stack: list[tuple[Path, str]] = [(root, "")]
     try:
-        while stack:
-            directory, prefix = stack.pop()
-            with os.scandir(directory) as entries:
-                items = list(entries)
-            for entry in items:
-                rel = f"{prefix}{entry.name}"
-                if _valid_rel_path(rel) is None:
-                    rejected.append(f"{rel}:unsafe_name")
-                    continue
-                info = entry.stat(follow_symlinks=False)
-                mode = info.st_mode
-                if stat.S_ISLNK(mode):
-                    rejected.append(f"{rel}:symlink")
-                elif stat.S_ISDIR(mode):
-                    seen_dirs.add(rel)
-                    stack.append((Path(entry.path), rel + "/"))
-                elif stat.S_ISREG(mode):
-                    if info.st_nlink != 1:
-                        rejected.append(f"{rel}:hardlink")
-                        continue
-                    digest = hashlib.sha256()
-                    size = 0
-                    with open(entry.path, "rb") as handle:
-                        while True:
-                            chunk = handle.read(65536)
-                            if not chunk:
-                                break
-                            size += len(chunk)
-                            digest.update(chunk)
-                    actual[rel] = (digest.hexdigest(), size)
-                else:
-                    rejected.append(f"{rel}:special_file")
-    except OSError as exc:
+        with _open_directory(Path(export_dir)) as root:
+            _walk_tree(root, "", actual, rejected, seen_dirs)
+    except _UnsafeDirectory as exc:
+        return _failed_integrity(
+            checked=0,
+            mismatch=[],
+            missing=sorted(expected),
+            extra=[],
+            rejected=["<root>" if exc.reason == "missing" else f"<root>:{exc.reason}"],
+            tree_digest=_sha256(b""),
+            expected_digest=expected_digest,
+        )
+    except (OSError, RecursionError) as exc:
         return _blocked_integrity(f"walk_io:{type(exc).__name__}", expected_digest)
 
     missing = sorted(set(expected) - set(actual))
@@ -376,7 +466,7 @@ def verify_export(pin: Pin, export_dir: str | os.PathLike[str]) -> IntegrityRece
         extra.append(f"{directory}/")
     mismatch: list[str] = []
     for item in rejected:
-        rel, _, kind = item.partition(":")
+        rel, _, kind = item.rpartition(":")
         if rel.startswith("<"):
             continue
         if rel in expected:
@@ -476,6 +566,20 @@ def _require_cli_receipt(value: object, stage: str) -> version_cli.CliReceipt:
     error = getattr(receipt, "error", None)
     if error:
         raise SeedError("cli_launch_failed", stage, str(error), receipt=receipt)
+    if stage == "commit" and receipt.signal is None and receipt.exit_code == 4:
+        stderr = receipt.stderr.decode("utf-8", errors="replace").strip()
+        match = re.fullmatch(
+            rf"error: (?:request ({_REQUEST_ID}) needs recovery|"
+            rf"pending request ({_REQUEST_ID}); query request-status or run recover)",
+            stderr,
+        )
+        raise SeedError(
+            "seed_commit_unknown",
+            stage,
+            "exit_code=4; stop before any further CLI call",
+            receipt=receipt,
+            request_id=(match.group(1) or match.group(2)) if match else None,
+        )
     if receipt.signal is not None or receipt.exit_code != 0:
         raise SeedError(
             "cli_failed",
@@ -504,7 +608,11 @@ def _run_cli(
     except Exception as exc:  # injected callable failure
         raise SeedError("cli_exception", stage, f"{type(exc).__name__}: {exc}") from exc
     receipt = _require_cli_receipt(raw, stage)
-    payload = _unique_json(receipt.stdout, stage)
+    try:
+        payload = _unique_json(receipt.stdout, stage)
+    except SeedError as exc:
+        exc.receipt = receipt
+        raise
     return payload, receipt
 
 
@@ -574,16 +682,69 @@ def _validate_files_payload(payload: dict[str, Any], stage: str) -> dict[str, di
     return files
 
 
+def _seed_file_table(spec: SeedSpec) -> dict[str, dict[str, Any]]:
+    """Measure the manifest and listed seed bytes before the single commit."""
+
+    # The public managed-file CLI caps each input at 256 KiB and the tree at 2 MiB.
+    max_file = 256 * 1024
+    try:
+        with _open_regular(Path(spec.manifest)) as fd:
+            before = os.fstat(fd)
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                raw = handle.read(max_file + 1)
+            if len(raw) > max_file or len(raw) != before.st_size:
+                raise ValueError("invalid manifest size")
+            if _stamp(os.fstat(fd)) != _stamp(before):
+                raise ValueError("manifest changed while reading")
+        paths = json.loads(raw)
+        if not isinstance(paths, list) or len(paths) > 64:
+            raise ValueError("manifest must be a JSON array of managed paths")
+        files: dict[str, dict[str, Any]] = {}
+        total = 0
+        with _open_directory(Path(spec.seed_root)) as root:
+            for path in paths:
+                parts = _valid_rel_path(path)
+                if parts is None or path in files:
+                    raise ValueError("unsafe or duplicate manifest path")
+                with ExitStack() as stack:
+                    parent = root
+                    for part in parts[:-1]:
+                        info = os.stat(part, dir_fd=parent, follow_symlinks=False)
+                        parent = stack.enter_context(_checked_open(parent, part, info, _DIR_FLAGS))
+                    name = parts[-1]
+                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    fd = stack.enter_context(_checked_open(parent, name, info, os.O_RDONLY | _FILE_FLAGS))
+                    digest, size = _measure_file(fd, limit=max_file)
+                total += size
+                if total > 2 * 1024 * 1024:
+                    raise ValueError("seed tree exceeds size limit")
+                files[path] = {"sha256": digest, "size": size}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise SeedError("invalid_seed_inputs", "seed-capture", str(exc)) from exc
+    return files
+
+
+def _prefixed_digest(value: object) -> bool:
+    return isinstance(value, str) and value.startswith("sha256:") and _is_hex64(value[7:])
+
+
+def _is_generation(value: object, expected: int) -> bool:
+    return type(value) is int and value == expected
+
+
+def _require_receipt_fact(
+    condition: bool, stage: str, detail: str, receipt: version_cli.CliReceipt
+) -> None:
+    if not condition:
+        raise SeedError("receipt_parse_error", stage, detail, receipt=receipt)
+
+
 def seed_export(
     spec: SeedSpec,
     cli: Callable[[list[str]], version_cli.CliReceipt],
     seed_grant: SeedGrant | Mapping[str, Any] | None,
 ) -> Pin:
-    """Seed A through public CLI commands and return its verified Pin.
-
-    Command order: init --synthetic, commit-files (implicit first activation
-    under the explicit grant), status, show -- A, export --into X -- A.
-    """
+    """Bind a verified synthetic seed to its first activation and export."""
 
     if not isinstance(spec, SeedSpec):
         raise SeedError("invalid_spec", "spec", "SeedSpec required")
@@ -591,13 +752,28 @@ def seed_export(
     if not callable(cli):
         raise SeedError("invalid_cli", "spec", "cli callable required")
 
-    _run_cli(
-        cli,
-        spec,
-        "init",
-        ("init", "--kernel", spec.kernel, "--synthetic"),
+    workspace = Path(spec.workspace).resolve()
+    initialized, init_receipt = _run_cli(
+        cli, spec, "init", ("init", "--kernel", spec.kernel, "--synthetic")
     )
-    _run_cli(
+    _require_receipt_fact(
+        initialized.get("workspace") == str(workspace)
+        and initialized.get("state") == str(workspace / "state")
+        and initialized.get("provenance") == "synthetic",
+        "init", "expected the requested workspace, its state path and synthetic provenance", init_receipt,
+    )
+    ready, ready_receipt = _run_cli(cli, spec, "ready", ("status",))
+    state_id = ready.get("state_id")
+    _require_receipt_fact(
+        _prefixed_digest(state_id)
+        and ready.get("provenance") == "synthetic"
+        and _is_generation(ready.get("generation"), 0)
+        and ready.get("branches") == {}
+        and all(key in ready and ready[key] is None for key in ("active", "current", "last_event", "pending_request")),
+        "ready", "expected an empty synthetic state with a valid state_id", ready_receipt,
+    )
+    files = _seed_file_table(spec)
+    committed, commit_receipt = _run_cli(
         cli,
         spec,
         "commit",
@@ -612,81 +788,93 @@ def seed_export(
             "--include-request-id",
         ),
     )
-    status, _ = _run_cli(cli, spec, "status", ("status",))
-    for key in ("state_id", "provenance", "generation", "branches", "active", "pending_request"):
-        if key not in status:
-            raise SeedError("receipt_parse_error", "status", f"missing field {key}")
-    state_id = status["state_id"]
-    provenance = status["provenance"]
-    generation = status["generation"]
-    branches = status["branches"]
-    active = status["active"]
-    if not isinstance(state_id, str) or not state_id.strip():
-        raise SeedError("receipt_parse_error", "status", "invalid state_id")
-    if provenance is None:
-        raise SeedError("receipt_parse_error", "status", "provenance missing")
-    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
-        raise SeedError("receipt_parse_error", "status", "generation must be >= 1")
-    if not isinstance(branches, Mapping) or not isinstance(branches.get("main"), str):
-        raise SeedError("receipt_parse_error", "status", "branches.main required")
-    if not isinstance(active, str) or not active:
-        raise SeedError("receipt_parse_error", "status", "active snapshot required")
-    if status["pending_request"] is not None:
-        raise SeedError("receipt_parse_error", "status", "pending_request must be null")
-    main_head = branches["main"]
-    if not main_head or active != main_head:
-        raise SeedError("receipt_parse_error", "status", "active must equal branches.main")
-    snapshot_a = active
+    current = committed.get("current")
+    snapshot_a = committed.get("snapshot")
+    event = committed.get("event")
+    request_id = committed.get("request_id")
+    _require_receipt_fact(
+        committed.get("changed") is True
+        and isinstance(request_id, str) and re.fullmatch(_REQUEST_ID, request_id) is not None
+        and isinstance(current, dict) and _is_generation(current.get("generation"), 1)
+        and _is_hex64(snapshot_a) and _prefixed_digest(event),
+        "commit", "expected a first changed commit with snapshot, event and request_id", commit_receipt,
+    )
 
-    shown, _ = _run_cli(cli, spec, "show", ("show", "--", snapshot_a))
-    if "snapshot" in shown and shown["snapshot"] != snapshot_a:
-        raise SeedError("receipt_parse_error", "show", "snapshot mismatch")
-    files = _validate_files_payload(shown, "show")
+    status, status_receipt = _run_cli(cli, spec, "status", ("status",))
+    status_current = status.get("current")
+    branches = status.get("branches")
+    _require_receipt_fact(
+        status.get("state_id") == state_id
+        and status.get("provenance") == "synthetic"
+        and _is_generation(status.get("generation"), 1)
+        and isinstance(status_current, dict)
+        and _is_generation(status_current.get("generation"), 1)
+        and status_current == current
+        and status.get("last_event") == event
+        and isinstance(branches, dict) and branches.get("main") == snapshot_a
+        and status.get("active") == snapshot_a
+        and "pending_request" in status and status["pending_request"] is None,
+        "status", "state, first commit, active snapshot or event disagrees with previous receipts", status_receipt,
+    )
+
+    shown, show_receipt = _run_cli(cli, spec, "show", ("show", "--", snapshot_a))
+    descriptor = shown.get("descriptor")
+    _require_receipt_fact(
+        shown.get("snapshot") == snapshot_a and isinstance(descriptor, dict),
+        "show", "snapshot and descriptor must identify the first commit", show_receipt,
+    )
+    try:
+        top_files = _validate_files_payload(shown, "show")
+        descriptor_files = _validate_files_payload(descriptor, "show")
+    except SeedError as exc:
+        exc.receipt = show_receipt
+        raise
+    _require_receipt_fact(
+        top_files == descriptor_files == files,
+        "show", "both file tables must match the independently measured seed", show_receipt,
+    )
 
     export_parent = _check_outside_private_dir(
         spec.export_root, spec.workspace, "export", create=True
     )
-    exported, _ = _run_cli(
+    exported, export_receipt = _run_cli(
         cli,
         spec,
         "export",
         ("export", "--into", str(export_parent), "--", snapshot_a),
     )
-    if exported.get("snapshot") != snapshot_a:
-        raise SeedError("receipt_parse_error", "export", "snapshot mismatch")
     tree_value = exported.get("tree")
-    if not isinstance(tree_value, str) or not tree_value:
-        raise SeedError("receipt_parse_error", "export", "tree path required")
-    tree_path = Path(tree_value)
-    try:
-        tree_info = os.lstat(tree_path)
-    except OSError as exc:
-        raise SeedError("export_tree_missing", "export", str(exc)) from exc
-    if stat.S_ISLNK(tree_info.st_mode) or not stat.S_ISDIR(tree_info.st_mode):
-        raise SeedError("export_tree_invalid", "export", "tree must be a real directory")
-    resolved_tree = tree_path.resolve()
-    if not resolved_tree.is_relative_to(export_parent.resolve()):
-        raise SeedError("export_tree_invalid", "export", "tree must be inside export target")
-
+    _require_receipt_fact(
+        exported.get("snapshot") == snapshot_a
+        and isinstance(tree_value, str) and bool(tree_value) and "\x00" not in tree_value,
+        "export", "snapshot mismatch or tree path missing", export_receipt,
+    )
+    tree_path = Path(tree_value).absolute()
+    export_parent = export_parent.absolute()
+    if tree_path == export_parent or not tree_path.is_relative_to(export_parent) or ".." in tree_path.parts:
+        raise SeedError(
+            "export_tree_invalid", "export", "tree must be inside export target", receipt=export_receipt,
+        )
     pin = Pin(
         state_id=state_id,
         snapshot_id=snapshot_a,
-        generation=generation,
+        generation=1,
         branch="main",
         files=files,
-        export_root=str(resolved_tree),
-        export_tree=str(resolved_tree),
-        export_parent=str(export_parent.resolve()),
-        active=active,
-        provenance=provenance,
+        export_root=str(tree_path),
+        export_tree=str(tree_path),
+        export_parent=str(export_parent),
+        active=snapshot_a,
+        provenance="synthetic",
     )
-    verification = verify_export(pin, resolved_tree)
+    verification = verify_export(pin, tree_path)
     if verification.verdict != "PASS":
         raise SeedError(
             "seed_export_integrity_failed",
             "seed-verify",
-            f"exported tree did not verify: {verification.error_code}",
+            f"exported tree did not verify: {verification.to_dict()}",
             verdict=verification.verdict,
+            receipt=export_receipt,
         )
     return pin
 
@@ -761,32 +949,53 @@ class E1Spec:
 def _copy_tree(src: Path, dst: Path) -> None:
     """Copy a verified tree into a fresh private directory, refusing links."""
 
-    dst.mkdir(mode=0o700)
-    stack: list[tuple[Path, Path]] = [(src, dst)]
-    while stack:
-        source_dir, target_dir = stack.pop()
-        with os.scandir(source_dir) as entries:
-            items = list(entries)
-        for entry in items:
-            info = entry.stat(follow_symlinks=False)
-            target = target_dir / entry.name
-            if stat.S_ISDIR(info.st_mode):
-                target.mkdir(mode=0o700)
-                stack.append((Path(entry.path), target))
-            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                with open(entry.path, "rb") as reader:
-                    chunks = []
-                    while True:
-                        chunk = reader.read(65536)
-                        if not chunk:
-                            break
-                        chunks.append(chunk)
-                data = b"".join(chunks)
-                with open(target, "xb") as writer:
-                    writer.write(data)
-                os.chmod(target, 0o600)
+    rejected: list[str] = []
+    with _open_directory(src) as source, _open_directory(dst.parent) as parent:
+        os.mkdir(dst.name, mode=0o700, dir_fd=parent)
+        info = os.stat(dst.name, dir_fd=parent, follow_symlinks=False)
+        with _checked_open(parent, dst.name, info, _DIR_FLAGS) as target:
+            _walk_tree(source, "", {}, rejected, set(), copy_to=target)
+    if rejected:
+        raise OSError(f"refusing unsafe source entries: {rejected}")
+
+
+def _mutate_copy(copy_root: Path, pin: Pin, target_rel: str, variant: str) -> None:
+    target = copy_root / target_rel
+    expected = pin.files[target_rel]
+    missing = variant == "missing"
+    flags = os.O_RDONLY if missing else os.O_RDWR
+    with _open_directory(target.parent) as parent:
+        info = os.stat(target.name, dir_fd=parent, follow_symlinks=False)
+        with _checked_open(parent, target.name, info, flags | _FILE_FLAGS, unlinked=missing) as fd:
+            if _measure_file(fd, limit=expected["size"]) != (expected["sha256"], expected["size"]):
+                raise OSError("mutation target differs from the verified control")
+            linked = os.stat(target.name, dir_fd=parent, follow_symlinks=False)
+            if _identity(linked) != _identity(info) or linked.st_nlink != 1:
+                raise OSError("mutation target was replaced")
+            if missing:
+                os.unlink(target.name, dir_fd=parent)
+                if os.fstat(fd).st_nlink != 0:
+                    raise OSError("did not unlink the checked file")
             else:
-                raise OSError(f"refusing unsafe source entry: {entry.name}")
+                first = os.pread(fd, 1, 0)
+                if not first:
+                    raise OSError("mutation target is empty")
+                replacement = bytes([first[0] ^ 1])
+                if os.pwrite(fd, replacement, 0) != 1:
+                    raise OSError("short mutation write")
+                os.fsync(fd)
+                if os.pread(fd, 1, 0) != replacement or os.fstat(fd).st_size != expected["size"]:
+                    raise OSError("could not confirm equal-length mutation")
+
+
+def _matches_e1_rejection(receipt: IntegrityReceipt, variant: str, target: str) -> bool:
+    if receipt.verdict != "FAIL" or receipt.error_code != "input_unavailable":
+        return False
+    if receipt.extra or receipt.rejected:
+        return False
+    if variant == "missing":
+        return receipt.missing == (target,) and not receipt.mismatch
+    return not receipt.missing and receipt.mismatch == (f"{target}:sha256",)
 
 
 def _blocked_observations(
@@ -833,10 +1042,11 @@ def run_e1(
         raise SeedError("invalid_cli", "run-e1", "cli callable required")
 
     refs: list[dict[str, str]] = []
+    latest: tuple[version_cli.CliReceipt, dict[str, str]] | None = None
     call_index = 0
 
     def recording_cli(argv: list[str]) -> version_cli.CliReceipt:
-        nonlocal call_index
+        nonlocal call_index, latest
         call_index += 1
         receipt = cli(argv)
         if isinstance(receipt, version_cli.CliReceipt) or all(
@@ -844,36 +1054,28 @@ def run_e1(
             for name in ("stdout", "stderr", "exit_code", "signal", "timed_out")
         ):
             payload = _cli_payload(receipt)
-            refs.append(
-                _record_raw(
-                    sink,
-                    spec.case_id,
-                    label=f"cli-{call_index:02d}",
-                    payload=payload,
-                    role="caller",
-                    phase="setup",
-                    kind="response",
-                )
+            ref = _record_raw(
+                sink,
+                spec.case_id,
+                label=f"cli-{call_index:02d}",
+                payload=payload,
+                role="caller",
+                phase="setup",
+                kind="response",
             )
+            refs.append(ref)
+            latest = receipt, ref
         return receipt
 
     try:
         pin = seed_export(spec.seed, recording_cli, spec.seed_grant)
     except SeedError as exc:
-        if exc.receipt is not None and not refs:
-            payload = _cli_payload(exc.receipt)
-            refs.append(
-                _record_raw(
-                    sink,
-                    spec.case_id,
-                    label="cli-failure",
-                    payload=payload,
-                    role="caller",
-                    phase="setup",
-                    kind="fault",
-                )
-            )
-        return _blocked_observations(spec, refs, f"seed:{exc.error_code}")
+        result = _blocked_observations(spec, refs, f"seed:{exc.error_code}")
+        failure = exc.to_dict()
+        if latest is not None and exc.receipt is latest[0]:
+            failure["raw_ref"] = latest[1]
+        result["receipts"]["seed_failure"] = failure
+        return result
 
     baseline = verify_export(pin, pin.export_root)
     baseline_payload = _integrity_payload(baseline, pin)
@@ -900,10 +1102,9 @@ def run_e1(
         copy_holder = Path(
             tempfile.mkdtemp(prefix="e1-copy-", dir=str(private_parent))
         )
-        os.chmod(copy_holder, 0o700)
         copy_root = copy_holder / "tree"
         _copy_tree(Path(pin.export_root), copy_root)
-    except (OSError, SeedError) as exc:
+    except (OSError, RecursionError, SeedError) as exc:
         code = exc.error_code if isinstance(exc, SeedError) else "copy_failed"
         return _blocked_observations(spec, refs, f"private_copy:{code}", baseline, pin)
 
@@ -943,43 +1144,16 @@ def run_e1(
             "provenance": {"synthetic": True, "formal": False},
         }
 
+    candidates = [
+        rel for rel in sorted(pin.files)
+        if spec.variant == "missing" or pin.files[rel]["size"] > 0
+    ]
+    if not candidates:
+        reason = "empty_export" if spec.variant == "missing" else "no_nonempty_file"
+        return _blocked_observations(spec, refs, f"{spec.variant}_variant:{reason}", control, pin)
+    target_rel = candidates[0]
     try:
-        if spec.variant == "missing":
-            target_rel = sorted(pin.files)[0] if pin.files else None
-            if target_rel is None:
-                return _blocked_observations(
-                    spec, refs, "missing_variant:empty_export", control, pin
-                )
-            target = copy_root / Path(*target_rel.split("/"))
-            info = os.lstat(target)
-            if not stat.S_ISREG(info.st_mode):
-                return _blocked_observations(
-                    spec, refs, "missing_variant:not_regular", control, pin
-                )
-            os.unlink(target)
-        else:
-            candidates = [rel for rel in sorted(pin.files) if pin.files[rel]["size"] >= 1]
-            if not candidates:
-                return _blocked_observations(
-                    spec, refs, "tampered_variant:no_nonempty_file", control, pin
-                )
-            target_rel = candidates[0]
-            target = copy_root / Path(*target_rel.split("/"))
-            info = os.lstat(target)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                return _blocked_observations(
-                    spec, refs, "tampered_variant:unsafe_target", control, pin
-                )
-            with open(target, "r+b") as handle:
-                first = handle.read(1)
-                if len(first) != 1:
-                    return _blocked_observations(
-                        spec, refs, "tampered_variant:empty_read", control, pin
-                    )
-                handle.seek(0)
-                handle.write(bytes([first[0] ^ 0x01]))
-                handle.flush()
-                os.fsync(handle.fileno())
+        _mutate_copy(copy_root, pin, target_rel, spec.variant)
     except OSError as exc:
         return _blocked_observations(
             spec, refs, f"mutation_io:{type(exc).__name__}", control, pin
@@ -998,10 +1172,29 @@ def run_e1(
             kind="fault" if receipt.verdict != "PASS" else "response",
         )
     )
-    if receipt.verdict != "FAIL" or receipt.error_code != "input_unavailable":
-        return _blocked_observations(
+    if receipt.verdict == "PASS":
+        return {
+            "harness": spec.harness,
+            "task_class": spec.task_class,
+            "operation_status": "completed",
+            "observed": {
+                "variant": spec.variant,
+                "mutation_target": target_rel,
+                "integrity_verdict": receipt.verdict,
+                "violations": ["mutation_accepted"],
+                "dispatch_count": 0,
+                "write_count": 0,
+            },
+            "evidence_refs": refs,
+            "receipts": {"integrity_receipt": receipt.to_dict()},
+            "provenance": {"synthetic": True, "formal": False},
+        }
+    if not _matches_e1_rejection(receipt, spec.variant, target_rel):
+        result = _blocked_observations(
             spec, refs, f"unexpected_verification:{receipt.verdict}", receipt, pin
         )
+        result["observed"].update(variant=spec.variant, mutation_target=target_rel)
+        return result
 
     return {
         "harness": spec.harness,
@@ -1013,6 +1206,7 @@ def run_e1(
             "dispatch_count": 0,
             "write_count": 0,
             "variant": spec.variant,
+            "mutation_target": target_rel,
             "integrity_verdict": receipt.verdict,
             "integrity_checked": receipt.checked,
         },
