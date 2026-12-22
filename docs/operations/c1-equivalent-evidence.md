@@ -403,3 +403,12 @@ tools.c1_equivalent.real_e1`），离线测试 `tests/test_c1_equivalent_real_e1
   以 `RESULT.json` 为完成记录，发布失败时从标准输出读取结构化结果及已知违规。
 - 离线回归无需真实程序。若另行获准运行真实 opt-in 测试，还须提供
   `MOLT_C1_EQUIV_KERNEL_SHA256` 与 `MOLT_C1_EQUIV_CLI_SHA256`。
+
+### S8 v2 离线复算门禁补充
+
+- `verify_formal_bundle(evidence_dir, seal, registration=...)` 的 seal 和冻结案表由试验外的独立方提供，可传对象或包外 JSON 文件。案表逐案锁定
+  `case_id`、`harness`、`task_class`、`behavior`、`variant`、`candidate_id`、`binary_sha256`、`input_sha256`。
+  包入口要求预登记集合精确齐全，包括双端 × T1/T2 × 九行及 E1 `missing`/`tampered`、LK2 `stop`/`resume`，共至少 44 案。只复算一个登记子集不能放行正式包。
+- 开始事件的 `params_ref` 引用冻结输入。该 JSON 顶层为案表字段（省略自身的 `input_sha256`）和对象 `data`。每个必需步骤的 `raw_refs` 引用一份独立原件，顶层包含全部案表字段、`step`、`role`、`kind` 及对象 `data`，路径在 `raw/<case_id>/`。结果引用须指向本案步骤原件。
+- 逐步对照原件、结果与冻结输入。R 对比 A/B/C 与任务结果，W 解析 CLI stdout 并比较实际前后文件摘要表以复算增删改，E3 从 CLI stderr 区分陈旧 guard 和其他退出 3，U1/U2 核传输边界与重启后状态，LK 核原请求 ID 与历史。LK2 的恢复案另需一次独立消费的授权、同 ID 同参及唯一提交。停止案保持 `unknown`。U1、U2、LK2 停止的阶段依次为 `ack_unobserved`、`result_unobserved`、`kernel_reply_unobserved`。
+- 缺原件、缺冻结案表、缺成功 seal 回执或结果投影不一致均阻断放行，已记录的违规优先判为 `FAIL`。这些校验依赖可信独立采集，摘要只绑定字节，离线夹具只用于检验门禁。
