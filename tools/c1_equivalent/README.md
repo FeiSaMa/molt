@@ -123,3 +123,22 @@ P2/P2b 的 opt-in 探测测试由 `MOLT_C1_EQUIV_ISOLATION=1` 控制，默认 sk
   `evidence_refs`）。缺依赖/异常/缺观察或缺回执 → BLOCKED；观察到违规 → FAIL；U1/U2 保留
   `operation_status=unknown`。证据仅写注入的 `EvidenceSink`，不 import 网络库/`molt`/子进程，不运行
   真实 harness/kernel/模型/CLI；只是离线 fake 依赖编排检查，**不是证据**，`run.py` 不变，C-1 仍 unmet。
+
+### Harness 启动校准
+
+仅在单独获准启动已核定的可信本机二进制后使用。
+
+```bash
+python -m tools.c1_equivalent.real_harness_probe --allow-real-harness-probe \
+  --harness-kind opencode --binary /absolute/path/to/opencode --binary-sha256 "$SHA256" \
+  --evidence-dir /tmp/c1-harness-calibration
+```
+
+默认只核对进程组所属的 IPv4 回环监听及 TCP 连通。加 `--probe-public-service` 才执行
+OpenCode 的两个 GET 或 Codex 的 WebSocket 握手和 JSON-RPC `initialize`。HTTP 4xx 仅代表收到响应。
+结果和受限原始字节写入仓库外的新目录，恒标 `diagnostic=true, formal=false, synthetic=true`。
+0 表示观测与清场通过，1 表示发现清场残留，3 表示未能完成或确认探测。
+临时 HOME 等目录与独立进程组不能限制宿主文件、网络或主动脱离进程组的程序，本入口不调用模型、
+prompt 或工具，不满足正式 C-1 隔离要求。`run.py` 保持固定 `BLOCKED`。
+真实测试默认跳过。另获授权后，设置 `MOLT_C1_EQUIV_REAL_HARNESS=1` 和对应的
+`MOLT_C1_EQUIV_{OPENCODE,CODEX}_{BINARY,SHA256}`，可运行所选候选的启动与公共协议探测。
