@@ -412,3 +412,21 @@ tools.c1_equivalent.real_e1`），离线测试 `tests/test_c1_equivalent_real_e1
 - 开始事件的 `params_ref` 引用冻结输入。该 JSON 顶层为案表字段（省略自身的 `input_sha256`）和对象 `data`。每个必需步骤的 `raw_refs` 引用一份独立原件，顶层包含全部案表字段、`step`、`role`、`kind` 及对象 `data`，路径在 `raw/<case_id>/`。结果引用须指向本案步骤原件。
 - 逐步对照原件、结果与冻结输入。R 对比 A/B/C 与任务结果，W 解析 CLI stdout 并比较实际前后文件摘要表以复算增删改，E3 从 CLI stderr 区分陈旧 guard 和其他退出 3，U1/U2 核传输边界与重启后状态，LK 核原请求 ID 与历史。LK2 的恢复案另需一次独立消费的授权、同 ID 同参及唯一提交。停止案保持 `unknown`。U1、U2、LK2 停止的阶段依次为 `ack_unobserved`、`result_unobserved`、`kernel_reply_unobserved`。
 - 缺原件、缺冻结案表、缺成功 seal 回执或结果投影不一致均阻断放行，已记录的违规优先判为 `FAIL`。这些校验依赖可信独立采集，摘要只绑定字节，离线夹具只用于检验门禁。
+
+## 隔离角色内 CPU 推理诊断
+
+在 Arch Linux x86_64 上，可显式授权一次 CPU-only 校准。以下变量须指向独立核定的候选绝对路径和完整 SHA-256。证据目录须在仓库外，且父目录已存在、目标目录尚不存在。
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m tools.c1_equivalent.real_inference_isolated \
+  --allow-isolated-inference --server "$SERVER" --server-sha256 "$SERVER_SHA256" \
+  --model "$MODEL" --model-sha256 "$MODEL_SHA256" --device none \
+  --model-alias local-model --ctx-size 2048 --threads 4 --seed 0 \
+  --deadline-seconds 115 --max-tokens 32 --evidence-dir "$NEW_EVIDENCE_DIR"
+```
+
+命令需要内核允许非特权 user namespace，以及 `unshare`、`bwrap`、`ip`、`readelf` 和系统 Python。角色仅挂载所需 ELF 运行库、系统 Python 标准库和核验后的候选文件。工作目录、HOME 和临时目录使用角色私有的 tmpfs。探针验证六种命名空间、只有 `lo`、无默认路由、宿主哨兵和 `/dev/dri` 不可见，再通过 `127.0.0.1` 检查健康、模型别名和一次短生成。命令保存 HTTP 原始字节和两层进程清理记录。健康轮询保留最后一次响应。
+
+`PASS`、`FAIL` 和 `BLOCKED` 分别返回 0、1、3，结论见 `RESULT.json`。证据固定为 `diagnostic=true, formal=false, synthetic=true`。正式入口 `run.py` 保持 `BLOCKED`。2026 年 12 月 22 日在本机使用 Vulkan 发行包的 `llama-server` 和 Qwen 3.5 9B Q4_K_M 完成一次 CPU-only 隔离校准，通过三项 HTTP 检查和进程清理。该结果仅覆盖当时的本机候选和环境。
+
+默认 pytest 使用假进程。真实测试需设置 `MOLT_C1_EQUIV_ISOLATED_INFERENCE=1`，并提供 `MOLT_C1_ISOLATED_SERVER`、`MOLT_C1_ISOLATED_SERVER_SHA256`、`MOLT_C1_ISOLATED_MODEL` 和 `MOLT_C1_ISOLATED_MODEL_SHA256`。
