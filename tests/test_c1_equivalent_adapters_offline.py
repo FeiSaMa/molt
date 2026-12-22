@@ -406,3 +406,15 @@ def test_new_adapters_pass_import_isolation_scan():
         "adapters/c1_equivalent/codex.py",
     ):
         assert expected in rel
+
+
+def test_codex_accepts_observed_dialect_without_jsonrpc_marker():
+    # Codex app-server 0.179.0 omits "jsonrpc" on WebSocket messages.
+    response = codex.parse_message({"id": 1, "result": {"userAgent": "codex 0.179.0"}})
+    assert response.kind == "response" and response.id == 1
+    assert response.result == {"userAgent": "codex 0.179.0"}
+    notification = codex.parse_message({"method": "thread/updated", "params": {"id": "th1"}})
+    assert notification.kind == "notification" and notification.method == "thread/updated"
+    with pytest.raises(codex.RpcProtocolError) as exc:
+        codex.parse_message({"jsonrpc": "1.0", "id": 1, "result": {}})
+    assert exc.value.code == "malformed_message"
