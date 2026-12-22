@@ -403,6 +403,7 @@ def test_run_all_variants_records_evidence_verdicts_and_cleanup(tmp_path: Path, 
     assert [row["argv"][4] for row in metadata] == [
         "init",
         "status",
+        "status",
         "commit-files",
         "status",
         "show",
@@ -692,6 +693,7 @@ def test_public_status_retries_and_environment_is_fixed(tmp_path, capsys, monkey
     assert probes[0]["exit_code"] == 2 and probes[-1]["exit_code"] == 0
     assert [row["argv"][4] for row in rows if not row["readiness_probe"]] == [
         "init",
+        "status",
         "commit-files",
         "status",
         "show",
@@ -1043,6 +1045,7 @@ def test_opt_in_real_e1_diagnostic(tmp_path: Path, capsys):
     rows = [json.loads(line) for line in Path(entry["cli_metadata_log"]).read_text().splitlines()]
     assert [row["argv"][4] for row in rows if not row["readiness_probe"]] == [
         "init",
+        "status",
         "commit-files",
         "status",
         "show",
