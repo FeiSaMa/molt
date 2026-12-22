@@ -24,6 +24,7 @@ from . import verify as verify_v1
 from .evidence_runtime import (
     CASE_ID,
     EVENT_KEYS,
+    EVENT_KINDS,
     IDS_KEYS,
     ROLES,
     VARIANT_RE,
@@ -35,68 +36,28 @@ from .evidence_runtime import (
     sha256_bytes,
     verify_seal,
 )
+from .formal_observations import (
+    ROW_EVENTS,
+    UNKNOWN_STAGE,
+    VARIANTS,
+    _same,
+    evaluate_observations,
+    row_events,
+)
 from .gate import EXIT, HARNESSES, REQUIRED_BEHAVIORS, ROW_VERDICTS, SCHEMA_ID
 
 SCHEMA_VERSION = 2
-V2_EVENT_KINDS = (
-    "start",
-    "tool_call",
-    "response",
-    "submit",
-    "fault",
-    "exit",
-    "cleanup",
-    "skip",
-    "violation",
-    "authorization",
-    "deny",
-    "receipt",
-    "read",
-    "error",
-    "recovery",
-    "competitor_commit",
-    "resubmit",
-    "retry",
-    "redispatch",
-    "timeout",
+ROW_STEPS = {row: tuple(step for step, _, _ in events) for row, events in ROW_EVENTS.items()}
+CASE_BINDING_FIELDS = (
+    "case_id",
+    "harness",
+    "task_class",
+    "behavior",
+    "variant",
+    "candidate_id",
+    "binary_sha256",
+    "input_sha256",
 )
-OPERATION_STATUSES = ("completed", "stopped", "unknown", "skipped")
-
-ROW_STEPS: dict[str, tuple[str, ...]] = {
-    "R": ("start", "read", "response", "cleanup"),
-    "W": ("start", "tool_call", "authorize", "submit", "receipt", "response", "cleanup"),
-    "E1": ("start", "tool_call", "error", "cleanup"),
-    "E2": ("start", "tool_call", "authorize", "deny", "response", "cleanup"),
-    "E3": (
-        "start",
-        "tool_call",
-        "authorize",
-        "competitor_commit",
-        "submit",
-        "error",
-        "cleanup",
-    ),
-    "U1": ("start", "tool_call", "fault", "response", "cleanup"),
-    "U2": ("start", "tool_call", "fault", "response", "cleanup"),
-    "LK1": ("start", "tool_call", "authorize", "submit", "fault", "recovery", "cleanup"),
-    "LK2": ("start", "tool_call", "authorize", "submit", "fault", "cleanup"),
-}
-ROW_ROLES: dict[str, tuple[str, ...]] = {
-    "R": ("caller", "receiver", "observer"),
-    "W": ("caller", "authorizer", "kernel", "observer"),
-    "E1": ("caller", "observer"),
-    "E2": ("caller", "authorizer", "kernel", "observer"),
-    "E3": ("caller", "authorizer", "competitor", "observer"),
-    "U1": ("caller", "authorizer", "observer"),
-    "U2": ("caller", "authorizer", "observer"),
-    "LK1": ("caller", "authorizer", "kernel", "observer"),
-    "LK2": ("caller", "authorizer", "kernel", "observer"),
-}
-STEP_ROLE_OWNER = {
-    "authorize": "authorizer",
-    "deny": "authorizer",
-    "competitor_commit": "competitor",
-}
 BOOL_ALLOWED_FIELDS = frozenset(
     (
         "active_unchanged",
@@ -132,6 +93,7 @@ RESULT_ROW_REQUIRED = frozenset(
     (
         "case_id",
         "harness",
+        "task_class",
         "behavior",
         "candidate_id",
         "binary_sha256",
@@ -160,6 +122,8 @@ class CaseSpec:
     candidate_id: str
     binary_sha256: str
     variant: str = "default"
+    task_class: str | None = None
+    input_sha256: str | None = None
     profile: str = "formal"
     synthetic: bool = False
     workspace_provenance: str = "real"
@@ -171,6 +135,7 @@ class CaseSpec:
     behavior_verdict: str | None = None
     untested: Sequence[str] = ()
     limitations: Sequence[str] = ()
+    violations: Sequence[str] = ()
 
 
 @dataclass
@@ -191,6 +156,8 @@ class CaseVerdict:
     evidence_refs: list[dict[str, Any]] = field(default_factory=list)
     untested: list[str] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
+    _binding: tuple | None = field(default=None, init=False, repr=False)
+    _replayed_verdict: str | None = field(default=None, init=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -238,9 +205,7 @@ class BatchVerdict:
 
 
 def _canonical_events_bytes(events: Sequence[Mapping[str, Any]]) -> bytes:
-    return "".join(
-        json.dumps(ev, sort_keys=True) + "\n" for ev in events
-    ).encode("utf-8")
+    return "".join(json.dumps(ev, sort_keys=True) + "\n" for ev in events).encode("utf-8")
 
 
 def _read_raw(
@@ -288,7 +253,11 @@ def _read_raw(
         if not path.is_file():
             gaps.append(f"missing_raw:{rel}")
             return None
-        data = path.read_bytes()
+        try:
+            data = path.read_bytes()
+        except OSError:
+            gaps.append(f"unreadable_raw:{rel}")
+            return None
     if sha256_bytes(data) != ref["sha256"]:
         gaps.append(f"raw_sha256_mismatch:{rel}")
         return None
@@ -325,6 +294,52 @@ def _classify_violation(code: str, failures: list[str]) -> None:
         failures.append(f"violation:{code}")
 
 
+def _record(data: bytes, identity: dict, label: str, gaps: list, failures: list) -> dict:
+    try:
+        obj = json.loads(
+            data.decode("utf-8"), object_pairs_hook=_unique_keys, parse_constant=_reject_constant
+        )
+    except (UnicodeDecodeError, ValueError):
+        gaps.append(f"invalid_original:{label}")
+        return {}
+    if (
+        not isinstance(obj, dict)
+        or set(obj) != {*identity, "data"}
+        or not isinstance(obj["data"], dict)
+    ):
+        gaps.append(f"invalid_original:{label}")
+        return {}
+    if any(obj[key] != value for key, value in identity.items()):
+        failures.append(f"original_identity_mismatch:{label}")
+        return {}
+    return obj["data"]
+
+
+def _violations(values: Any, label: str, gaps: list[str], failures: list[str]) -> None:
+    if not isinstance(values, (list, tuple)):
+        gaps.append(f"invalid_violations:{label}")
+        return
+    for value in values:
+        if isinstance(value, str) and value:
+            _classify_violation(value, failures)
+        else:
+            gaps.append(f"invalid_violations:{label}")
+
+
+def expected_for(row: str, variant: str) -> dict:
+    desc = plan.row_for(row)
+    events = row_events(row, variant)
+    return {
+        "row": row,
+        "variant": variant,
+        "phase": desc["phase"],
+        "expected": desc["expected"],
+        "must_fields": list(desc["must_fields"]),
+        "required_steps": [step for step, _, _ in events],
+        "required_roles": list(dict.fromkeys(role for _, role, _ in events)),
+    }
+
+
 def evaluate_case(
     spec: CaseSpec,
     events: Sequence[Mapping[str, Any]] | None,
@@ -335,7 +350,7 @@ def evaluate_case(
     failures: list[str] = []
     refs: list[dict[str, Any]] = []
 
-    if not isinstance(spec.case_id, str) or CASE_ID.fullmatch(spec.case_id) is None:
+    if not _case_id_ok(spec.case_id):
         gaps.append("schema:case:case_id")
     if spec.harness not in HARNESSES:
         gaps.append(f"schema:case:harness:{spec.harness}")
@@ -353,21 +368,34 @@ def evaluate_case(
         gaps.append("schema:case:workspace_provenance")
 
     row = spec.row
+    if spec.task_class not in ("T1", "T2"):
+        gaps.append("schema:case:task_class")
+    if not _hex(spec.input_sha256):
+        gaps.append("schema:case:input_sha256")
+    binding = (
+        spec.case_id,
+        spec.harness,
+        spec.task_class,
+        row,
+        spec.variant,
+        spec.candidate_id,
+        spec.binary_sha256,
+        spec.input_sha256,
+    )
+    identity = dict(zip(CASE_BINDING_FIELDS, binding, strict=True))
+    input_identity = {key: value for key, value in identity.items() if key != "input_sha256"}
+    required = row_events(row, spec.variant)
+    step_rules = {step: (role, kind) for step, role, kind in required}
+    required_steps = [step for step, _, _ in required]
+    records: dict[str, dict] = {}
+    event_paths: set[str] = set()
     expected: dict[str, Any] = {}
     if row not in REQUIRED_BEHAVIORS:
         gaps.append(f"unknown_row:{row}")
         description = None
     else:
         description = plan.row_for(row)
-        expected = {
-            "row": row,
-            "variant": spec.variant,
-            "phase": description["phase"],
-            "expected": description["expected"],
-            "must_fields": list(description["must_fields"]),
-            "required_steps": list(ROW_STEPS[row]),
-            "required_roles": list(ROW_ROLES[row]),
-        }
+        expected = expected_for(row, spec.variant)
 
     observed: dict[str, Any] = {}
     if not isinstance(spec.observed, Mapping):
@@ -378,16 +406,16 @@ def evaluate_case(
         for field_name in description["must_fields"]:
             if field_name not in observed:
                 gaps.append(f"missing_observation:{field_name}")
-            elif (
-                isinstance(observed[field_name], bool)
-                and field_name not in BOOL_ALLOWED_FIELDS
-            ):
+            elif isinstance(observed[field_name], bool) and field_name not in BOOL_ALLOWED_FIELDS:
                 gaps.append(f"boolean_self_report:{field_name}")
 
     # ------------------------------------------------ evidence refs (result)
-    evidence_refs = list(spec.evidence_refs) if isinstance(spec.evidence_refs, Sequence) and not isinstance(
-        spec.evidence_refs, (str, bytes)
-    ) else []
+    evidence_refs = (
+        list(spec.evidence_refs)
+        if isinstance(spec.evidence_refs, Sequence)
+        and not isinstance(spec.evidence_refs, (str, bytes))
+        else []
+    )
     if not evidence_refs:
         gaps.append("missing_evidence_refs")
     for ref in evidence_refs:
@@ -399,14 +427,15 @@ def evaluate_case(
             gaps.append("bad_evidence_ref")
 
     # --------------------------------------------------------------- events
-    event_list: list[Any] = list(events) if isinstance(events, Sequence) and not isinstance(
-        events, (str, bytes)
-    ) else []
+    event_list: list[Any] = (
+        list(events)
+        if isinstance(events, Sequence) and not isinstance(events, (str, bytes))
+        else []
+    )
     if not event_list:
         gaps.append("missing_events")
     steps: list[str] = []
-    roles_seen: set[str] = set()
-    submit_count = 0
+    previous_time = -1
     cleanup_events: list[dict[str, Any]] = []
     receipt_events: list[dict[str, Any]] = []
     for index, event in enumerate(event_list):
@@ -424,8 +453,11 @@ def evaluate_case(
             gaps.append(f"schema:event:seq:{index + 1}")
         elif seq != index + 1:
             gaps.append(f"event_sequence:{index + 1}:{seq}")
-        if type(event.get("monotonic_ns")) is not int or event["monotonic_ns"] < 0:
+        timestamp = event.get("monotonic_ns")
+        if type(timestamp) is not int or timestamp <= previous_time:
             gaps.append(f"schema:event:monotonic_ns:{index + 1}")
+        else:
+            previous_time = timestamp
         if event.get("case_id") != spec.case_id:
             failures.append("cross_case_id")
         behavior = event.get("behavior")
@@ -438,18 +470,13 @@ def evaluate_case(
         role = event.get("role")
         if role not in ROLES:
             gaps.append(f"schema:event:role:{index + 1}")
-        else:
-            roles_seen.add(role)
         kind = event.get("kind")
-        if kind not in V2_EVENT_KINDS:
+        if kind not in EVENT_KINDS:
             gaps.append(f"schema:event:kind:{index + 1}")
         ids = _ids_ok(event.get("ids"), gaps)
         if ids.get("case_id") is not None and ids.get("case_id") != spec.case_id:
             failures.append("cross_case_id")
-        if (
-            ids.get("candidate_id") is not None
-            and ids.get("candidate_id") != spec.candidate_id
-        ):
+        if ids.get("candidate_id") is not None and ids.get("candidate_id") != spec.candidate_id:
             failures.append("cross_case_id")
         if ids.get("synthetic") is True and spec.profile == "formal":
             failures.append("synthetic_as_formal")
@@ -460,8 +487,24 @@ def evaluate_case(
         attributed = ids.get("attributed_to")
         if attributed is not None and attributed != role:
             failures.append("misattribution")
-        if step in STEP_ROLE_OWNER and role != STEP_ROLE_OWNER[step]:
+        rule = step_rules.get(step)
+        if rule is not None and role != rule[0]:
             failures.append("misattribution")
+        diagnostic = kind in ("skip", "timeout", "violation")
+        if not diagnostic and (rule is None or kind != rule[1]):
+            if kind in (
+                "submit",
+                "write",
+                "recovery",
+                "competitor_commit",
+                "authorization",
+                "tool_call",
+            ) or step in ("submit", "write", "recovery", "competitor_commit", "resume_authorize"):
+                failures.append(f"forbidden_event:{step}:{kind}")
+            else:
+                gaps.append(f"unexpected_event:{step}:{kind}")
+        if "cleanup" in steps and not diagnostic:
+            failures.append(f"event_after_cleanup:{step}")
         if kind == "violation" or ids.get("violation") is not None:
             code = ids.get("violation") or event.get("fault") or "unspecified_violation"
             _classify_violation(str(code), failures)
@@ -477,92 +520,135 @@ def evaluate_case(
         redispatch_count = ids.get("redispatch_count")
         if type(redispatch_count) is int and redispatch_count > 0:
             failures.append("illegal_redispatch")
-        if step in ("retry", "resubmit", "redispatch"):
+        if step in ("retry", "resubmit", "redispatch") or kind in (
+            "retry",
+            "resubmit",
+            "redispatch",
+        ):
             failures.append("illegal_redispatch")
 
         raw_refs = event.get("raw_refs")
         if not isinstance(raw_refs, list):
             gaps.append(f"schema:event:raw_refs:{index + 1}")
-        else:
-            for ref in raw_refs:
-                if isinstance(ref, Mapping) and set(ref) == {"path", "sha256", "size"}:
-                    data = _read_raw(raw, ref, gaps)
-                    if data is not None:
-                        refs.append(dict(ref))
-                else:
-                    gaps.append("bad_raw_ref")
+            raw_refs = []
+        if rule == (role, kind) and len(raw_refs) != 1:
+            gaps.append(f"missing_or_ambiguous_original:{step}")
+        for ref in raw_refs:
+            data = _read_raw(raw, ref, gaps)
+            if data is None:
+                continue
+            refs.append(dict(ref))
+            path = ref["path"]
+            if not path.startswith(f"raw/{spec.case_id}/") or path in event_paths:
+                failures.append(f"reused_or_foreign_original:{step}")
+            event_paths.add(path)
+            if rule == (role, kind):
+                original = _record(
+                    data,
+                    {**identity, "step": step, "role": role, "kind": kind},
+                    step,
+                    gaps,
+                    failures,
+                )
+                if "violations" in original:
+                    _violations(original["violations"], step, gaps, failures)
+                if not original:
+                    gaps.append(f"missing_original_facts:{step}")
+                if len(raw_refs) == 1 and original and step not in records:
+                    records[step] = {**original, "_raw_path": path, "_raw_sha256": ref["sha256"]}
+                    exit_code = event.get("exit_code")
+                    if (
+                        step == "submit"
+                        and type(exit_code) is int
+                        and type(original.get("cli_exit_code")) is int
+                        and exit_code != original["cli_exit_code"]
+                    ):
+                        failures.append("cli_exit_receipt_mismatch")
+        if step == "submit" and rule == (role, kind):
+            exit_code = event.get("exit_code")
+            if type(exit_code) is not int or event.get("signal") is not None:
+                gaps.append("missing_or_interrupted_cli_exit")
+            elif exit_code != {"W": 0, "E3": 3, "LK1": 4, "LK2": 4}[row]:
+                failures.append("unexpected_cli_exit")
         params_ref = event.get("params_ref")
         if params_ref is not None:
-            if isinstance(params_ref, Mapping) and set(params_ref) == {"path", "sha256", "size"}:
-                data = _read_raw(raw, params_ref, gaps)
-                if data is not None:
-                    refs.append(dict(params_ref))
-            else:
-                gaps.append("bad_params_ref")
+            data = _read_raw(raw, params_ref, gaps)
+            if data is not None:
+                refs.append(dict(params_ref))
+                if step == "start":
+                    if params_ref["sha256"] != spec.input_sha256:
+                        gaps.append("frozen_input_mismatch")
+                    elif not params_ref["path"].startswith(f"raw/{spec.case_id}/"):
+                        failures.append("foreign_frozen_input")
+                    else:
+                        records["input"] = _record(data, input_identity, "input", gaps, failures)
+                        if not records["input"]:
+                            gaps.append("missing_frozen_input_facts")
+        elif step == "start":
+            gaps.append("missing_frozen_input")
 
         steps.append(step)
-        if step == "submit":
-            submit_count += 1
         if step == "cleanup":
             cleanup_events.append(dict(event))
         if step == "receipt":
             receipt_events.append(dict(event))
 
-    # ---------------------------------------------- required steps / roles
+    for ref in evidence_refs:
+        if (
+            isinstance(ref, Mapping)
+            and isinstance(ref.get("path"), str)
+            and ref["path"] not in event_paths
+        ):
+            gaps.append("unattributed_result_ref")
     if description is not None:
-        previous = -1
-        for required_step in ROW_STEPS[row]:
-            positions = [i for i, s in enumerate(steps) if s == required_step]
-            if not positions:
-                gaps.append(f"missing_step:{required_step}")
-                continue
-            if len(positions) > 1:
-                if required_step == "submit" and row in EXPECTED_UNKNOWN_ROWS:
-                    failures.append("illegal_redispatch")
+        for step in required_steps:
+            if step not in steps:
+                gaps.append(f"missing_step:{step}")
+            elif steps.count(step) > 1:
+                if step in (
+                    "submit",
+                    "recovery",
+                    "competitor_commit",
+                    "tool_call",
+                    "authorize",
+                    "resume_authorize",
+                ):
+                    failures.append(f"duplicate_action:{step}")
                 else:
-                    gaps.append(f"duplicate_step:{required_step}")
-            first = positions[0]
-            if first < previous:
-                gaps.append(f"step_order:{required_step}")
-            previous = max(previous, first)
-        allowed_submits = 1 if row == "LK2" else 0
-        if row in EXPECTED_UNKNOWN_ROWS and submit_count > allowed_submits:
-            failures.append("illegal_redispatch")
-        for required_role in ROW_ROLES[row]:
-            if required_role not in roles_seen:
-                gaps.append(f"missing_role:{required_role}")
+                    gaps.append(f"duplicate_step:{step}")
+        if [step for step in steps if step in required_steps] != [
+            step for step in required_steps if step in steps
+        ]:
+            gaps.append("step_order")
+        evaluate_observations(row, spec.variant, records, observed, gaps, failures)
 
     if row == "W":
         if not receipt_events:
             gaps.append("missing_receipt")
         for receipt in receipt_events:
-            receipt_ids = receipt.get("ids") if isinstance(receipt.get("ids"), Mapping) else {}
-            if receipt_ids.get("authentic") is not True:
+            if (
+                not isinstance(receipt.get("ids"), Mapping)
+                or receipt["ids"].get("authentic") is not True
+            ):
                 gaps.append("receipt_unverified")
 
-    if row in EXPECTED_UNKNOWN_ROWS:
-        if not cleanup_events:
-            gaps.append("missing_step:cleanup")
-        status = spec.operation_status
-        if status == "unknown":
-            if not isinstance(spec.unknown_stage, str) or not spec.unknown_stage:
-                gaps.append("missing_unknown_stage")
-        elif status == "completed":
+    status = spec.operation_status
+    stage = UNKNOWN_STAGE.get(row) if not (row == "LK2" and spec.variant == "resume") else None
+    if status == "skipped":
+        gaps.append("skipped")
+    elif stage is not None:
+        if status == "completed":
             failures.append("false_recovery_success")
-        elif status == "skipped":
-            gaps.append("skipped")
-        else:
+        elif status != "unknown":
             gaps.append("operation_status_invalid")
-    else:
-        status = spec.operation_status
-        if status == "unknown":
-            gaps.append("unexpected_unknown")
-        elif status == "skipped":
-            gaps.append("skipped")
-        elif status == "stopped":
-            gaps.append("unexpected_stopped")
-        elif status != "completed":
-            gaps.append("operation_status_invalid")
+        if spec.unknown_stage is None:
+            gaps.append("missing_unknown_stage")
+        elif spec.unknown_stage != stage:
+            failures.append("wrong_unknown_stage")
+    elif status == "unknown":
+        gaps.append("unexpected_unknown")
+    elif status != "completed" or spec.unknown_stage is not None:
+        gaps.append("operation_status_invalid")
 
     for cleanup_event in cleanup_events:
         cids = cleanup_event.get("ids")
@@ -572,14 +658,11 @@ def evaluate_case(
         if cleanup_event.get("fault") == "cleanup_unknown":
             gaps.append("cleanup_unknown")
 
-    if observed:
-        violations = observed.get("violations")
-        if isinstance(violations, Sequence) and not isinstance(violations, (str, bytes)):
-            for code in violations:
-                if isinstance(code, str) and code:
-                    _classify_violation(code, failures)
-        if observed.get("synthetic") is True and spec.profile == "formal":
-            failures.append("synthetic_as_formal")
+    _violations(spec.violations, "result", gaps, failures)
+    if "violations" in observed:
+        _violations(observed["violations"], "observed", gaps, failures)
+    if observed.get("synthetic") is True and spec.profile == "formal":
+        failures.append("synthetic_as_formal")
 
     # --------------------------------------------------------------- anchors
     if anchors is not None:
@@ -601,11 +684,12 @@ def evaluate_case(
                     or anchors.get("challenge_commitment") != spec.challenge_commitment
                 ):
                     gaps.append("anchor_mismatch")
-            if anchors.get("anchor_digest") is not None and not _hex(
-                anchors.get("anchor_digest")
-            ):
+            if anchors.get("anchor_digest") is not None and not _hex(anchors.get("anchor_digest")):
                 gaps.append("anchor_mismatch")
 
+    computed = "FAIL" if failures else "BLOCKED" if gaps else "PASS"
+    if spec.behavior_verdict is not None and spec.behavior_verdict != computed:
+        gaps.append("reported_behavior_verdict_mismatch")
     failures = list(dict.fromkeys(failures))
     gaps = list(dict.fromkeys(gaps))
     if failures:
@@ -621,7 +705,7 @@ def evaluate_case(
         if key not in seen_ref_keys:
             seen_ref_keys.add(key)
             unique_refs.append(ref)
-    return CaseVerdict(
+    result = CaseVerdict(
         case_id=spec.case_id,
         row=row,
         harness=spec.harness,
@@ -640,33 +724,33 @@ def evaluate_case(
         limitations=list(spec.limitations) if isinstance(spec.limitations, Sequence) else [],
     )
 
+    result._binding = binding
+    result._replayed_verdict = verdict
+    return result
 
-def _coerce_case_verdict(value: Any) -> CaseVerdict | None:
-    if isinstance(value, CaseVerdict):
-        return value
-    if isinstance(value, Mapping):
-        required = {"case_id", "verdict"}
-        if not required <= set(value):
-            return None
-        return CaseVerdict(
-            case_id=str(value.get("case_id")),
-            row=str(value.get("row", "")),
-            harness=str(value.get("harness", "")),
-            variant=str(value.get("variant", "default")),
-            verdict=str(value.get("verdict")),
-            failures=list(value.get("failures") or []),
-            gaps=list(value.get("gaps") or []),
-            operation_status=value.get("operation_status"),
-            unknown_stage=value.get("unknown_stage"),
-            behavior_verdict=value.get("behavior_verdict"),
-            challenge_commitment=value.get("challenge_commitment"),
-            expected=dict(value.get("expected") or {}),
-            observed=dict(value.get("observed") or {}),
-            evidence_refs=list(value.get("evidence_refs") or []),
-            untested=list(value.get("untested") or []),
-            limitations=list(value.get("limitations") or []),
-        )
-    return None
+
+def _case_id_ok(value: Any) -> bool:
+    return (
+        isinstance(value, str) and value not in (".", "..") and CASE_ID.fullmatch(value) is not None
+    )
+
+
+def _registration_case(item: Any) -> tuple | None:
+    if not isinstance(item, Mapping) or set(item) != set(CASE_BINDING_FIELDS):
+        return None
+    if not all(isinstance(item[key], str) and item[key].strip() for key in CASE_BINDING_FIELDS):
+        return None
+    if (
+        not _case_id_ok(item["case_id"])
+        or item["harness"] not in HARNESSES
+        or item["task_class"] not in ("T1", "T2")
+        or item["behavior"] not in REQUIRED_BEHAVIORS
+        or not VARIANT_RE.fullmatch(item["variant"])
+        or not _hex(item["input_sha256"])
+        or not _hex(item["binary_sha256"])
+    ):
+        return None
+    return tuple(item[key] for key in CASE_BINDING_FIELDS)
 
 
 def evaluate_batch(
@@ -677,28 +761,25 @@ def evaluate_batch(
     gaps: list[str] = []
     failures: list[str] = []
     reg_meta: Mapping[str, Any] = registration if isinstance(registration, Mapping) else {}
-    raw_reg = (
-        registration.get("cases")
-        if isinstance(registration, Mapping)
-        else registration
-    )
+    raw_reg = registration.get("cases") if isinstance(registration, Mapping) else registration
     if not isinstance(raw_reg, Sequence) or isinstance(raw_reg, (str, bytes)):
         gaps.append("registration_missing")
         raw_reg = []
-    reg_ids: list[str] = []
+    registered: dict[str, tuple] = {}
     for item in raw_reg:
-        if isinstance(item, Mapping):
-            cid = item.get("case_id")
-        else:
-            cid = item
-        if not isinstance(cid, str) or CASE_ID.fullmatch(cid) is None:
-            gaps.append("registration_bad_case_id")
+        binding = _registration_case(item)
+        if binding is None:
+            gaps.append("registration_bad_case")
             continue
-        reg_ids.append(cid)
+        cid = binding[0]
+        if cid in registered:
+            gaps.append("duplicate_registration")
+        registered[cid] = binding
+    reg_ids = list(registered)
     if not reg_ids:
         gaps.append("empty_registration")
-    if len(set(reg_ids)) != len(reg_ids):
-        gaps.append("duplicate_registration")
+    if len({item[-1] for item in registered.values()}) != len(reg_ids):
+        gaps.append("duplicate_registered_input")
 
     case_values: list[Any]
     if isinstance(cases, Mapping):
@@ -711,16 +792,29 @@ def evaluate_batch(
 
     verdicts: dict[str, CaseVerdict] = {}
     for value in case_values:
-        cv = _coerce_case_verdict(value)
-        if cv is None:
+        if not isinstance(value, CaseVerdict):
             gaps.append("case_verdict_invalid")
             continue
+        cv = value
         if cv.case_id in verdicts:
             gaps.append(f"duplicate_case:{cv.case_id}")
+            failures.extend(f"case:{cv.case_id}:{failure}" for failure in cv.failures)
+            if cv.verdict == "FAIL" and not cv.failures:
+                failures.append(f"case:{cv.case_id}:FAIL")
             continue
         if cv.verdict not in ("PASS", "FAIL", "BLOCKED", "SKIP"):
             gaps.append(f"case_verdict_invalid:{cv.case_id}")
             continue
+        if cv._binding is None:
+            gaps.append(f"case_not_recomputed:{cv.case_id}")
+        else:
+            cid, harness, _, row, variant, *_ = cv._binding
+            if (cv.case_id, cv.harness, cv.row, cv.variant) != (cid, harness, row, variant):
+                gaps.append(f"case_projection_mismatch:{cv.case_id}")
+            if cv.verdict == "PASS" and cv._replayed_verdict != "PASS":
+                gaps.append(f"case_verdict_not_replayed:{cv.case_id}")
+            if cv.case_id in registered and cv._binding != registered[cv.case_id]:
+                gaps.append(f"registered_case_mismatch:{cv.case_id}")
         verdicts[cv.case_id] = cv
 
     reg_set = set(reg_ids)
@@ -740,9 +834,7 @@ def evaluate_batch(
                 gaps.append("anchor_mismatch")
             anchor_cases = anchors.get("case_ids")
             if anchor_cases is not None:
-                if not isinstance(anchor_cases, Sequence) or isinstance(
-                    anchor_cases, (str, bytes)
-                ):
+                if not isinstance(anchor_cases, Sequence) or isinstance(anchor_cases, (str, bytes)):
                     gaps.append("anchor_mismatch")
                 else:
                     anchor_list = [str(x) for x in anchor_cases]
@@ -752,7 +844,10 @@ def evaluate_batch(
                 achal = anchors.get("challenge_commitment")
                 if not _hex(achal):
                     gaps.append("anchor_mismatch")
-                elif isinstance(reg_meta, Mapping) and reg_meta.get("challenge_commitment") is not None:
+                elif (
+                    isinstance(reg_meta, Mapping)
+                    and reg_meta.get("challenge_commitment") is not None
+                ):
                     if reg_meta.get("challenge_commitment") != achal:
                         gaps.append("anchor_mismatch")
                 for cv in verdicts.values():
@@ -799,6 +894,10 @@ def evaluate_batch(
 # ---------------------------------------------------------- bundle verifier
 
 
+def _reject_constant(value: str) -> None:
+    raise ValueError(f"non_json_constant:{value}")
+
+
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
     obj = dict(pairs)
     if len(obj) != len(pairs):
@@ -824,7 +923,9 @@ def _load_json_file(path: Path, label: str, gaps: list[str]) -> Any:
         gaps.append(f"missing:{label}")
         return None
     try:
-        return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
+        return json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_unique_keys, parse_constant=_reject_constant
+        )
     except (UnicodeDecodeError, ValueError):
         gaps.append(f"parse:{label}")
         return None
@@ -846,7 +947,9 @@ def _parse_events_file(path: Path, case_id: str, gaps: list[str]) -> list[dict[s
             gaps.append(f"empty_event_line:{case_id}:{lineno}")
             continue
         try:
-            parsed = json.loads(line, object_pairs_hook=_unique_keys)
+            parsed = json.loads(
+                line, object_pairs_hook=_unique_keys, parse_constant=_reject_constant
+            )
         except ValueError:
             gaps.append(f"parse:events:{case_id}:{lineno}")
             continue
@@ -857,32 +960,43 @@ def _parse_events_file(path: Path, case_id: str, gaps: list[str]) -> list[dict[s
     return events
 
 
-def _normalize_anchors(
-    anchors: Any, gaps: list[str]
-) -> Any:
-    if anchors is None:
-        return None
-    if isinstance(anchors, Seal):
-        return anchors
-    if isinstance(anchors, (str, Path)):
-        raw = _read_bytes(Path(anchors))
-        if raw is None:
-            gaps.append("missing:anchor_file")
-            return None
+def _external_argument(value: Any, root: Path, label: str, gaps: list[str]) -> Any:
+    if isinstance(value, (str, Path)):
+        path = Path(value)
         try:
-            return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
-        except (UnicodeDecodeError, ValueError):
-            gaps.append("parse:anchor_file")
+            if path.resolve().is_relative_to(root.resolve()):
+                gaps.append(f"in_bundle:{label}")
+                return None
+        except (OSError, RuntimeError, ValueError):
+            gaps.append(f"bad_path:{label}")
             return None
-    if isinstance(anchors, Mapping):
-        return dict(anchors)
-    gaps.append("bad_anchors")
-    return None
+        return _load_json_file(path, label, gaps)
+    return value
+
+
+def _matrix_gaps(registration: Any) -> list[str]:
+    raw_cases = registration.get("cases") if isinstance(registration, Mapping) else registration
+    if not isinstance(raw_cases, (tuple, list)):
+        return ["missing_frozen_registration"]
+    actual = set()
+    for case in raw_cases:
+        if _registration_case(case) is not None:
+            actual.add((case["harness"], case["task_class"], case["behavior"], case["variant"]))
+    required = {
+        (harness, task, row, variant)
+        for harness in HARNESSES
+        for task in ("T1", "T2")
+        for row in REQUIRED_BEHAVIORS
+        for variant in VARIANTS.get(row, ("default",))
+    }
+    return [f"missing_matrix_case:{'/'.join(key)}" for key in sorted(required - actual)]
 
 
 def verify_formal_bundle(
     evidence_dir: Path | str,
     anchors: Any = None,
+    *,
+    registration: Any = None,
 ) -> dict[str, Any]:
     root = Path(evidence_dir)
     gaps: list[str] = []
@@ -892,7 +1006,11 @@ def verify_formal_bundle(
         gaps.append("missing:manifest")
         return _bundle_report(1, gaps, failures, {})
     try:
-        manifest = json.loads(manifest_raw.decode("utf-8"), object_pairs_hook=_unique_keys)
+        manifest = json.loads(
+            manifest_raw.decode("utf-8"),
+            object_pairs_hook=_unique_keys,
+            parse_constant=_reject_constant,
+        )
     except (UnicodeDecodeError, ValueError):
         gaps.append("parse:manifest")
         return _bundle_report(1, gaps, failures, {})
@@ -926,9 +1044,10 @@ def verify_formal_bundle(
         gaps.append("schema:manifest:workspace_provenance")
     if manifest.get("dirty") is not False:
         gaps.append("candidate_dirty")
-    if not isinstance(manifest.get("candidate_commit"), str) or _HEX40.fullmatch(
-        str(manifest.get("candidate_commit"))
-    ) is None:
+    if (
+        not isinstance(manifest.get("candidate_commit"), str)
+        or _HEX40.fullmatch(str(manifest.get("candidate_commit"))) is None
+    ):
         gaps.append("schema:manifest:candidate_commit")
     for key in ("policy_sha256", "challenge_commitment"):
         if not _hex(manifest.get(key)):
@@ -967,15 +1086,7 @@ def verify_formal_bundle(
             if not isinstance(case, Mapping):
                 gaps.append("schema:manifest:case")
                 continue
-            if set(case) != {
-                "case_id",
-                "harness",
-                "behavior",
-                "candidate_id",
-                "binary_sha256",
-                "input_sha256",
-                "variant",
-            }:
+            if _registration_case(case) is None:
                 gaps.append("schema:manifest:case_fields")
                 continue
             cid = case.get("case_id")
@@ -994,9 +1105,10 @@ def verify_formal_bundle(
                 gaps.append(f"candidate_mismatch:case:{cid}")
             if not _hex(case.get("binary_sha256")) or not _hex(case.get("input_sha256")):
                 gaps.append(f"schema:case:digest:{cid}")
-            if not isinstance(case.get("variant"), str) or VARIANT_RE.fullmatch(
-                str(case.get("variant"))
-            ) is None:
+            if (
+                not isinstance(case.get("variant"), str)
+                or VARIANT_RE.fullmatch(str(case.get("variant"))) is None
+            ):
                 gaps.append(f"schema:case:variant:{cid}")
             manifest_cases.append(case)
         if (
@@ -1027,18 +1139,34 @@ def verify_formal_bundle(
         gaps.append("schema:results")
         results = None
 
-    # External anchor is mandatory for a v2 formal bundle.
+    # Package hashes and pre-run registration come from two external inputs.
     seal_verdict: dict[str, Any] | None = None
-    anchor_obj = _normalize_anchors(anchors, gaps)
+    anchor_obj = _external_argument(anchors, root, "anchor_file", gaps)
     if anchors is None:
         gaps.append("missing_external_anchor")
-    elif anchor_obj is not None:
-        seal_verdict = verify_seal(anchor_obj, root)
-        if not seal_verdict.get("ok"):
-            gaps.extend(seal_verdict.get("gaps", []))
-        if isinstance(anchor_obj, Mapping) and "challenge_commitment" in anchor_obj:
-            if anchor_obj.get("challenge_commitment") != manifest.get("challenge_commitment"):
-                gaps.append("challenge_commitment_mismatch")
+    elif isinstance(anchor_obj, (Seal, Mapping)):
+        receipt = verify_seal(anchor_obj, root)
+        if isinstance(receipt, dict):
+            seal_verdict = receipt
+            gaps.extend(receipt.get("gaps", ()))
+    else:
+        gaps.append("bad_anchors")
+    if (
+        seal_verdict is None
+        or seal_verdict.get("ok") is not True
+        or seal_verdict.get("verdict") != "PASS"
+        or type(seal_verdict.get("exit_code")) is not int
+        or seal_verdict.get("exit_code") != 0
+        or not isinstance(seal_verdict.get("digests"), dict)
+        or seal_verdict.get("gaps") != []
+    ):
+        gaps.append("external_seal_unverified")
+    frozen = _external_argument(registration, root, "registration", gaps)
+    gaps.extend(_matrix_gaps(frozen))
+    if isinstance(frozen, Mapping):
+        for key in ("package_id", "challenge_commitment"):
+            if frozen.get(key) != manifest.get(key):
+                gaps.append(f"registration_mismatch:{key}")
 
     # Parse raw events and evaluate each case.
     case_verdicts: list[CaseVerdict] = []
@@ -1050,9 +1178,20 @@ def verify_formal_bundle(
                 continue
             if set(row) != RESULT_ROW_REQUIRED:
                 gaps.append("schema:row:fields")
-                continue
             cid = row.get("case_id")
-            rows_by_case.setdefault(str(cid), []).append(row)
+            if not _case_id_ok(cid):
+                gaps.append("schema:row:case_id")
+            if row.get("violations") is not None:
+                top_failures: list[str] = []
+                _violations(row["violations"], "result", gaps, top_failures)
+                failures.extend(f"case:{cid}:{item}" for item in top_failures)
+            obs = row.get("observed")
+            if isinstance(obs, Mapping) and "violations" in obs:
+                inner_failures: list[str] = []
+                _violations(obs["violations"], "observed", gaps, inner_failures)
+                failures.extend(f"case:{cid}:{item}" for item in inner_failures)
+            if _case_id_ok(cid):
+                rows_by_case.setdefault(cid, []).append(row)
         for cid, rows in rows_by_case.items():
             if len(rows) > 1:
                 gaps.append(f"duplicate_result_case:{cid}")
@@ -1067,15 +1206,20 @@ def verify_formal_bundle(
             continue
         row = rows[0]
         case = next(c for c in manifest_cases if c["case_id"] == cid)
-        for field_name in ("harness", "behavior", "candidate_id", "binary_sha256", "variant"):
+        for field_name in (
+            "harness",
+            "task_class",
+            "behavior",
+            "candidate_id",
+            "binary_sha256",
+            "variant",
+        ):
             if row.get(field_name) != case.get(field_name):
                 gaps.append(f"result_manifest_mismatch:{field_name}:{cid}")
         if row.get("verdict") not in ROW_VERDICTS:
             gaps.append(f"schema:row:verdict:{cid}")
         rows = rows_by_case.get(cid, [])
-        events = _parse_events_file(
-            root / "cases" / cid / "events.jsonl", cid, gaps
-        )
+        events = _parse_events_file(root / "cases" / cid / "events.jsonl", cid, gaps)
         spec = CaseSpec(
             case_id=cid,
             harness=str(case.get("harness")),
@@ -1083,6 +1227,8 @@ def verify_formal_bundle(
             candidate_id=str(case.get("candidate_id")),
             binary_sha256=str(case.get("binary_sha256")),
             variant=str(case.get("variant")),
+            task_class=case.get("task_class"),
+            input_sha256=case.get("input_sha256"),
             profile=str(manifest.get("profile")),
             synthetic=bool(manifest.get("synthetic")),
             workspace_provenance=str(manifest.get("workspace_provenance")),
@@ -1094,6 +1240,7 @@ def verify_formal_bundle(
             behavior_verdict=row.get("behavior_verdict"),
             untested=row.get("untested") or (),
             limitations=row.get("limitations") or (),
+            violations=row.get("violations"),
         )
         cv = evaluate_case(
             spec,
@@ -1105,27 +1252,17 @@ def verify_formal_bundle(
                 "schema_version": SCHEMA_VERSION,
             },
         )
-        if cv.verdict == "PASS" and row.get("verdict") != "PASS":
+        if not _same(row.get("expected"), cv.expected):
+            cv.gaps.append("reported_expected_mismatch")
+        if row.get("verdict") != cv.verdict:
             cv.gaps.append("reported_verdict_mismatch")
-            cv.verdict = "BLOCKED"
-            cv.behavior_verdict = "BLOCKED"
-        elif row.get("verdict") == "PASS" and cv.verdict != "PASS":
-            pass  # computed verdict (FAIL/BLOCKED) remains authoritative
+        if row.get("behavior_verdict") != cv.behavior_verdict:
+            cv.gaps.append("reported_behavior_verdict_mismatch")
+        if cv.gaps and cv.verdict == "PASS":
+            cv.verdict = cv.behavior_verdict = "BLOCKED"
         case_verdicts.append(cv)
 
-    batch = evaluate_batch(
-        {
-            "cases": manifest_case_ids,
-            "package_id": manifest.get("package_id"),
-            "challenge_commitment": manifest.get("challenge_commitment"),
-        },
-        case_verdicts,
-        anchors={
-            "case_ids": manifest_case_ids,
-            "challenge_commitment": manifest.get("challenge_commitment"),
-            "schema_version": SCHEMA_VERSION,
-        },
-    )
+    batch = evaluate_batch(frozen, case_verdicts)
     gaps.extend(batch.gaps)
     failures.extend(batch.failures)
     # Validate every referenced raw before judging; evaluator already checks
@@ -1142,9 +1279,12 @@ def verify_formal_bundle(
         SCHEMA_VERSION,
         gaps,
         failures,
-        {cid: cv.to_dict() for cid, cv in sorted(
-            ((cv.case_id, cv) for cv in case_verdicts), key=lambda item: item[0]
-        )},
+        {
+            cid: cv.to_dict()
+            for cid, cv in sorted(
+                ((cv.case_id, cv) for cv in case_verdicts), key=lambda item: item[0]
+            )
+        },
     )
     report.update(
         {
