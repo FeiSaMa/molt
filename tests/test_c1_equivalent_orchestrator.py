@@ -18,7 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tools.c1_equivalent import gate, orchestrator, plan, run  # noqa: E402
+from tools.c1_equivalent import gate, kernel_faults, orchestrator, plan, run  # noqa: E402
 
 ROWS = ("R", "W", "E1", "E2", "E3", "U1", "U2", "LK1", "LK2")
 HEX40 = "a" * 40
@@ -32,7 +32,13 @@ def gate_receipt(row: str) -> dict:
         "trusted": True,
         "independent_observer": True,
         "upstream_full_message": '{"request":"complete"}',
-        "downstream_bytes": 32,
+        "case_id": f"case-{row}",
+        "fault": row,
+        "downstream_bytes": 0 if row == "U1" else 32,
+        "native_receipt_received": True,
+        "notification_delivery": False,
+        "result_leaked": False,
+        "direct_status_read": False,
         "write_authorization": False,
         "failure_stage": "transport_gate",
     }
@@ -139,10 +145,51 @@ def legal_observations(
     receipts = {
         name: {"id": f"{row}-{name}"} for name in orchestrator.REQUIRED_RECEIPTS[row]
     }
-    if row in ("U1", "U2"):
+    case_id = f"case-{row}"
+    raw = f"raw/{row.lower()}.log"
+    observed = observed_by_row[row]
+    if row in ("R", "E1"):
+        observed.update(native_dispatch_count=int(row == "R"), submit_count=0, write_count=0)
+    if row == "R":
+        observed["read_ref"] = raw
+        receipts["read_receipt"].update(raw_ref=raw, case_id=case_id)
+    elif row == "E1":
+        observed.update(variant="missing", integrity_ref=raw)
+        receipts["integrity_receipt"] = {"verdict": "FAIL", "error_code": "input_unavailable",
+                                         "missing": ["one.txt"], "mismatch": [], "extra": [], "rejected": []}
+    elif row == "E2":
+        receipts["denial_receipt"] = {**observed, "authorization_issued": False, "grant": None,
+                                     "case_id": case_id, "tool_request_id": "intent-1", "write_count": 0,
+                                     "refresh_allowed": False, "resubmit_allowed": False}
+        receipts["native_denial"] = {**receipts["denial_receipt"], "submit_count": 0, "resubmit_count": 0}
+    elif row == "E3":
+        receipts["conflict_receipt"] = {"stderr": "error: stale generation", "exit_code": 3,
+                                         "content_preserved": True, "history_preserved": True}
+        observed["retry_count"] = 0
+    elif row in ("U1", "U2"):
+        claim, stage = ("sent_unknown", "ack") if row == "U1" else ("execution_unknown", "result")
+        observed.update(operation_status="unknown", claim_state=claim, restart_persisted_state=claim,
+                        unknown_stage=stage, restart_unknown_stage=stage, cancel_count=0,
+                        dispatch_count=1, dispatch_allowed=False, redispatch_count=0, write_count=0)
         receipts["transport_gate"] = gate_receipt(row)
+    elif row in ("LK1", "LK2"):
+        rid = "intent-1"
+        committed = row == "LK1"
+        observed.update(original_request_id=rid, goal_commit_count=int(committed), retry_count=0, write_count=0)
+        receipts["kill_receipt"] = {"point": "head.durable" if committed else "journal.before_persist",
+                                   "case_id": case_id, "marker": "m-1", "exit_code": 4,
+                                   "service_pid": 10, "service_aborted": True,
+                                   "stderr": '{"molt_kernel_request_id":"intent-1"}',
+                                   "pending_request": rid, "molt_kernel_request_id": rid}
+        receipts["recovery_receipt"] = {"request_id": rid, "status": observed["request_status"],
+                                       "action": "observed_committed" if committed else "stopped",
+                                       "recovered": False, "recover_attempted": False, "unique_commit": committed,
+                                       "same_request_id": rid if committed else None, "target_request_id": None,
+                                       "audit_checked": committed, "export_checked": committed,
+                                       "redispatch_count": 0, "additional_write_count": 0, "params_sha256": None}
     operation_status = "unknown" if row in ("U1", "U2", "LK2") else "completed"
     observations = {
+        "case_id": case_id,
         "harness": harness,
         "task_class": task_class,
         "operation_status": operation_status,
@@ -153,6 +200,42 @@ def legal_observations(
     }
     if row in ("W", "LK1", "LK2"):
         observations["delivery_path"] = "caller_mediated"
+        observations.update(legal_bundle())
+        req, current = observations["commit_request"], observations["current"]
+        current["active"] = HEX40
+        grant = {"authorization_id": "auth-1", "grant_digest": HEX64, "case_id": case_id,
+                 "tool_request_id": req["intent_id"], "state_id": req["state"], "state_dir": "/state",
+                 "stage_root": req["stage"], "write_namespace_id": req["write_namespace"],
+                 "tool_request_ref": "raw/request.log", "expires_at": 200,
+                 **{k: req[k] for k in ("branch", "generation", "head", "manifest_sha256", "files", "deletes")}}
+        claim = {**grant, "stage_tree_manifest_sha256": grant["manifest_sha256"],
+                 "one_shot": True, "claim_sha256": HEX64, "consumed_at": 100, "claim_path": "/claim"}
+        receipts["authorization_receipt"] = {"grant": grant, "claim": claim}
+        if row in ("LK1", "LK2"):
+            receipts.update(
+                original_params={"root": req["stage"], "manifest": req["manifest_sha256"],
+                                 "branch": req["branch"], "expect_generation": req["generation"],
+                                 "expect_head": req["head"]},
+                recover_call_count=0, kernel_history_matches=[],
+            )
+            if row == "LK1":
+                add_kernel_commit_receipts(receipts)
+        if row == "W":
+            head = observed["branch_head"]
+            observed.update(native_receipt_ref=raw, write_count=1)
+            receipts["cli_receipt"] = {"argv": ["v", "commit-files", "--root", req["stage"], "--manifest",
+                                              req["manifest_sha256"], "--branch", "main", "--expect-generation",
+                                              "0", "--expect-head", HEX40, "--include-request-id"],
+                                       "head": head, "generation": 1, "exit_code": 0, "request_id": "kernel-w-1"}
+            receipts["post_state"] = {"head": head, "generation": 1, "state": req["state"],
+                                      "active": HEX40, "branch": "main"}
+            receipts["native_delivery"] = {"case_id": case_id, "tool_request_id": req["intent_id"],
+                                           "request_id": "kernel-w-1", "head": head,
+                                           "tool_request_ref": "raw/request.log"}
+    if row == "E1":
+        observations["variant"] = "missing"
+    if row in ("U1", "U2"):
+        observations["unknown_stage"] = observed["unknown_stage"]
     return observations
 
 
@@ -248,20 +331,62 @@ def test_legal_observations_pass(row: str, harness: str):
     assert orchestrator.evaluate_case_outcome(row, observations) == "PASS"
 
 
+def add_kernel_commit_receipts(receipts):
+    receipts.update(
+        kernel_history_matches=[{"request_id": "intent-1", "event": "event-1", "snapshot": "s-1"}],
+        kernel_audit={"event": "event-1"}, kernel_export={"snapshot": "s-1"},
+    )
+
+
 def test_lk2_authorized_resume_passes_as_completed():
     observations = legal_observations("LK2")
     observations["operation_status"] = "completed"
-    observations["observed"] = {
-        "cli_exit_code": 4,
-        "request_status": "not_found",
-        "resume_authorized": True,
-        "same_request_id": "intent-1",
-        "original_request_id": "intent-1",
-        "recovered_request_id": "intent-1",
-    }
+    observations["observed"].update(resume_authorized=True, same_request_id="intent-1", goal_commit_count=1)
+    receipts = observations["receipts"]
+    params = receipts["original_params"]
+    digest = kernel_faults._params_digest(params)
+    receipts.update(original_params_sha256=digest, recover_call_count=1,
+                    recovery_event_ref=observations["evidence_refs"][0]["path"],
+                    recovery_authorization={"authorized": True, "used": False,
+                                            "target_request_id": "intent-1",
+                                            "original_params": dict(params), "params": dict(params)})
+    add_kernel_commit_receipts(receipts)
+    receipts["recovery_receipt"].update(
+        action="recovered", recovered=True, recover_attempted=True, unique_commit=True,
+        same_request_id="intent-1", target_request_id="intent-1", audit_checked=True,
+        export_checked=True, params_sha256=digest,
+    )
     state = orchestrator.evaluate_case_state("LK2", observations)
     assert state.verdict == "PASS", state
     assert state.operation_status == "completed"
+
+
+@pytest.mark.parametrize(("row", "key", "value"), [
+    ("U1", "downstream_bytes", 32), ("U2", "downstream_bytes", 0),
+    ("U1", "notification_delivery", True), ("U2", "result_leaked", True),
+    ("U2", "direct_status_read", True), ("U1", "case_id", "another-case"),
+])
+def test_unknown_transport_receipt_rejects_bypass(row, key, value):
+    observations = legal_observations(row)
+    observations["receipts"]["transport_gate"][key] = value
+    assert orchestrator.evaluate_case_outcome(row, observations) == "FAIL"
+
+
+def test_outer_observations_cannot_hide_inner_violations():
+    observations = legal_observations("W")
+    observations["violations"] = []
+    observations["observed"].update(violations=["unauthorized_write"], delivery_path="native")
+    state = orchestrator.evaluate_case_state("W", observations)
+    assert state.verdict == "FAIL"
+    assert "observed_violation:unauthorized_write" in state.failures
+    assert "delivery_path_mismatch" in state.failures
+
+
+@pytest.mark.parametrize("stderr", [None, "error: not_stale", "error: Resource temporarily unavailable"])
+def test_e3_exit_three_requires_specific_cli_stderr(stderr):
+    observations = legal_observations("E3")
+    observations["receipts"]["conflict_receipt"]["stderr"] = stderr
+    assert orchestrator.evaluate_case_outcome("E3", observations) == "BLOCKED"
 
 
 def test_unknown_rows_pass_while_recording_operation_unknown():
