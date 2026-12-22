@@ -369,11 +369,11 @@ class EvidenceSink:
                 "behavior",
                 "input_sha256",
             }
-            optional = {"variant"}
+            optional = {"variant", "task_class"}
             keys = set(case)
             if not allowed <= keys or not keys <= allowed | optional:
                 raise EvidenceError(
-                    "case fields must be case_id/harness/behavior/input_sha256[/variant]"
+                    "case fields must be case_id/harness/behavior/input_sha256[/variant/task_class]"
                 )
             case_id = case["case_id"]
             if not isinstance(case_id, str) or CASE_ID.fullmatch(case_id) is None:
@@ -395,7 +395,11 @@ class EvidenceSink:
             variant = case.get("variant", "default")
             if not isinstance(variant, str) or VARIANT_RE.fullmatch(variant) is None:
                 raise EvidenceError("bad variant")
+            task_class = case.get("task_class", "T1")
+            if task_class not in ("T1", "T2"):
+                raise EvidenceError("bad task_class")
             record = {
+                "task_class": task_class,
                 "case_id": case_id,
                 "harness": harness,
                 "behavior": behavior,
@@ -670,6 +674,7 @@ class EvidenceSink:
         row = {
             "case_id": case_id,
             "harness": case["harness"],
+            "task_class": case["task_class"],
             "behavior": case["behavior"],
             "candidate_id": case["candidate_id"],
             "binary_sha256": case["binary_sha256"],
@@ -861,7 +866,9 @@ class Seal:
                 raise EvidenceError(f"seal {key} must be 64 lowercase hex")
         if data["schema"] != SCHEMA_ID:
             raise EvidenceError("seal schema mismatch")
-        if data["schema_version"] != SCHEMA_VERSION:
+        if not isinstance(data["package_id"], str) or not data["package_id"].strip():
+            raise EvidenceError("seal package_id must be a non-empty string")
+        if type(data["schema_version"]) is not int or data["schema_version"] != SCHEMA_VERSION:
             raise EvidenceError("seal schema_version mismatch")
         return cls(**dict(data))
 
@@ -888,8 +895,8 @@ def _anchor_digest(
 
 def _read_regular(path: Path) -> bytes:
     cursor = path
-    if cursor.is_symlink():
-        raise EvidenceError(f"symlink refused: {path}")
+    if cursor.is_symlink() or not cursor.is_file():
+        raise EvidenceError(f"regular file required: {path}")
     return path.read_bytes()
 
 
@@ -975,8 +982,8 @@ class SealVerifier:
         gaps: list[str] = []
         if isinstance(seal, (str, Path)):
             try:
-                raw_seal = Path(seal).read_bytes()
-            except OSError:
+                raw_seal = _read_regular(Path(seal))
+            except (OSError, EvidenceError, ValueError):
                 gaps.append("seal_unreadable")
                 return self._report(gaps, {})
             try:
@@ -1024,6 +1031,14 @@ class SealVerifier:
 
         manifest = self._load_json(self.root / "manifest.json", "manifest", gaps)
         results = self._load_json(self.root / "results.json", "results", gaps)
+        if not isinstance(manifest, Mapping):
+            gaps.append("manifest_schema")
+        if not isinstance(results, Mapping):
+            gaps.append("results_schema")
+        case_list = manifest.get("cases") if isinstance(manifest, Mapping) else None
+        if not isinstance(case_list, list) or not case_list or not all(isinstance(c, Mapping) for c in case_list):
+            gaps.append("manifest_cases")
+            case_list = []
         if isinstance(manifest, Mapping):
             if manifest.get("schema") != SCHEMA_ID or manifest.get("schema_version") != 2:
                 gaps.append(
@@ -1035,7 +1050,7 @@ class SealVerifier:
                 gaps.append("challenge_commitment_mismatch")
             manifest_case_ids = sorted(
                 str(c.get("case_id"))
-                for c in manifest.get("cases", [])
+                for c in case_list
                 if isinstance(c, Mapping)
             )
             actual_case_ids = sorted(digests["case_event_sha256"])
@@ -1089,7 +1104,7 @@ class SealVerifier:
         # per-case event files: schema/version, seq monotonicity, raw refs
         manifest_cases = {}
         if isinstance(manifest, Mapping):
-            for case in manifest.get("cases", []):
+            for case in case_list:
                 if isinstance(case, Mapping) and isinstance(case.get("case_id"), str):
                     manifest_cases[case["case_id"]] = case
         for case_id in sorted(digests["case_event_sha256"]):
@@ -1127,6 +1142,11 @@ class SealVerifier:
                     seqs.append(seq)
                 if event.get("case_id") != case_id:
                     gaps.append(f"event_case_mismatch:{case_id}:{lineno}")
+                params_ref = event.get("params_ref")
+                if isinstance(params_ref, Mapping):
+                    refs.append(params_ref)
+                elif params_ref is not None:
+                    gaps.append(f"event_params_ref_schema:{case_id}:{lineno}")
                 raw_refs = event.get("raw_refs")
                 if isinstance(raw_refs, list):
                     refs.extend(r for r in raw_refs if isinstance(r, Mapping))
@@ -1143,7 +1163,11 @@ class SealVerifier:
             if set(ref) != {"path", "sha256", "size"}:
                 gaps.append("bad_raw_ref")
                 continue
-            key = (str(ref.get("path")), str(ref.get("sha256")), ref.get("size") or 0)
+            size = ref.get("size")
+            if type(size) is not int or size < 0:
+                gaps.append("bad_raw_size")
+                continue
+            key = (str(ref.get("path")), str(ref.get("sha256")), size)
             if key in seen_refs:
                 continue
             seen_refs.add(key)
@@ -1155,16 +1179,19 @@ class SealVerifier:
             ]
             if len(row_cases) != len(results.get("rows", [])):
                 gaps.append("results_row_schema")
-            row_ids = [r.get("case_id") for r in row_cases]
+            row_ids = [r.get("case_id") for r in row_cases if isinstance(r.get("case_id"), str)]
+            if len(row_ids) != len(row_cases):
+                gaps.append("results_case_id_schema")
             if len(row_ids) != len(set(row_ids)):
                 gaps.append("duplicate_result_case")
             if sorted(str(x) for x in row_ids) != sorted(manifest_cases):
                 gaps.append("results_case_set_mismatch")
             for row in row_cases:
-                case = manifest_cases.get(row.get("case_id"))
+                cid = row.get("case_id")
+                case = manifest_cases.get(cid) if isinstance(cid, str) else None
                 if case is None:
                     continue
-                for field in ("harness", "behavior", "candidate_id", "binary_sha256", "variant"):
+                for field in ("harness", "task_class", "behavior", "candidate_id", "binary_sha256", "variant"):
                     if row.get(field) != case.get(field):
                         gaps.append(f"result_manifest_mismatch:{field}:{case.get('case_id')}")
         return self._report(gaps, digests)
