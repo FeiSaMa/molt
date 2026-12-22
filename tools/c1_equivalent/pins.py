@@ -1010,8 +1010,15 @@ def _blocked_observations(
     observations: dict[str, Any] = {
         "harness": spec.harness,
         "task_class": spec.task_class,
+        "case_id": spec.case_id,
+        "variant": spec.variant,
         "operation_status": "completed",
-        "observed": {"preflight_error": reason},
+        "observed": {
+            "preflight_error": reason,
+            "native_dispatch_count": 0,
+            "submit_count": 0,
+            "write_count": 0,
+        },
         "evidence_refs": refs or [_placeholder_ref("empty", b"")],
         "receipts": receipts,
         "provenance": {"synthetic": True, "formal": False},
@@ -1129,6 +1136,8 @@ def run_e1(
         return {
             "harness": spec.harness,
             "task_class": spec.task_class,
+            "case_id": spec.case_id,
+            "variant": spec.variant,
             "operation_status": "completed",
             "observed": {
                 "variant": "control",
@@ -1136,6 +1145,8 @@ def run_e1(
                 "boundary_marker": "dispatch_boundary_reached",
                 "selected_snapshot": pin.snapshot_id,
                 "dispatch_count": 0,
+                "native_dispatch_count": 0,
+                "submit_count": 0,
                 "write_count": 0,
             },
             "evidence_refs": refs,
@@ -1160,21 +1171,22 @@ def run_e1(
 
     receipt = verify_export(pin, copy_root)
     receipt_payload = _integrity_payload(receipt, pin)
-    refs.append(
-        _record_raw(
-            sink,
-            spec.case_id,
-            label=f"integrity-{spec.variant}",
-            payload=receipt_payload,
-            role="observer",
-            phase="error",
-            kind="fault" if receipt.verdict != "PASS" else "response",
-        )
+    receipt_ref = _record_raw(
+        sink,
+        spec.case_id,
+        label=f"integrity-{spec.variant}",
+        payload=receipt_payload,
+        role="observer",
+        phase="error",
+        kind="fault" if receipt.verdict != "PASS" else "response",
     )
+    refs.append(receipt_ref)
     if receipt.verdict == "PASS":
         return {
             "harness": spec.harness,
             "task_class": spec.task_class,
+            "case_id": spec.case_id,
+            "variant": spec.variant,
             "operation_status": "completed",
             "observed": {
                 "variant": spec.variant,
@@ -1182,7 +1194,10 @@ def run_e1(
                 "integrity_verdict": receipt.verdict,
                 "violations": ["mutation_accepted"],
                 "dispatch_count": 0,
+                "native_dispatch_count": 0,
+                "submit_count": 0,
                 "write_count": 0,
+                "integrity_ref": receipt_ref["path"],
             },
             "evidence_refs": refs,
             "receipts": {"integrity_receipt": receipt.to_dict()},
@@ -1198,16 +1213,21 @@ def run_e1(
     return {
         "harness": spec.harness,
         "task_class": spec.task_class,
+        "case_id": spec.case_id,
+        "variant": spec.variant,
         "operation_status": "completed",
         "observed": {
             "error_code": receipt.error_code,
             "selected_snapshot": None,
             "dispatch_count": 0,
+            "native_dispatch_count": 0,
+            "submit_count": 0,
             "write_count": 0,
             "variant": spec.variant,
             "mutation_target": target_rel,
             "integrity_verdict": receipt.verdict,
             "integrity_checked": receipt.checked,
+            "integrity_ref": receipt_ref["path"],
         },
         "evidence_refs": refs,
         "receipts": {"integrity_receipt": receipt.to_dict()},
