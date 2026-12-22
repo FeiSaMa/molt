@@ -35,7 +35,11 @@ args = raw[idx + 2:]
 cmd = args[0]
 
 FILES = {{"notes.txt": b"alpha\n", "config.json": b'{{"k":"v"}}\n'}}
-SNAPSHOT = "snap-a"
+SNAPSHOT = "a" * 64
+STATE_ID = "sha256:" + "1" * 64
+EVENT = "sha256:" + "2" * 64
+CURRENT = {{"generation": 1}}
+commit_marker = Path(ws) / "fake-commit"
 
 def emit(payload, code=0, raw_override=None):
     data = raw_override if raw_override is not None else json.dumps(payload).encode("utf-8")
@@ -48,16 +52,21 @@ if cmd == "init":
         sys.stdout.buffer.write(b"partial")
         sys.stderr.buffer.write(b"init-failed")
         raise SystemExit(7)
-    emit({{"state": "initialized"}})
+    emit({{"workspace": ws, "state": str(Path(ws) / "state"), "provenance": "synthetic"}})
 elif cmd == "commit-files":
-    emit({{"snapshot": SNAPSHOT, "changed": True}})
+    commit_marker.touch(exist_ok=False)
+    emit({{"snapshot": SNAPSHOT, "changed": True, "current": CURRENT, "event": EVENT,
+          "request_id": "synthetic-versions-506abbe7-7c24-4259-a876-42dda981d016"}})
 elif cmd == "status":
-    emit({{"state_id": "state-1", "provenance": {{"synthetic": True}}, "generation": 1,
-          "branches": {{"main": SNAPSHOT}}, "active": SNAPSHOT, "pending_request": None}})
+    committed = commit_marker.exists()
+    emit({{"state_id": STATE_ID, "provenance": "synthetic", "generation": int(committed),
+          "current": CURRENT if committed else None, "last_event": EVENT if committed else None,
+          "branches": {{"main": SNAPSHOT}} if committed else {{}},
+          "active": SNAPSHOT if committed else None, "pending_request": None}})
 elif cmd == "show":
     files = {{name: {{"sha256": "sha256:" + hashlib.sha256(data).hexdigest(),
                     "size": len(data)}} for name, data in FILES.items()}}
-    emit({{"snapshot": SNAPSHOT, "files": files}})
+    emit({{"snapshot": SNAPSHOT, "descriptor": {{"files": files}}, "files": files}})
 elif cmd == "export":
     into = Path(args[args.index("--into") + 1])
     snapshot = args[args.index("--") + 1]
@@ -339,7 +348,7 @@ def test_run_all_variants_records_evidence_verdicts_and_cleanup(tmp_path: Path, 
 
     case_dir = evidence / "cases" / "e1-missing"
     metadata_lines = (case_dir / "cli-metadata.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(metadata_lines) == 5
+    assert len(metadata_lines) == 6
     first = json.loads(metadata_lines[0])
     assert first["argv"][0] == str(cli)
     assert first["cwd"]
@@ -347,7 +356,12 @@ def test_run_all_variants_records_evidence_verdicts_and_cleanup(tmp_path: Path, 
     stdout_file = case_dir / first["raw_stdout"]["path"]
     stderr_file = case_dir / first["raw_stderr"]["path"]
     assert stdout_file.is_file() and stderr_file.is_file()
-    assert stdout_file.read_bytes() == b'{"state": "initialized"}'
+    workspace = by_variant["missing"]["workspace"]
+    assert json.loads(stdout_file.read_bytes()) == {
+        "workspace": workspace,
+        "state": str(Path(workspace) / "state"),
+        "provenance": "synthetic",
+    }
     assert stderr_file.read_bytes() == b"fake-cli-stderr"
     kernel_facts = json.loads((case_dir / "kernel.json").read_text(encoding="utf-8"))
     assert kernel_facts["started"] is True

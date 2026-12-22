@@ -20,7 +20,10 @@ from tests.test_adapter_import_isolation import _scan
 from tools.c1_equivalent import collect, orchestrator, pins, verify
 
 HEX40 = "1" * 40
-SNAPSHOT = "snap-a"
+SNAPSHOT = "a" * 64
+STATE_ID = "sha256:" + "1" * 64
+EVENT = "sha256:" + "2" * 64
+REQUEST_ID = "synthetic-versions-506abbe7-7c24-4259-a876-42dda981d016"
 FILES = {
     "a.txt": b"alpha\n",
     "dir/b.bin": b"\x00\x01binary\xff\n",
@@ -48,6 +51,7 @@ class FakeCli:
         status_override: object | None = None,
         show_override: object | None = None,
         export_snapshot: str | None = None,
+        export_files: dict[str, bytes] | None = None,
     ) -> None:
         self.workspace = workspace
         self.files = dict(FILES if files is None else files)
@@ -56,7 +60,21 @@ class FakeCli:
         self.status_override = status_override
         self.show_override = show_override
         self.export_snapshot = export_snapshot
+        self.export_files = self.files if export_files is None else export_files
         self.calls: list[list[str]] = []
+        self.committed = False
+
+    def status(self):
+        return {
+            "state_id": STATE_ID,
+            "provenance": "synthetic",
+            "generation": int(self.committed),
+            "current": {"generation": 1} if self.committed else None,
+            "branches": {"main": SNAPSHOT} if self.committed else {},
+            "active": SNAPSHOT if self.committed else None,
+            "last_event": EVENT if self.committed else None,
+            "pending_request": None,
+        }
 
     def _json_receipt(self, argv: list[str], payload: object, exit_code: int = 0):
         data = json.dumps(payload).encode("utf-8")
@@ -79,6 +97,7 @@ class FakeCli:
         self.calls.append(list(argv))
         args = _args_after_workspace(argv, self.workspace)
         command = args[0]
+        stage = "ready" if command == "status" and not self.committed else command
         if command in self.exit_overrides:
             code = self.exit_overrides[command]
             return version_cli.CliReceipt(
@@ -88,13 +107,16 @@ class FakeCli:
                 exit_code=code,
                 signal=None,
                 stdout=b"partial-out",
-                stderr=b"partial-err",
+                stderr=(
+                    f"error: request {REQUEST_ID} needs recovery".encode()
+                    if command == "commit-files" and code == 4 else b"partial-err"
+                ),
                 timed_out=False,
                 duration_ms=1,
                 error=None,
             )
-        if command in self.raw_overrides:
-            raw = self.raw_overrides[command]
+        if stage in self.raw_overrides:
+            raw = self.raw_overrides[stage]
             return version_cli.CliReceipt(
                 argv=tuple(argv),
                 cwd="/tmp/fake-cli",
@@ -108,38 +130,36 @@ class FakeCli:
                 error=None,
             )
         if command == "init":
-            return self._json_receipt(argv, {"state": "initialized"})
+            return self._json_receipt(argv, {
+                "workspace": self.workspace, "state": str(Path(self.workspace) / "state"),
+                "provenance": "synthetic",
+            })
         if command == "commit-files":
-            return self._json_receipt(argv, {"snapshot": SNAPSHOT, "changed": True})
+            self.committed = True
+            return self._json_receipt(argv, {
+                "snapshot": SNAPSHOT, "changed": True, "request_id": REQUEST_ID,
+                "event": EVENT, "current": {"generation": 1},
+            })
         if command == "status":
-            payload = self.status_override
-            if payload is None:
-                payload = {
-                    "state_id": "state-1",
-                    "provenance": {"synthetic": True},
-                    "generation": 1,
-                    "branches": {"main": SNAPSHOT},
-                    "active": SNAPSHOT,
-                    "pending_request": None,
-                }
+            payload = self.status()
+            if self.committed and self.status_override is not None:
+                payload = self.status_override
             return self._json_receipt(argv, payload)
         if command == "show":
             payload = self.show_override
             if payload is None:
-                payload = {
-                    "snapshot": SNAPSHOT,
-                    "files": {
-                        rel: {"sha256": _sha(data), "size": len(data)}
-                        for rel, data in self.files.items()
-                    },
+                files = {
+                    rel: {"sha256": f"sha256:{_sha(data)}", "size": len(data)}
+                    for rel, data in self.files.items()
                 }
+                payload = {"snapshot": SNAPSHOT, "descriptor": {"files": files}, "files": files}
             return self._json_receipt(argv, payload)
         if command == "export":
             into = Path(args[args.index("--into") + 1])
             snapshot = args[args.index("--") + 1]
             tree = into / "tree-1"
             tree.mkdir(mode=0o700)
-            for rel, data in self.files.items():
+            for rel, data in self.export_files.items():
                 target = tree / Path(*rel.split("/"))
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with open(target, "xb") as handle:
@@ -151,14 +171,19 @@ class FakeCli:
         raise AssertionError(f"unexpected command: {args}")
 
 
-def _seed_spec(tmp_path: Path, **overrides) -> pins.SeedSpec:
+def _seed_spec(tmp_path: Path, *, seed_files=None, **overrides) -> pins.SeedSpec:
     tmp_path.mkdir(parents=True, exist_ok=True)
     workspace = tmp_path / "workspace"
     workspace.mkdir(mode=0o700, exist_ok=True)
     seed_root = tmp_path / "seed-root"
     seed_root.mkdir(mode=0o700, exist_ok=True)
     manifest = tmp_path / "manifest.json"
-    manifest.write_text("[]", encoding="utf-8")
+    seed_files = FILES if seed_files is None else seed_files
+    manifest.write_text(json.dumps(list(seed_files)), encoding="utf-8")
+    for rel, data in seed_files.items():
+        path = seed_root / rel
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_bytes(data)
     export_root = tmp_path / "exports"
     export_root.mkdir(mode=0o700, exist_ok=True)
     values = {
@@ -329,7 +354,8 @@ def test_seed_export_command_order_and_pin(seeded):
         args = _args_after_workspace(call, spec.workspace)
         commands.append(args)
     assert commands[0] == ["init", "--kernel", spec.kernel, "--synthetic"]
-    assert commands[1] == [
+    assert commands[1] == ["status"]
+    assert commands[2] == [
         "commit-files",
         "--root",
         spec.seed_root,
@@ -339,12 +365,12 @@ def test_seed_export_command_order_and_pin(seeded):
         "0",
         "--include-request-id",
     ]
-    assert commands[2] == ["status"]
-    assert commands[3] == ["show", "--", SNAPSHOT]
-    assert commands[4] == ["export", "--into", spec.export_root, "--", SNAPSHOT]
-    assert len(fake.calls) == 5
+    assert commands[3] == ["status"]
+    assert commands[4] == ["show", "--", SNAPSHOT]
+    assert commands[5] == ["export", "--into", spec.export_root, "--", SNAPSHOT]
+    assert len(fake.calls) == 6
     assert all(call[0] in ("molt",) for call in fake.calls)
-    assert pin.state_id == "state-1"
+    assert pin.state_id == STATE_ID
     assert pin.snapshot_id == SNAPSHOT
     assert pin.generation == 1
     assert pin.branch == "main"
