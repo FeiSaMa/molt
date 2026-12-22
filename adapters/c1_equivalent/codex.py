@@ -168,7 +168,10 @@ def parse_message(payload: object) -> RpcMessage:
     data = _decode_payload(payload)
     if not set(data) <= MESSAGE_KEYS:
         raise RpcProtocolError("malformed_message", "unexpected message fields")
-    if data.get("jsonrpc") != JSONRPC:
+    # Codex app-server 0.179.0 omits the JSON-RPC "jsonrpc" field on its
+    # WebSocket messages (observed: {"id":1,"result":{...}}). Accept that
+    # dialect but still reject any explicit non-2.0 version marker.
+    if "jsonrpc" in data and data["jsonrpc"] != JSONRPC:
         raise RpcProtocolError("malformed_message", "jsonrpc must be 2.0")
     has_method = "method" in data
     has_id = "id" in data
