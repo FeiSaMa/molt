@@ -165,4 +165,12 @@ prompt 或工具，不满足正式 C-1 隔离要求。`run.py` 保持固定 `BLO
 
 ### 私有 provider 和 MCP 配置
 
-`provider_config.py` 可离线渲染、校验并为 OpenCode JSON 与 Codex TOML 生成稳定指纹。只允许本地回环 provider 与受限的 stdio 参数。该模块不启动进程，尚未接入运行入口。[本机字段与集成待验证项](../../docs/operations/PROVIDER-WIRING-NOTES.md)记录了下一步所需检查。
+`provider_config.py` 可离线渲染、校验并为 OpenCode JSON 与 Codex TOML 生成稳定指纹。只允许本地回环 provider 与受限的 stdio 参数。[本机字段与集成待验证项](../../docs/operations/PROVIDER-WIRING-NOTES.md)记录了校准边界。
+
+### OpenCode 本地 provider 接线诊断
+
+用 `python -m tools.c1_equivalent.real_provider_probe --help` 查看参数。显式传入
+`--allow-provider-probe`、三个普通文件的绝对路径及各自 SHA-256，并指定已有父目录下、仓库外
+尚不存在的 `--evidence-dir`。启动器在同一非特权隔离沙箱中运行 CPU-only llama-server
+和 OpenCode 2.6.4，使用独立 HOME、XDG 和 TMP。所有探针请求都在私有回环上完成。
+证据写入 `raw/`、`RESULT.json`、`SUMMARY.md`。即使诊断 PASS，`run.py` 仍固定 BLOCKED。

@@ -1,0 +1,436 @@
+"""PID 1 of the private provider calibration sandbox."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import resource
+import selectors
+import signal
+import socket
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+from . import http_transport as http
+from ._harness_wire import HOST, WireError, WireProbe
+from ._isolated_harness_worker import (
+    STREAM_LIMIT,
+    Harness,
+    _artifact,
+    _listeners,
+    _namespace_pids,
+    attest,
+)
+from ._isolated_inference_worker import ProbeError, alive, emit, preliminary, remaining
+
+PROMPT = "Reply with exactly: OK"
+VERSION = "2.6.4"
+MAX_HEALTH = 48
+MAX_MESSAGES = 8
+
+
+def version_matches(raw):
+    return raw.strip() in {VERSION.encode(), f"opencode v{VERSION}".encode()}
+
+
+class Services:
+    def __init__(self, config, stack):
+        self.config = config
+        self.stack = stack
+        self.roles = {}
+
+    def start(self, role):
+        config = self.config
+        service = Harness(
+            {**config, "port": config["ports"].get(role), "harness_argv": config["argv"][role]},
+            self.stack.enter_context(selectors.DefaultSelector()),
+        )
+        self.roles[role] = service
+        service.start(report=False)
+        emit("process", role=role, pid=service.proc.pid, pgid=service.proc.pid)
+        return service
+
+    def check(self):
+        for role, service in self.roles.items():
+            service.pump()
+            if max(service.counts.values()) > STREAM_LIMIT:
+                raise ProbeError(f"{role}_output_limit_exceeded")
+            if role != "version" and not alive(service.proc):
+                raise ProbeError(f"{role}_early_exit")
+        return min(0.05, remaining(self.config))
+
+    def pause(self, delay):
+        until = time.monotonic() + delay
+        while time.monotonic() < until:
+            time.sleep(min(self.check(), max(0, until - time.monotonic())))
+
+    def listener(self, role):
+        owned = {}
+        for name, service in self.roles.items():
+            if name == "version":
+                continue
+            fds = set()
+            directory = Path(f"/proc/{service.proc.pid}/fd")
+            for entry in directory.iterdir():
+                try:
+                    fds.add(os.readlink(entry))
+                except FileNotFoundError:
+                    continue
+            owned[self.config["ports"][name]] = fds
+        ready = set()
+        for row in _listeners():
+            fields = row.split()
+            address, number = fields[1].split(":")
+            port = int(number, 16)
+            if address != "0100007F" or f"socket:[{fields[9]}]" not in owned.get(port, ()):
+                raise ProbeError("unexpected_or_unowned_sandbox_listener")
+            ready.add(port)
+        return self.config["ports"][role] in ready
+
+    def ready(self, role):
+        while wait := self.check():
+            if self.listener(role):
+                try:
+                    with socket.create_connection((HOST, self.config["ports"][role]), timeout=wait):
+                        emit("listening", role=role, host=HOST, port=self.config["ports"][role])
+                        return
+                except (ConnectionRefusedError, TimeoutError):
+                    pass
+            self.pause(wait)
+
+    def version(self):
+        proc = self.start("version").proc
+        # Leave the group leader waitable until the common group cleanup.
+        while alive(proc):
+            self.pause(0.02)
+        service = self.roles["version"]
+        while service.selector.get_map():
+            service.pump(self.check())
+        info = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+        if (
+            info.si_code != os.CLD_EXITED
+            or info.si_status
+            or not version_matches(bytes(service.streams["stdout"]))
+        ):
+            raise ProbeError("opencode_version_mismatch")
+
+    def stop(self):
+        active = {name: p for name, p in self.roles.items() if p.proc is not None}
+        receipts = {name: {"signals_sent": [], "errors": []} for name in active}
+        errors = []
+        # PID 1 is the only process allowed to reap adopted descendants. Keep the
+        # leaders waitable through the last group signal to avoid reusing a PGID.
+        leaders = {p.proc.pid for p in active.values()}
+        for sig, grace in ((signal.SIGTERM, 0.30), (signal.SIGKILL, 0.25)):
+            escaped_or_child = bool(set(_namespace_pids()) - leaders)
+            for name, service in active.items():
+                try:
+                    if alive(service.proc) or escaped_or_child:
+                        os.killpg(service.proc.pid, sig)
+                        receipts[name]["signals_sent"].append(sig.name)
+                except ProcessLookupError:
+                    pass
+                except OSError as exc:
+                    receipts[name]["errors"].append(str(exc))
+            until = time.monotonic() + grace
+            while time.monotonic() < until:
+                for service in active.values():
+                    service.pump()
+                if not (set(_namespace_pids()) - leaders) and all(
+                    not alive(p.proc) and not p.selector.get_map() for p in active.values()
+                ):
+                    break
+                time.sleep(0.01)
+        for name, service in active.items():
+            proc = service.proc
+            rc = None
+            try:
+                rc = proc.wait(timeout=0.1)
+                service.pump()
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                receipts[name]["errors"].append(str(exc))
+            finally:
+                drained = not service.selector.get_map()
+                proc.stdout.close()
+                proc.stderr.close()
+            receipts[name].update(
+                pid=proc.pid,
+                pgid=proc.pid,
+                returncode=rc,
+                pipes_drained=drained,
+                exit_signal=-rc if rc is not None and rc < 0 else None,
+                byte_counts=service.counts,
+            )
+        try:
+            until = time.monotonic() + 0.15
+            while True:
+                try:
+                    while os.waitpid(-1, os.WNOHANG)[0]:
+                        pass
+                except ChildProcessError:
+                    pass
+                pids = _namespace_pids()
+                if not pids or time.monotonic() >= until:
+                    break
+                time.sleep(0.01)
+            listeners = _listeners()
+        except OSError as exc:
+            pids = listeners = None
+            errors.append(str(exc))
+        return {
+            "ok": pids == listeners == []
+            and not errors
+            and all(
+                row["returncode"] is not None and row["pipes_drained"] and not row["errors"]
+                for row in receipts.values()
+            ),
+            "roles": receipts,
+            "remaining_pids": pids,
+            "remaining_listeners": listeners,
+            "errors": errors,
+        }
+
+
+class Client(WireProbe):
+    wire_limit = 128 * 1024
+
+    def __init__(self, services, role):
+        super().__init__(services.config["ports"][role])
+        self.services = services
+        self.role = role
+
+    def check(self):
+        return self.services.check()
+
+    def connect(self):
+        self.check()
+        if not self.services.listener(self.role):
+            raise ProbeError(f"{self.role}_listener_disappeared")
+        return super().connect()
+
+    def call(self, label, method, path, data=None):
+        headers = [
+            ("Host", f"{HOST}:{self.port}"),
+            ("Connection", "close"),
+            ("Accept", "application/json"),
+        ]
+        if data is not None:
+            headers.append(("Content-Type", "application/json"))
+        request = http.HttpRequest(
+            method, path, tuple(headers), json.dumps(data).encode() if data is not None else b""
+        )
+        emit("request", label=label, role=self.role, method=method, path=path)
+        try:
+            response = self.http_exchange(request, label)
+        except (http.HttpError, WireError, OSError, ProbeError):
+            # Preserve a parsable status line even when the body is incomplete.
+            rx = bytes(self.evidence.get(f"{label}.rx.bin", b""))
+            match = re.match(rb"HTTP/1\.[01] ([1-5][0-9]{2})[ \r]", rx)
+            if match:
+                emit("response", label=label, status=int(match[1]), complete=False)
+            raise
+        emit("response", label=label, status=response.status, complete=True)
+        if (response.header("content-type") or "").lower().split(";")[0] == "text/event-stream":
+            raise ProbeError(f"{label}_sse_unsupported")
+        return response
+
+
+def payload(label, response, accepted=(200,)):
+    if response.status not in accepted:
+        raise ProbeError(f"{label}_http_status:{response.status}")
+    if not response.body.strip():
+        raise ProbeError(f"{label}_empty_response")
+    try:
+        obj = json.loads(response.body)
+    except (ValueError, UnicodeError) as exc:
+        raise ProbeError(f"{label}_invalid_json") from exc
+    if not isinstance(obj, dict) or obj.get("error"):
+        raise ProbeError(f"{label}_invalid_envelope")
+    return obj.get("data")
+
+
+def checked_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+        raise ProbeError("invalid_session_or_message_id")
+    return value
+
+
+def terminal(rows, prompt_id, model):
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ProbeError("messages_invalid_data")
+    user_at = next(
+        (
+            i
+            for i, row in enumerate(rows)
+            if row.get("id") == prompt_id and row.get("type") == "user"
+        ),
+        None,
+    )
+    if user_at is None:
+        return None
+    tail = rows[user_at + 1 :]
+    idle = next((i for i, row in enumerate(tail) if row.get("type") == "idle"), None)
+    relevant = tail if idle is None else tail[:idle]
+    assistants = [row for row in relevant if row.get("type") == "assistant"]
+    if not assistants:
+        if idle is not None:
+            raise ProbeError("session_idle_without_assistant")
+        return None
+    row = assistants[-1]
+    stamp = row.get("time")
+    if not isinstance(stamp, dict) or stamp.get("completed") is None:
+        if idle is not None:
+            raise ProbeError("session_idle_without_completed_assistant")
+        return None
+    content = row.get("content", [])
+    if not isinstance(content, list) or any(not isinstance(part, dict) for part in content):
+        raise ProbeError("assistant_invalid_content")
+    parts = [part.get("text") for part in content if part.get("type") == "text"]
+    if any(not isinstance(part, str) for part in parts):
+        raise ProbeError("assistant_invalid_text")
+    output = "".join(parts)
+    emit(
+        "assistant",
+        message_id=checked_id(row.get("id")),
+        output=output,
+        model=row.get("model"),
+        finish=row.get("finish"),
+        tokens=row.get("tokens"),
+        error=row.get("error"),
+        idle_outcome=tail[idle].get("outcome") if idle is not None else None,
+    )
+    if row.get("error") or (idle is not None and tail[idle].get("outcome") != "succeeded"):
+        raise ProbeError("assistant_or_session_error")
+    if not isinstance(row.get("model"), dict) or any(
+        row["model"].get(key) != value for key, value in model.items()
+    ):
+        raise ProbeError("assistant_model_mismatch")
+    if row.get("finish") != "stop":
+        raise ProbeError("assistant_finish_not_stop")
+    if output.strip() != "OK":
+        raise ProbeError("assistant_output_mismatch" if output else "assistant_empty_output")
+    return True
+
+
+def flow(services, server, opencode):
+    config = services.config
+    for attempt in range(MAX_HEALTH):
+        reply = server.call(f"health-{attempt:02}", "GET", "/health")
+        if reply.status != 503:
+            preliminary("health", reply.status, reply.body, config)
+            break
+        services.pause(min(2.0, 0.25 * (attempt + 1)))
+    else:
+        raise ProbeError("health_stayed_unavailable")
+    reply = server.call("models", "GET", "/v1/models")
+    preliminary("models", reply.status, reply.body, config)
+    services.start("opencode")
+    services.ready("opencode")
+    model = {"providerID": "local", "id": config["alias"]}
+    session = payload(
+        "session",
+        opencode.call(
+            "session",
+            "POST",
+            "/api/session",
+            {
+                "title": "C-1 provider diagnostic",
+                "model": model,
+                "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+            },
+        ),
+        (200, 201),
+    )
+    sid = checked_id(session.get("id") if isinstance(session, dict) else None)
+    emit("session", session_id=sid)
+    base = f"/api/session/{sid}"
+    inbox = payload(
+        "prompt",
+        opencode.call(
+            "prompt",
+            "POST",
+            base + "/prompt",
+            {
+                "text": PROMPT,
+                "resume": True,
+            },
+        ),
+        (200, 201, 202),
+    )
+    if not isinstance(inbox, dict) or inbox.get("sessionID") != sid or inbox.get("type") != "user":
+        raise ProbeError("prompt_inbox_mismatch")
+    prompt_id = checked_id(inbox.get("id"))
+    emit("prompt", message_id=prompt_id)
+    reply = opencode.call("wait", "POST", f"/api/experimental/session/{sid}/wait")
+    if reply.status not in (200, 204):
+        raise ProbeError(f"wait_http_status:{reply.status}")
+    for attempt in range(MAX_MESSAGES):
+        label = f"messages-{attempt:02}"
+        rows = payload(label, opencode.call(label, "GET", base + "/message?order=asc"))
+        if terminal(rows, prompt_id, model):
+            return
+        services.pause(0.15)
+    raise ProbeError("assistant_terminal_message_missing")
+
+
+def main(config):
+    reason = None
+    interrupted = []
+
+    def interrupt(signum, _frame):
+        if not interrupted:
+            interrupted.append(signum)
+            config["deadline"] = 0
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, interrupt)
+    with ExitStack() as stack:
+        services = Services(config, stack)
+        clients = [Client(services, role) for role in ("server", "opencode")]
+        try:
+            attest(config)
+            os.umask(0o077)
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            with Path(config["env"]["OPENCODE_CONFIG"]).open("xb") as stream:
+                stream.write(config["provider_config"].encode())
+            services.version()
+            services.start("server")
+            services.ready("server")
+            flow(services, *clients)
+            services.check()
+            if not all(services.listener(role) for role in config["ports"]):
+                raise ProbeError("service_listener_disappeared")
+            emit("observed")
+        except (TimeoutError, subprocess.TimeoutExpired):
+            reason = "deadline_exceeded"
+        except (
+            ValueError,
+            OSError,
+            ProbeError,
+            http.HttpError,
+            subprocess.CalledProcessError,
+        ) as exc:
+            reason = f"{exc.code}:{exc.message}" if isinstance(exc, http.HttpError) else str(exc)
+        finally:
+            try:
+                emit("cleanup", facts=services.stop())
+            finally:
+                for name, role in services.roles.items():
+                    for stream_name, data in role.streams.items():
+                        _artifact(f"{name}.{stream_name}.bin", data)
+                for client in clients:
+                    for name, data in client.evidence.items():
+                        _artifact(name, data)
+    if interrupted:
+        reason = f"interrupted:{signal.Signals(interrupted[0]).name}"
+    if reason is not None:
+        emit("error", reason=reason)
+    return int(reason is not None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(json.loads(sys.argv[1])))
