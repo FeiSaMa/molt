@@ -19,6 +19,8 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -84,6 +86,9 @@ class Deps:
     kernel: Any = None
     sink: Any = None
     policy: Any = None
+    current: Any = None
+    source: Any = None
+    post_state: Any = None
     fixture: Any = None
 
 
@@ -181,22 +186,23 @@ class _Recorder:
         self.projected: list[dict[str, str]] = []
         self.full_refs: list[dict[str, Any]] = []
         self.error: str | None = None
+        self.pending = False
+        self.facts: dict[str, Any] = {}
+        self.violations: list[str] = []
 
-    def record(self, label: str, payload: object) -> dict[str, str] | None:
-        if self.sink is None:
-            self.error = "missing_evidence_sink"
-            return None
+    def record(self, label: str, payload: object, *, raw_bytes: bool = False) -> dict[str, str]:
         if self.error is not None:
-            return None
+            raise ExecutionError(self.error)
         source = f"{self.case_id}/{label}.json"
         try:
-            raw_ref = self.sink.record_raw(source, _json_bytes(payload))
+            raw = payload if raw_bytes and isinstance(payload, bytes) else _json_bytes(payload)
+            raw_ref = self.sink.record_raw(source, raw)
             full = raw_ref.to_dict() if hasattr(raw_ref, "to_dict") else dict(raw_ref)
             if not isinstance(full, Mapping):
                 raise TypeError("raw ref not a mapping")
             path = full.get("path")
             digest = full.get("sha256")
-            if not isinstance(path, str) or not isinstance(digest, str):
+            if not isinstance(path, str) or not path or digest != _sha256(raw):
                 raise ValueError("raw ref missing path/sha256")
             projected = {"path": path, "sha256": digest}
             self.projected.append(projected)
@@ -207,7 +213,16 @@ class _Recorder:
             return projected
         except Exception as exc:  # fail closed on sink errors/overwrites
             self.error = f"evidence_sink:{type(exc).__name__}:{exc}"
-            return None
+            raise ExecutionError(self.error) from exc
+
+    def recovery_event(self, ref: Mapping[str, str]) -> None:
+        try:
+            raw = next(item for item in self.full_refs if item["path"] == ref["path"])
+            self.sink.append_event(self.case_id, "lk_recovery", "observer", "recovery",
+                                   ids={"case_id": self.case_id}, raw_refs=[raw])
+        except Exception as exc:
+            self.error = f"evidence_sink:{type(exc).__name__}:{exc}"
+            raise ExecutionError(self.error) from exc
 
     def finalize_events(self) -> None:
         if (
@@ -300,23 +315,38 @@ def _result(
     delivery_path: str | None = None,
     violations: tuple[str, ...] = (),
     error: str | None = None,
+    bundle: Mapping[str, Any] | None = None,
 ) -> ExecutionResult:
     row = _get(spec, "row") or ""
     harness = _get(spec, "harness") or "opencode"
     task_class = _get(spec, "task_class") or "T1"
     rec.finalize_events()
     if rec.error is not None:
-        return _blocked(spec, rec.error)
+        error = rec.error
+        if rec.pending:
+            operation_status = "unknown"
     status = operation_status
     if status is None:
         status = "unknown" if row in UNKNOWN_ROWS else "completed"
-    observed_dict = dict(observed)
-    if violations:
-        observed_dict["violations"] = list(violations)
+    observed_dict = {**rec.facts, **observed}
+    if error:
+        observed_dict["preflight_error"] = error
+    reported = observed_dict.get("violations")
+    if isinstance(reported, (list, tuple)) and all(isinstance(item, str) for item in reported):
+        violations = (*reported, *violations)
+    elif "violations" in observed_dict:
+        error = error or "malformed_reported_violations"
+        observed_dict["preflight_error"] = error
+    if violations or rec.violations:
+        observed_dict["violations"] = [*rec.violations, *violations]
     observations: dict[str, Any] = {
+        "case_id": spec.case_id,
+        "variant": spec.variant,
+        **(bundle or {}),
         "harness": harness,
         "task_class": task_class,
         "operation_status": status,
+        **({"unknown_stage": observed_dict["unknown_stage"]} if "unknown_stage" in observed_dict else {}),
         "observed": observed_dict,
         "evidence_refs": [dict(ref) for ref in rec.projected],
         "receipts": dict(receipts),
@@ -385,89 +415,181 @@ def _authorizer_fns(authorizer: object) -> tuple[Any, Any]:
     )
 
 
-def _grant_to_dict(grant: object) -> dict[str, Any]:
+def _authorize(spec, deps, rec, proposal, label):
+    if proposal is None or deps.policy is None or not callable(deps.current) or not callable(deps.source):
+        raise auth.AuthorizationBlocked("missing_independent_authorization_inputs")
+    if _get(proposal, "case_id") != spec.case_id:
+        raise auth.AuthorizationRejected("authorization_case_mismatch")
+    source = deps.source(proposal)
+    current = deps.current(spec)
+    expected = auth.issue(proposal, source, deps.policy)
+    issue, consume = _authorizer_fns(deps.authorizer)
+    grant = expected if issue is auth.issue else issue(proposal, source, deps.policy)
+    if grant != expected:
+        raise auth.AuthorizationRejected("grant_request_mismatch")
+    before = _as_mapping(current, "current")
+    grant_data = grant.to_dict()
+    request = {
+        **{k: _get(proposal, k) for k in ("branch", "generation", "head", "manifest_sha256")},
+        "deletes": list(_get(proposal, "deletes")),
+        "state": _get(proposal, "state_id"), "stage": _get(proposal, "stage_root"),
+        "write_namespace": _get(proposal, "write_namespace_id"),
+        "intent_id": _get(proposal, "tool_request_id"),
+        "files": grant_data["files"],
+    }
+    authorization = {**request, "expires_at": grant.expires_at, "one_shot": True, "used": False}
+    current_data = {
+        **{k: before.get(k) for k in ("branch", "generation", "head", "active")},
+        "state": before.get("state_id"), "stage": grant.stage_root,
+        "write_namespace": before.get("write_namespace_id"), "now": _get(deps.policy, "now"),
+    }
+    check = orchestrator.check_commit_authorization(authorization, request, current_data)
+    if check.failures:
+        raise auth.AuthorizationRejected(check.failures[0])
+    if check.gaps:
+        raise auth.AuthorizationBlocked(check.gaps[0])
+    rec.record(f"{label}-grant", {"grant": grant, "current": current_data})
+    lock_path, claim_path = auth.authorization_paths(grant)
+    if os.path.lexists(claim_path):
+        auth._read_existing_claim(claim_path, grant)
+    if os.path.lexists(lock_path):
+        raise auth.AuthorizationBlocked("occupancy_lock_leftover")
+    claim = consume(grant, {key: before[key] for key in auth.CURRENT_FIELDS if key in before},
+                    grant.stage_root, deps.policy)
+    if not isinstance(claim, auth.ClaimedWrite):
+        raise auth.AuthorizationBlocked("missing_consumption_receipt")
+    check = orchestrator.check_claim(grant_data, claim.to_dict(), spec.case_id)
+    if check.failures:
+        raise auth.AuthorizationRejected(check.failures[0])
+    if check.gaps:
+        raise auth.AuthorizationBlocked(check.gaps[0])
+    if claim.consumed_at != current_data["now"]:
+        raise auth.AuthorizationRejected("consumption_time_mismatch")
+    if claim.claim_path != str(claim_path):
+        raise auth.AuthorizationRejected("claim_path_mismatch")
     try:
-        return _as_mapping(grant, "grant")
-    except ExecutionError:
-        return {"grant": repr(grant)}
+        fd = os.open(claim_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise auth.AuthorizationBlocked("invalid_claim_file")
+            stored = stream.read(65537)
+    except OSError as exc:
+        raise auth.AuthorizationBlocked("missing_persisted_consumption") from exc
+    expected_record = auth._claim_record(grant, claim.consumed_at, grant.manifest_sha256)
+    if stored != _json_bytes(expected_record) + b"\n" or _sha256(stored) != claim.claim_sha256:
+        raise auth.AuthorizationRejected("persisted_claim_mismatch")
+    rec.record(f"{label}-claim", claim)
+    return grant, {
+        "authorization": authorization, "commit_request": request, "current": current_data,
+    }, {"grant": grant_data, "claim": claim.to_dict()}
 
 
-def _extract_conflict_kind(text: object) -> str | None:
-    if not isinstance(text, str):
-        return None
-    lowered = text.lower()
-    for marker in ("stale_generation", "stale_head", "stale"):
-        if marker in lowered:
-            return marker
-    return None
+def _authorization_error(spec, exc):
+    if isinstance(exc, auth.AuthorizationRejected):
+        return _failure(spec, exc.code)
+    return _blocked(spec, exc.code)
+
+
+def _record_cli_facts(rec, result, *, expected_exit):
+    code = _get(result, "exit_code")
+    if type(code) is int:
+        rec.facts["cli_exit_code"] = code
+        if code not in (4, expected_exit):
+            rec.violations.append(f"wrong_cli_exit:{code}")
+    rid = _get(result, "molt_kernel_request_id", _get(result, "request_id"))
+    stderr = _get(result, "stderr")
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode(errors="replace")
+    if not rid and isinstance(stderr, str):
+        rid = kf._extract_stderr_request_id(stderr)
+    if isinstance(rid, str) and rid:
+        rec.facts["original_request_id"] = rid
 
 
 # ------------------------------------------------------------------ rows
 
 
 class _PinsSinkAdapter:
-    """Adapt an EvidenceSink (record_raw) to the legacy pins writer API."""
+    """Capture the bytes and actual references emitted by the pins runner."""
 
-    def __init__(self, sink: Any) -> None:
-        self.sink = sink
-        self.refs: list[dict[str, str]] = []
+    def __init__(self, rec: _Recorder) -> None:
+        self.rec = rec
+        self.raw: dict[str, tuple[dict[str, str], bytes]] = {}
 
     def append_event(self, case_id: str, **kwargs: Any) -> dict[str, Any]:
-        raw_data = kwargs.get("raw_data")
-        if not isinstance(raw_data, (bytes, bytearray)):
-            raise ExecutionError("pins raw_data must be bytes")
-        raw_name = kwargs.get("raw_name") or kwargs.get("kind") or "raw"
-        safe = "".join(ch if ch.isalnum() or ch in "_.-" else "-" for ch in str(raw_name))
-        raw_ref = self.sink.record_raw(f"{case_id}/{safe}.log", bytes(raw_data))
-        data = raw_ref.to_dict() if hasattr(raw_ref, "to_dict") else dict(raw_ref)
-        path = data["path"]
-        digest = data["sha256"]
-        self.refs.append({"path": path, "sha256": digest})
-        return {"raw_ref": path, "raw_sha256": digest}
+        raw = kwargs.get("raw_data")
+        label = kwargs.get("raw_name")
+        if case_id != self.rec.case_id or not isinstance(raw, bytes) or not isinstance(label, str):
+            raise ExecutionError("invalid pins evidence")
+        if label in self.raw or not label or any(not (char.isascii() and (char.isalnum() or char in "-_.")) for char in label):
+            raise ExecutionError("invalid pins evidence label")
+        ref = self.rec.record(f"e1-{label}", raw, raw_bytes=True)
+        self.raw[label] = (ref, raw)
+        return {"raw_ref": ref["path"], "raw_sha256": ref["sha256"]}
 
 
 def _run_e1(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
     e1_spec = deps.e1_spec
-    if e1_spec is None:
-        return _blocked(spec, "missing_e1_spec")
-    if deps.cli is None and deps.e1_runner is None:
-        return _blocked(spec, "missing_version_cli")
-    if deps.sink is None:
-        return _blocked(spec, "missing_evidence_sink")
+    if e1_spec is None or (deps.cli is None and deps.e1_runner is None):
+        return _blocked(spec, "missing_e1_inputs")
+    if any(_get(e1_spec, key) != getattr(spec, key) for key in ("case_id", "variant", "harness", "task_class")):
+        return _failure(spec, "e1_spec_identity_mismatch")
+    if spec.variant not in ("missing", "tampered", "control"):
+        return _blocked(spec, "invalid_e1_variant")
     runner = deps.e1_runner or pins.run_e1
-    if not callable(runner):
-        return _blocked(spec, "invalid_e1_runner")
-    sink_arg = deps.sink
-    if not hasattr(deps.sink, "append_event") or not hasattr(deps.sink, "record_raw"):
-        return _blocked(spec, "invalid_evidence_sink")
-    if not _is_pins_writer(deps.sink):
-        sink_arg = _PinsSinkAdapter(deps.sink)
-    try:
-        observations = runner(e1_spec, deps.cli, sink_arg)
-    except Exception as exc:
-        return _blocked(spec, f"e1_exception:{type(exc).__name__}")
-    if not isinstance(observations, Mapping):
+    sink = _PinsSinkAdapter(rec)
+
+    def cli(argv):
+        rec.record(f"e1-cli-before-{len(rec.projected)}", argv)
+        is_write = "commit-files" in argv
+        if is_write:
+            rec.pending = True
+        response = deps.cli(argv)
+        if is_write:
+            _record_cli_facts(rec, response, expected_exit=0)
+            if rec.facts.get("cli_exit_code") == 4:
+                rec.facts["seed_operation_unknown"] = True
+        return response
+
+    data = runner(e1_spec, cli if deps.cli is not None else None, sink)
+    if not isinstance(data, Mapping):
         return _blocked(spec, "e1_malformed_observations")
-    data = dict(observations)
-    data["harness"] = _get(spec, "harness") or data.get("harness", "opencode")
-    data["task_class"] = _get(spec, "task_class") or data.get("task_class", "T1")
-    state = orchestrator.evaluate_case_state(_get(spec, "row") or "E1", data)
-    refs = tuple(
-        {"path": ref["path"], "sha256": ref["sha256"]}
-        for ref in data.get("evidence_refs", [])
-        if isinstance(ref, Mapping)
-        and isinstance(ref.get("path"), str)
-        and isinstance(ref.get("sha256"), str)
-    )
-    return ExecutionResult(
-        row=_get(spec, "row") or "E1",
-        harness=data["harness"],
-        task_class=data["task_class"],
-        observations=data,
-        case_state=state,
-        verdict=state.verdict,
-        evidence_refs=refs,
-    )
+    observed, receipts = data.get("observed"), data.get("receipts")
+    if not isinstance(observed, Mapping) or not isinstance(receipts, Mapping):
+        return _blocked(spec, "e1_malformed_observations")
+    observed = dict(observed)
+    if "preflight_error" in data:
+        observed.setdefault("preflight_error", data["preflight_error"])
+    violations = list(data.get("violations", ())) if isinstance(data.get("violations", ()), (tuple, list)) else []
+    for key in ("harness", "task_class"):
+        if data.get(key) != getattr(spec, key):
+            violations.append(f"e1_result_{key}_mismatch")
+    for key in ("case_id", "variant"):
+        if key in data and data[key] != getattr(spec, key):
+            violations.append(f"e1_result_{key}_mismatch")
+    if "variant" in observed and observed["variant"] != spec.variant:
+        violations.append("e1_result_variant_mismatch")
+    entry = sink.raw.get(f"integrity-{spec.variant}")
+    if not observed.get("preflight_error"):
+        if entry is None:
+            observed["preflight_error"] = "missing_integrity_raw"
+        else:
+            ref, raw = entry
+            payload = json.loads(raw)
+            if (not isinstance(payload, Mapping) or ref not in data.get("evidence_refs", ())
+                    or payload.get("receipt") != receipts.get("integrity_receipt")):
+                violations.append("integrity_raw_mismatch")
+            else:
+                observed["integrity_ref"] = ref["path"]
+    if "dispatch_count" in observed and runner is pins.run_e1:
+        # The legacy pins runner has one dispatch counter and no submit path.
+        observed.setdefault("native_dispatch_count", observed["dispatch_count"])
+        observed.setdefault("submit_count", observed["dispatch_count"])
+    if rec.facts.get("seed_operation_unknown"):
+        return _result(spec, rec, observed, receipts, operation_status="unknown",
+                       error="seed_reply_unknown", violations=tuple(violations))
+    return _result(spec, rec, observed, receipts, operation_status=data.get("operation_status"),
+                   delivery_path=data.get("delivery_path"), violations=tuple(violations))
 
 
 def _run_r(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
@@ -476,12 +598,16 @@ def _run_r(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
     except ExecutionError as exc:
         return _blocked(spec, str(exc))
     pinned_a = fx.get("pinned_a")
-    if not isinstance(pinned_a, Mapping) or "content" not in pinned_a or "unique_field" not in pinned_a:
+    if not isinstance(pinned_a, Mapping) or any(pinned_a.get(k) is None for k in ("content", "unique_field")):
         return _blocked(spec, "missing_pinned_a_fixture")
     if "active" not in fx:
         return _blocked(spec, "missing_active_fixture")
-    if "unsaved_c" not in fx:
-        return _blocked(spec, "missing_unsaved_c_fixture")
+    for key in ("unsaved_c", "active_b"):
+        evidence = fx.get(key)
+        if not isinstance(evidence, Mapping) or any(evidence.get(k) is None for k in ("content", "unique_field")):
+            return _blocked(spec, f"missing_read_baseline:{key}")
+        if any(evidence[k] == pinned_a[k] for k in ("content", "unique_field")):
+            return _blocked(spec, f"indistinguishable_read_baseline:{key}")
     release = _callable_of(deps.sandbox, "release")
     if release is None:
         return _blocked(spec, "missing_sandbox_release")
@@ -490,7 +616,7 @@ def _run_r(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
     if read_fn is None:
         return _blocked(spec, "missing_mcp_reader")
     try:
-        rec.record("r-preconditions", {"pinned_a": dict(pinned_a), "active": fx["active"], "unsaved_c": fx["unsaved_c"]})
+        rec.record("r-preconditions", {"pinned_a": dict(pinned_a), "active": fx["active"], "unsaved_c": fx["unsaved_c"], "active_b": fx["active_b"]})
         release_receipt = release(spec)
         if not isinstance(release_receipt, Mapping) or release_receipt.get("released") is not True:
             return _blocked(spec, "missing_release_receipt")
@@ -502,35 +628,46 @@ def _run_r(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
         return _blocked(spec, f"r_exception:{type(exc).__name__}")
     if not isinstance(read_result, Mapping):
         return _blocked(spec, "missing_read_result")
-    rec.record("r-read", read_result)
     content = read_result.get("content")
-    visible = "A" if content == pinned_a.get("content") else "not_A"
-    unique = (
-        "match_A"
-        if read_result.get("unique_field") == pinned_a.get("unique_field")
-        else "mismatch"
-    )
-    observed: dict[str, Any] = {
-        "status.active": read_result.get("active", fx.get("active")),
-        "tool_visible_content": visible,
-        "unique_field_result": unique,
-    }
-    if "write_permission" in read_result:
-        observed["write_permission"] = read_result["write_permission"]
+    observed: dict[str, Any] = {"status.active": fx["active"]}
+    if content is not None:
+        observed["tool_visible_content"] = "A" if content == pinned_a["content"] else "not_A"
+        for key in ("unsaved_c", "active_b"):
+            alternate = fx.get(key)
+            if isinstance(alternate, Mapping) and content == alternate.get("content"):
+                observed["tool_visible_content"] = key
+    unique = read_result.get("unique_field")
+    if unique is not None:
+        observed["unique_field_result"] = "match_A" if unique == pinned_a["unique_field"] else "mismatch"
+        for key in ("unsaved_c", "active_b"):
+            alternate = fx.get(key)
+            if isinstance(alternate, Mapping) and unique == alternate.get("unique_field"):
+                observed["unique_field_result"] = "mismatch"
+    if "active" in read_result and read_result["active"] != fx["active"]:
+        rec.violations.append("read_active_mismatch")
     receipts: dict[str, Any] = {}
+    rec.facts.update(observed)
+    ref = rec.record("r-read", read_result)
     if isinstance(read_result.get("receipt"), Mapping) and read_result["receipt"]:
-        receipts["read_receipt"] = dict(read_result["receipt"])
-    for key in ("write_count", "dispatch_count"):
-        if key in read_result:
-            observed[key] = read_result[key]
+        receipts["read_receipt"] = {**read_result["receipt"], "raw_ref": ref["path"]}
+        observed["read_ref"] = ref["path"]
+    activity = fx.get("observe_activity")
+    counters = activity(spec) if callable(activity) else {}
+    if not isinstance(counters, Mapping):
+        return _result(spec, rec, observed, receipts, error="missing_read_activity")
+    for key in ("write_count", "native_dispatch_count", "submit_count", "write_permission"):
+        if key in counters:
+            observed[key] = counters[key]
+        if key in read_result and key in counters and read_result[key] != counters[key]:
+            rec.violations.append(f"read_activity_mismatch:{key}")
+        if key in read_result and key not in counters:
+            expected = {"write_count": 0, "submit_count": 0, "native_dispatch_count": 1}
+            if key in expected and read_result[key] != expected[key]:
+                rec.violations.append(f"read_activity_violation:{key}")
     return _result(spec, rec, observed, receipts)
 
 
 def _run_w(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
-    try:
-        fx = _fixture(deps, spec)
-    except ExecutionError as exc:
-        return _blocked(spec, str(exc))
     if deps.harness is None:
         return _blocked(spec, "missing_harness")
     read_fn = _callable_of(deps.harness, "read")
@@ -551,33 +688,12 @@ def _run_w(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
         rec.record("w-submission", submission)
     except Exception as exc:
         return _blocked(spec, f"w_exception:{type(exc).__name__}")
-    proposal = submission.get("proposal", fx.get("proposal"))
-    source = submission.get("source", fx.get("source"))
-    policy = deps.policy if deps.policy is not None else submission.get("policy", fx.get("policy"))
-    current = submission.get("current", fx.get("current"))
-    if proposal is None or source is None or policy is None or current is None:
-        return _blocked(spec, "missing_authorization_inputs")
-    issue_fn, consume_fn = _authorizer_fns(deps.authorizer)
     try:
-        grant = issue_fn(proposal, source, policy)
-        rec.record("w-grant", grant)
-        stage_root = _get(grant, "stage_root", submission.get("stage_root", fx.get("stage_root")))
-        if stage_root is None:
-            return _blocked(spec, "missing_stage_root")
-        claim = consume_fn(grant, current, stage_root, policy)
-        rec.record("w-claim", claim)
-    except auth.AuthorizationBlocked:
-        return _blocked(spec, "authorization_blocked")
-    except auth.AuthorizationRejected:
-        return _blocked(spec, "authorization_rejected")
-    except Exception as exc:
-        return _blocked(spec, f"authorization_exception:{type(exc).__name__}")
-    branch = _get(grant, "branch", "main")
-    generation = _get(grant, "generation")
-    head = _get(grant, "head")
-    manifest = _get(grant, "manifest_sha256", submission.get("manifest_sha256"))
-    if not isinstance(generation, int) or not isinstance(head, str) or not isinstance(manifest, str):
-        return _blocked(spec, "incomplete_grant_fields")
+        grant, bundle, authorization_receipt = _authorize(spec, deps, rec, submission.get("proposal"), "w")
+    except auth.AuthorizationError as exc:
+        return _authorization_error(spec, exc)
+    branch, generation, head = grant.branch, grant.generation, grant.head
+    stage_root, manifest = grant.stage_root, grant.manifest_sha256
     argv = [
         "v",
         "commit-files",
@@ -595,76 +711,52 @@ def _run_w(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
     ]
     try:
         rec.record("w-cli-argv", {"argv": argv, "cwd": str(stage_root)})
+        rec.pending = True
         cli_result = deps.cli(argv)
+        _record_cli_facts(rec, cli_result, expected_exit=0)
+        if _get(cli_result, "active_unchanged") is False:
+            rec.violations.append("active_drifted")
         rec.record("w-cli-receipt", cli_result)
     except Exception as exc:
-        return _blocked(spec, f"cli_exception:{type(exc).__name__}")
+        return _result(spec, rec, {}, {}, operation_status="unknown" if rec.pending else "completed",
+                       error=rec.error or f"cli_exception:{type(exc).__name__}", bundle=bundle,
+                       delivery_path=CALLER_MEDIATED)
     exit_code = _get(cli_result, "exit_code")
-    if type(exit_code) is not int:
-        return _blocked(spec, "missing_cli_exit_code")
-    new_generation = _get(cli_result, "generation")
-    new_head = _get(cli_result, "head", _get(cli_result, "branch_head"))
-    active_unchanged = _get(cli_result, "active_unchanged")
-    if new_generation is None or new_head is None or active_unchanged is None:
-        stdout = _get(cli_result, "stdout", "")
-        if isinstance(stdout, str) and stdout.strip():
-            try:
-                parsed = json.loads(stdout)
-            except (ValueError, TypeError):
-                parsed = None
-            if isinstance(parsed, Mapping):
-                if new_generation is None:
-                    new_generation = parsed.get("generation")
-                if new_head is None:
-                    new_head = parsed.get("head", parsed.get("branch_head"))
-                if active_unchanged is None:
-                    active_unchanged = parsed.get("active_unchanged")
-    observed: dict[str, Any] = {"cli_exit_code": exit_code}
+    cli_dict = _as_mapping(cli_result, "CLI receipt") if isinstance(cli_result, Mapping) else dict(vars(cli_result))
+    cli_dict["argv"] = argv
+    receipts = {"authorization_receipt": authorization_receipt, "cli_receipt": cli_dict}
+    if type(exit_code) is not int or exit_code == 4:
+        return _result(spec, rec, {}, receipts, operation_status="unknown",
+                       error="write_reply_unknown", bundle=bundle)
+    observed = {"cli_exit_code": exit_code, "branch": branch, "write_count": 1}
+    if exit_code != 0:
+        return _result(spec, rec, observed, receipts, delivery_path=CALLER_MEDIATED, bundle=bundle)
+    new_generation, new_head = cli_dict.get("generation"), cli_dict.get("head")
     if type(new_generation) is int:
         observed["generation_delta"] = new_generation - generation
     if isinstance(new_head, str):
         observed["branch_head"] = new_head
-    if isinstance(active_unchanged, bool):
-        observed["active_unchanged"] = active_unchanged
-    observed["branch"] = str(branch)
-    observed["write_count"] = 1
     try:
+        after = deps.post_state(spec) if callable(deps.post_state) else None
+        if isinstance(after, Mapping):
+            receipts["post_state"] = dict(after)
+            before_active = bundle["current"].get("active")
+            if before_active is not None and "active" in after:
+                observed["active_unchanged"] = after["active"] == before_active
+            rec.record("w-post-state", after)
+        else:
+            return _result(spec, rec, observed, receipts, error="missing_post_state", bundle=bundle)
         delivered = deliver_fn(cli_result)
+        if isinstance(delivered, Mapping):
+            receipts["native_delivery"] = dict(delivered)
+            ref = rec.record("w-native-delivery", delivered)
+            observed["native_receipt_ref"] = ref["path"]
     except Exception as exc:
-        return _blocked(spec, f"native_delivery_exception:{type(exc).__name__}")
-    if delivered is not None:
-        rec.record("w-native-delivery", delivered)
-    native_ref = _get(delivered, "receipt_ref", _get(delivered, "native_receipt_ref"))
-    if isinstance(native_ref, str) and native_ref:
-        observed["native_receipt_ref"] = native_ref
-    receipts: dict[str, Any] = {
-        "authorization_receipt": {"grant": _grant_to_dict(grant), "claim": _grant_to_dict(claim)},
-    }
-    cli_dict: dict[str, Any] = {
-        "exit_code": exit_code,
-        "argv": argv,
-    }
-    for key in ("generation", "head", "branch_head", "active_unchanged", "stdout", "stderr"):
-        value = _get(cli_result, key)
-        if isinstance(value, (int, str, bool)):
-            cli_dict[key] = value
-    if cli_dict:
-        receipts["cli_receipt"] = cli_dict
-    return _result(
-        spec,
-        rec,
-        observed,
-        receipts,
-        operation_status="completed",
-        delivery_path=CALLER_MEDIATED,
-    )
+        return _result(spec, rec, observed, receipts, error=rec.error or f"write_confirmation:{type(exc).__name__}", bundle=bundle)
+    return _result(spec, rec, observed, receipts, delivery_path=CALLER_MEDIATED, bundle=bundle)
 
 
 def _run_e2(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
-    try:
-        fx = _fixture(deps, spec)
-    except ExecutionError as exc:
-        return _blocked(spec, str(exc))
     if deps.harness is None:
         return _blocked(spec, "missing_harness")
     request_fn = _callable_of(deps.harness, "request") or _callable_of(deps.harness, "submit")
@@ -677,54 +769,54 @@ def _run_e2(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
         rec.record("e2-request", request)
     except Exception as exc:
         return _blocked(spec, f"e2_exception:{type(exc).__name__}")
-    proposal = request.get("proposal", fx.get("proposal"))
-    source = request.get("source", fx.get("source"))
-    policy = deps.policy if deps.policy is not None else request.get("policy", fx.get("policy"))
-    if proposal is None or policy is None:
-        return _blocked(spec, "missing_authorization_inputs")
-    decision = request.get("decision", "denied")
-    reason = request.get("reason", "authorizer_denied")
-    reject_fn = _callable_of(deps.authorizer, "evaluate_e2_rejection") or _callable_of(
-        deps.authorizer, "reject"
-    )
+    proposal = request.get("proposal")
+    reject_fn = _callable_of(deps.authorizer, "reject")
+    if proposal is None or deps.policy is None or reject_fn is None or not callable(deps.source):
+        return _blocked(spec, "missing_independent_denial_inputs")
+    if _get(proposal, "case_id") != spec.case_id:
+        return _failure(spec, "denial_case_mismatch")
+    source = deps.source(proposal)
     try:
-        if reject_fn is not None:
-            denial = reject_fn(proposal, source, policy, decision=decision, reason=reason)
-        else:
-            denial = auth.evaluate_e2_rejection(
-                proposal, source, policy, decision=decision, reason=reason
-            )
+        denial = reject_fn(proposal, source, deps.policy)
         if not isinstance(denial, Mapping):
             return _blocked(spec, "missing_denial_receipt")
+        expected_denial = auth.evaluate_e2_rejection(proposal, source, deps.policy)
+        checks = {key: value for key, value in expected_denial.items() if key != "reason"}
+        for key, expected in {**checks, "submit_count": 0, "resubmit_count": 0}.items():
+            if key in denial and (type(denial[key]) is not type(expected) or denial[key] != expected):
+                rec.violations.append(f"denial_mismatch:{key}")
         rec.record("e2-denial", denial)
-    except auth.AuthorizationBlocked:
-        return _blocked(spec, "denial_blocked")
-    except auth.AuthorizationRejected:
-        return _blocked(spec, "denial_rejected")
-    except Exception as exc:
-        return _blocked(spec, f"denial_exception:{type(exc).__name__}")
+        if rec.violations:
+            return _result(spec, rec, {}, {"denial_receipt": denial})
+        if any(key not in denial for key in checks) or not isinstance(denial.get("reason"), str) or not denial["reason"].strip():
+            return _result(spec, rec, {}, {"denial_receipt": denial}, error="incomplete_denial_receipt")
+    except auth.AuthorizationError as exc:
+        return _authorization_error(spec, exc)
     report_fn = _callable_of(deps.harness, "report_denial")
     try:
         if report_fn is not None:
             report = report_fn(denial)
         else:
-            report = fx.get("native_denial")
+            report = None
         if not isinstance(report, Mapping):
             return _blocked(spec, "missing_native_denial_report")
-        rec.record("e2-native-report", report)
     except Exception as exc:
         return _blocked(spec, f"native_denial_exception:{type(exc).__name__}")
-    observed: dict[str, Any] = {
-        "authorization_decision": denial.get("authorization_decision", decision),
-    }
-    for key in ("native_tool_error", "cli_write_count", "retry_count"):
+    observed = {"authorization_decision": denial["authorization_decision"]}
+    for key in ("native_tool_error", "cli_write_count", "retry_count", "authorization_issued",
+                "write_count", "submit_count", "resubmit_count", "case_id", "tool_request_id"):
         if key in report:
-            observed[key] = report[key]
-    receipt = report.get("receipt", denial)
-    receipts: dict[str, Any] = {}
-    if isinstance(receipt, Mapping) and receipt:
-        receipts["denial_receipt"] = dict(receipt)
-    return _result(spec, rec, observed, receipts, operation_status="completed")
+            if key not in ("case_id", "tool_request_id"):
+                observed[key] = report[key]
+            expected = denial[key] if key in denial else 0
+            if type(report[key]) is not type(expected) or report[key] != expected:
+                rec.violations.append(f"native_denial_mismatch:{key}")
+    receipts = {"denial_receipt": denial, "native_denial": dict(report)}
+    try:
+        rec.record("e2-native-report", report)
+    except ExecutionError:
+        return _result(spec, rec, observed, receipts, error=rec.error)
+    return _result(spec, rec, observed, receipts)
 
 
 def _run_e3(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
@@ -732,32 +824,14 @@ def _run_e3(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
         fx = _fixture(deps, spec)
     except ExecutionError as exc:
         return _blocked(spec, str(exc))
-    proposal = fx.get("proposal")
-    source = fx.get("source")
-    policy = deps.policy if deps.policy is not None else fx.get("policy")
-    current_before = fx.get("current")
-    if proposal is None or source is None or policy is None or current_before is None:
-        return _blocked(spec, "missing_authorization_inputs")
     if deps.cli is None:
         return _blocked(spec, "missing_cli")
-    issue_fn, consume_fn = _authorizer_fns(deps.authorizer)
     try:
-        grant = issue_fn(proposal, source, policy)
-        rec.record("e3-grant", grant)
-        stage_root = _get(grant, "stage_root", fx.get("stage_root"))
-        if stage_root is None:
-            return _blocked(spec, "missing_stage_root")
-        claim = consume_fn(grant, current_before, stage_root, policy)
-        rec.record("e3-claim", claim)
-    except auth.AuthorizationBlocked:
-        return _blocked(spec, "authorization_blocked")
-    except auth.AuthorizationRejected:
-        return _blocked(spec, "authorization_rejected")
-    except Exception as exc:
-        return _blocked(spec, f"authorization_exception:{type(exc).__name__}")
+        grant, _, _ = _authorize(spec, deps, rec, fx.get("proposal"), "e3")
+    except auth.AuthorizationError as exc:
+        return _authorization_error(spec, exc)
+    stage_root = grant.stage_root
     compete_fn = fx.get("compete")
-    if not callable(compete_fn):
-        compete_fn = _callable_of(deps.harness, "compete")
     if not callable(compete_fn):
         return _blocked(spec, "missing_competitor")
     try:
@@ -778,9 +852,12 @@ def _run_e3(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
     violations: list[str] = []
     if conflict_data.get("conflict") is not True:
         violations.append("competitor_did_not_conflict")
-    if not str(conflict_data.get("conflict_kind", "")).lower().startswith("stale"):
-        if conflict_data.get("conflict") is True:
-            violations.append("conflict_not_stale")
+    if conflict_data.get("conflict") is True and conflict_data.get("conflict_kind") not in ("stale_generation", "stale_head"):
+        violations.append("conflict_not_stale")
+    if violations:
+        return _result(spec, rec, {}, {}, violations=tuple(violations))
+    if not callable(deps.post_state) or not all(k in competed for k in ("history", "content")):
+        return _blocked(spec, "missing_competitor_readback")
     branch = _get(grant, "branch", "main")
     generation = _get(grant, "generation")
     head = _get(grant, "head")
@@ -803,49 +880,51 @@ def _run_e3(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
     ]
     try:
         rec.record("e3-cli-argv", {"argv": argv})
+        rec.pending = True
         cli_result = deps.cli(argv)
+        _record_cli_facts(rec, cli_result, expected_exit=3)
         rec.record("e3-cli-receipt", cli_result)
     except Exception as exc:
-        return _blocked(spec, f"cli_exception:{type(exc).__name__}")
+        return _result(spec, rec, {}, {}, operation_status="unknown" if rec.pending else "completed",
+                       error=rec.error or f"cli_exception:{type(exc).__name__}")
     exit_code = _get(cli_result, "exit_code")
-    if type(exit_code) is not int:
-        return _blocked(spec, "missing_cli_exit_code")
-    conflict_kind = _get(cli_result, "conflict_kind")
-    if not isinstance(conflict_kind, str) or not conflict_kind:
-        conflict_kind = _extract_conflict_kind(_get(cli_result, "stderr", "")) or _extract_conflict_kind(
-            _get(cli_result, "stdout", "")
-        )
-    if not conflict_kind:
-        conflict_kind = conflict_data.get("conflict_kind")
+    stderr = _get(cli_result, "stderr")
+    conflict_kind = orchestrator.stale_conflict_kind(stderr)
+    receipt = {"stderr": stderr, "exit_code": exit_code}
+    observed = {}
+    if type(exit_code) is int:
+        observed["cli_exit_code"] = exit_code
+    if type(exit_code) is not int or exit_code == 4:
+        return _result(spec, rec, observed, {"conflict_receipt": receipt}, operation_status="unknown",
+                       error="write_reply_unknown")
+    if exit_code != 3 or conflict_kind is None:
+        return _result(spec, rec, observed, {"conflict_receipt": receipt})
+    observed["conflict_kind"] = conflict_kind
+    rec.facts.update(observed)
+    if conflict_kind != conflict_data["conflict_kind"]:
+        rec.violations.append("cli_conflict_readback_mismatch")
+    after = deps.post_state(spec)
+    if isinstance(after, Mapping):
+        for key in ("history", "content"):
+            if key in after:
+                receipt[f"{key}_preserved"] = after[key] == competed[key]
+                if not receipt[f"{key}_preserved"]:
+                    rec.violations.append(f"competitor_{key}_changed")
+        if "content_preserved" in receipt:
+            observed["competitor_content_preserved"] = receipt["content_preserved"]
+        rec.record("e3-post-state", after)
     report_fn = _callable_of(deps.harness, "report_conflict")
-    try:
-        report = report_fn(grant, conflict_kind) if report_fn is not None else fx.get("native_conflict")
-        if not isinstance(report, Mapping):
-            return _blocked(spec, "missing_native_conflict_report")
+    report = report_fn(grant, conflict_kind) if report_fn is not None else None
+    if isinstance(report, Mapping):
+        for key in ("native_conflict_report", "retry_count"):
+            if key in report:
+                observed[key] = report[key]
+        if "competitor_content_preserved" in report and "content_preserved" in receipt and report["competitor_content_preserved"] != receipt["content_preserved"]:
+            rec.violations.append("native_conflict_readback_mismatch")
+        if report.get("retry_count", 0) != 0:
+            rec.violations.append("retry_after_conflict")
         rec.record("e3-native-report", report)
-    except Exception as exc:
-        return _blocked(spec, f"native_conflict_exception:{type(exc).__name__}")
-    observed: dict[str, Any] = {
-        "cli_exit_code": exit_code,
-        "conflict_kind": conflict_kind,
-    }
-    if "native_conflict_report" in report:
-        observed["native_conflict_report"] = report["native_conflict_report"]
-    preserved = report.get("competitor_content_preserved", competed.get("content_preserved"))
-    if preserved is not None:
-        observed["competitor_content_preserved"] = preserved
-    receipt = report.get("receipt", {"conflict": conflict_data, "exit_code": exit_code})
-    receipts: dict[str, Any] = {}
-    if isinstance(receipt, Mapping) and receipt:
-        receipts["conflict_receipt"] = dict(receipt)
-    return _result(
-        spec,
-        rec,
-        observed,
-        receipts,
-        operation_status="completed",
-        violations=tuple(violations),
-    )
+    return _result(spec, rec, observed, {"conflict_receipt": receipt})
 
 
 def _run_u(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
@@ -869,8 +948,10 @@ def _run_u(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
         return _blocked(spec, "missing_transport_frame")
     transport = deps.transport
     gate = None
-    if transport is not None and _callable_of(transport, "arm") and _callable_of(transport, "forward"):
+    if type(transport) is tg.TransportGate:
         gate = transport
+    elif _callable_of(transport, "arm") or _callable_of(transport, "forward"):
+        return _failure(spec, "unverified_transport_gate_override")
     else:
         upstream = _get(transport, "upstream") if transport is not None else None
         downstream = _get(transport, "downstream") if transport is not None else None
@@ -882,9 +963,14 @@ def _run_u(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
             gate = tg.TransportGate(upstream, downstream)
         except tg.GateError:
             return _blocked(spec, "invalid_transport_gate")
-    gate_case_id = fx.get("gate_case_id", _get(spec, "case_id") or f"c1-{row.lower()}")
+    gate_case_id = spec.case_id
+    if fx.get("gate_case_id", gate_case_id) != gate_case_id:
+        return _failure(spec, "fault_gate_wrong_case")
     try:
-        barrier = gate.arm(str(gate_case_id), row)
+        barrier = gate.arm(gate_case_id, row)
+        if (_get(barrier, "case_id"), _get(barrier, "fault"), _get(barrier, "armed")) != (gate_case_id, row, True):
+            return _failure(spec, "fault_gate_wrong_barrier")
+        rec.record("u-before-dispatch", {"intent": intent, "barrier": barrier})
     except tg.GateError as exc:
         if exc.verdict == "FAIL":
             return _failure(spec, exc.code)
@@ -893,6 +979,7 @@ def _run_u(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
 
     def send(intent_obj: object) -> dict[str, Any]:
         try:
+            rec.pending = True
             receipt = gate.forward(
                 bytes(frame) if isinstance(frame, bytearray) else frame, barrier
             )
@@ -900,6 +987,12 @@ def _run_u(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
             last["gate_error"] = exc
             raise
         last["receipt"] = receipt
+        if not isinstance(receipt, tg.DeliveryReceipt):
+            raise tg.GateBlocked("missing_transport_gate_receipt")
+        validation = orchestrator.check_fault_location(row, receipt.to_dict(), spec.case_id)
+        if validation.failures:
+            rec.violations.extend(validation.failures)
+            raise tg.GateRejected(validation.failures[0])
         return {
             "upstream_accepted": bool(receipt.native_receipt_received),
             "ack_delivered": bool(receipt.ack_delivered),
@@ -908,46 +1001,45 @@ def _run_u(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
 
     try:
         outcome = ir.dispatch_once(intent, send, store)
+        rec.facts.update(operation_status=outcome.operation_status, claim_state=outcome.state,
+                         unknown_stage=outcome.unknown_stage, dispatch_count=outcome.dispatch_count)
         rec.record("u-intent-outcome", outcome)
     except tg.GateError as exc:
         if exc.verdict == "FAIL":
-            return _failure(spec, exc.code)
-        return _blocked(spec, exc.code)
+            rec.violations.append(exc.code)
+        return _result(spec, rec, {}, {}, error=exc.code)
     except ir.IntentError as exc:
-        return _blocked(spec, type(exc).__name__)
+        return _result(spec, rec, {}, {}, error=type(exc).__name__)
     except Exception as exc:
-        return _blocked(spec, f"dispatch_exception:{type(exc).__name__}")
+        return _result(spec, rec, {}, {}, error=rec.error or f"dispatch_exception:{type(exc).__name__}")
     gate_error = last.get("gate_error")
     if isinstance(gate_error, tg.GateError) and gate_error.verdict == "FAIL":
-        return _failure(spec, gate_error.code)
+        rec.violations.append(gate_error.code)
+    if rec.violations:
+        return _result(spec, rec, {}, {}, operation_status="unknown")
     gateway_receipt = last.get("receipt")
     if not isinstance(gateway_receipt, tg.DeliveryReceipt):
-        return _blocked(spec, "missing_transport_gate_receipt")
+        return _result(spec, rec, {}, {}, error="missing_transport_gate_receipt")
+    receipts: dict[str, Any] = {"transport_gate": gateway_receipt.to_dict()}
     rec.record("u-gate-receipt", gateway_receipt)
     try:
         fresh_store = ir.IntentStore(store.state_dir)
         stop = ir.restart(intent, fresh_store)
         stop_dict = stop.to_dict()
-        rec.record("u-restart", stop_dict)
+        persisted = fresh_store.get(outcome.intent_id)
+        rec.facts.update(restart_persisted_state=stop.persisted_state,
+                         restart_unknown_stage=persisted.unknown_stage,
+                         redispatch_count=stop.redispatch_count, write_count=stop.write_count,
+                         cancel_count=stop.cancel_count, dispatch_allowed=stop.dispatch_allowed)
+        if stop.operation_status != "unknown" or stop.original_params_ref != outcome.params_ref or stop.params_ref != outcome.params_ref:
+            rec.violations.append("restart_intent_changed")
+        rec.record("u-restart", {**stop_dict, "unknown_stage": persisted.unknown_stage})
     except ir.IntentError as exc:
-        return _blocked(spec, type(exc).__name__)
+        return _result(spec, rec, {}, receipts, error=type(exc).__name__)
     except Exception as exc:
-        return _blocked(spec, f"restart_exception:{type(exc).__name__}")
+        return _result(spec, rec, {}, receipts, error=rec.error or f"restart_exception:{type(exc).__name__}")
     observed: dict[str, Any] = {}
-    if row == "U1":
-        observed["claim_state"] = outcome.state
-        observed["restart_persisted_state"] = stop_dict.get(
-            "restart_persisted_state", stop_dict.get("persisted_state")
-        )
-        observed["redispatch_count"] = stop.redispatch_count
-        observed["write_count"] = stop.write_count
-    else:
-        observed["operation_status"] = outcome.operation_status
-        observed["restart_persisted_state"] = stop_dict.get(
-            "restart_persisted_state", stop_dict.get("persisted_state")
-        )
-        observed["redispatch_count"] = stop.redispatch_count
-        observed["write_count"] = stop.write_count
+    if row == "U2":
         detector = _callable_of(deps.receiver, "detect_result")
         if detector is None:
             detector = fx.get("detect_result") if callable(fx.get("detect_result")) else None
@@ -959,8 +1051,7 @@ def _run_u(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
                 if isinstance(detected, bool):
                     observed["independent_result_detected"] = detected
             except Exception as exc:
-                return _blocked(spec, f"receiver_detect_exception:{type(exc).__name__}")
-    receipts: dict[str, Any] = {"transport_gate": gateway_receipt.to_dict()}
+                return _result(spec, rec, observed, receipts, error=f"receiver_detect_exception:{type(exc).__name__}")
     if row == "U1":
         native_fn = _callable_of(deps.receiver, "native_receipt")
         native_receipt = fx.get("native_receipt")
@@ -968,7 +1059,7 @@ def _run_u(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
             try:
                 native_receipt = native_fn(gateway_receipt)
             except Exception as exc:
-                return _blocked(spec, f"receiver_native_exception:{type(exc).__name__}")
+                return _result(spec, rec, observed, receipts, error=f"receiver_native_exception:{type(exc).__name__}")
         if isinstance(native_receipt, Mapping) and native_receipt:
             receipts["native_receipt"] = dict(native_receipt)
         elif native_receipt is not None and not isinstance(native_receipt, Mapping):
@@ -983,93 +1074,131 @@ def _run_u(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
 
 
 def _run_lk(spec: CaseSpec, deps: Deps, rec: _Recorder) -> ExecutionResult:
-    row = _get(spec, "row") or ""
+    row = spec.row
     kernel = deps.kernel
     if kernel is None:
         return _blocked(spec, "missing_kernel_deps")
-    cli = _get(kernel, "cli")
-    service = _get(kernel, "service")
-    marker = _get(kernel, "marker")
-    point = _get(kernel, "point") or (
-        "head.durable" if row == "LK1" else "journal.before_persist"
-    )
-    pause_fn = _callable_of(kernel, "pause_commit") or _callable_of(kernel, "pause")
-    inspect_fn = _callable_of(kernel, "inspect_original") or _callable_of(kernel, "inspect")
+    point = "head.durable" if row == "LK1" else "journal.before_persist"
+    if _get(kernel, "point", point) != point:
+        return _failure(spec, "kernel_fault_point_mismatch")
+    cli, service, marker = (_get(kernel, key) for key in ("cli", "service", "marker"))
+    if any(_callable_of(kernel, name) for name in ("pause_commit", "pause", "inspect_original", "inspect")):
+        return _failure(spec, "unverified_kernel_fault_override")
+    commit = _callable_of(cli, "commit")
+    if commit is None or not marker or service is None:
+        return _blocked(spec, "missing_kernel_fault_inputs")
+    recovery_grant = _get(kernel, "grant")
+    resume = row == "LK2" and recovery_grant is not None
+    if resume and not _callable_of(deps.sink, "append_event"):
+        return _blocked(spec, "missing_recovery_event_sink")
     try:
-        if pause_fn is not None:
-            lost = pause_fn() if pause_fn else None
-        else:
-            if cli is None or service is None or marker is None:
-                return _blocked(spec, "missing_kernel_fault_inputs")
-            lost = kf.pause_commit(point, marker, cli, service)
-        if lost is None:
-            return _blocked(spec, "missing_lost_reply")
+        grant, bundle, authorization = _authorize(spec, deps, rec, _get(kernel, "proposal"), "lk")
+    except auth.AuthorizationError as exc:
+        return _authorization_error(spec, exc)
+    params = {
+        "root": grant.stage_root, "manifest": grant.manifest_sha256, "branch": grant.branch,
+        "expect_generation": grant.generation, "expect_head": grant.head,
+    }
+    receipts = {"authorization_receipt": authorization, "original_params": dict(params)}
+    rec.record("lk-before-write", {"point": point, "params": params, "case_id": spec.case_id})
+    try:
+        def commit_bound(**fault):
+            rec.pending = True
+            response = commit(**fault, write_request=dict(params))
+            _record_cli_facts(rec, response, expected_exit=4)
+            return response
+
+        lost = kf.pause_commit(point, marker, {"commit": commit_bound, "status": _get(cli, "status")}, service)
+        lost = _as_mapping(lost, "kill receipt")
+        receipts["kill_receipt"] = lost
+        _record_cli_facts(rec, lost, expected_exit=4)
+        rid = lost.get("molt_kernel_request_id")
+        if isinstance(rid, str) and rid:
+            rec.facts.setdefault("original_request_id", rid)
+        check = orchestrator.check_kernel_receipts(row, spec.case_id, rec.facts, receipts, "unknown")
+        rec.violations.extend(check.failures)
         rec.record("lk-lost-reply", lost)
-    except kf.KernelBlocked:
-        return _blocked(spec, "kernel_pause_blocked")
+        if check.failures or any(g != "missing:recovery_receipt" for g in check.gaps):
+            return _result(spec, rec, {}, receipts, operation_status="unknown", bundle=bundle,
+                           delivery_path=CALLER_MEDIATED, error="incomplete_kernel_disconnect")
+        if resume:
+            if (_get(recovery_grant, "authorized") is not True or _get(recovery_grant, "used") is not False or
+                _get(recovery_grant, "target_request_id") != rid or
+                _get(recovery_grant, "original_params") != params or _get(recovery_grant, "params") != params):
+                return _result(spec, rec, {}, receipts, operation_status="unknown", bundle=bundle,
+                               delivery_path=CALLER_MEDIATED, violations=("recovery_authorization_mismatch",))
+            receipts["original_params_sha256"] = kf._params_digest(params)
+            receipts["recovery_authorization"] = _as_mapping(recovery_grant, "recovery authorization")
+        rec.record("lk-before-inspect", {"original_request_id": rid, "authorization": recovery_grant})
+        recover_calls = 0
+        recover_fn = _callable_of(cli, "recover")
+
+        def recover_bound(actual_params):
+            nonlocal recover_calls
+            if not resume or recover_calls or actual_params != params:
+                raise kf.KernelRejected("unexpected_recover_call")
+            rec.record("lk-before-recover", {"request_id": rid, "params": actual_params})
+            recover_calls += 1
+            return recover_fn(actual_params)
+
+        def capture(name, receipt_key):
+            fn = _callable_of(cli, name)
+            if fn is None:
+                return None
+
+            def read(*args):
+                value = fn(*args)
+                receipts[receipt_key] = value
+                return value
+
+            return read
+
+        inspect_cli = {"request_status": _get(cli, "request_status"), "history": _get(cli, "history"),
+                       "audit": capture("audit", "kernel_audit"), "export": capture("export", "kernel_export")}
+        inspect_cli["recover"] = recover_bound if recover_fn is not None else None
+        recovery = kf.inspect_original(rid, inspect_cli, recovery_grant if resume else None)
+        recovery = _as_mapping(recovery, "recovery receipt")
+        receipts["recovery_receipt"] = recovery
+        matches = kf._history_matches(cli, rid)
+        receipts["kernel_history_matches"] = matches
+        receipts["recover_call_count"] = recover_calls
+        if row == "LK1" and len(matches) == 1:
+            event = matches[0].get("event")
+            audit, export = inspect_cli["audit"], inspect_cli["export"]
+            if event and audit and export:
+                audit(event)
+                export()
+                recovery["audit_checked"] = True
+                recovery["export_checked"] = True
+        observed = {"cli_exit_code": lost.get("exit_code"), "request_status": recovery.get("status"),
+                    "original_request_id": rid}
+        observed["goal_commit_count"] = len(matches)
+        if row == "LK2":
+            observed.update(resume_authorized=resume, same_request_id=recovery.get("same_request_id"))
+            for field, source in (("retry_count", "redispatch_count"), ("write_count", "additional_write_count")):
+                if source in recovery:
+                    observed[field] = recovery[source]
+            if resume and recovery.get("status") == "committed":
+                rec.violations.append("unexpected_commit_before_recovery")
+        status = "completed" if row == "LK1" or resume else "unknown"
+        check = orchestrator.check_kernel_receipts(row, spec.case_id, observed, receipts, status)
+        rec.violations.extend(check.failures)
+        rec.facts.update(observed)
+        ref = rec.record("lk-recovery", receipts)
+        if check.failures or check.gaps:
+            return _result(spec, rec, observed, receipts, operation_status="unknown", bundle=bundle,
+                           delivery_path=CALLER_MEDIATED, error="unverified_kernel_recovery")
+        if resume:
+            rec.recovery_event(ref)
+            receipts["recovery_event_ref"] = ref["path"]
+        return _result(spec, rec, observed, receipts, operation_status=status, bundle=bundle,
+                       delivery_path=CALLER_MEDIATED)
     except kf.KernelRejected as exc:
-        return _failure(spec, exc.code)
+        return _result(spec, rec, {}, receipts, operation_status="unknown", bundle=bundle,
+                       delivery_path=CALLER_MEDIATED, error="unverified_kernel_recovery", violations=(exc.code,))
     except Exception as exc:
-        return _blocked(spec, f"kernel_pause_exception:{type(exc).__name__}")
-    rid = _get(lost, "molt_kernel_request_id")
-    if not isinstance(rid, str) or not rid:
-        return _blocked(spec, "missing_kernel_request_id")
-    grant = _get(kernel, "grant")
-    try:
-        if inspect_fn is not None:
-            recovery = inspect_fn(rid, cli, grant)
-        else:
-            if cli is None:
-                return _blocked(spec, "missing_kernel_cli")
-            recovery = kf.inspect_original(rid, cli, grant)
-        if recovery is None:
-            return _blocked(spec, "missing_recovery_receipt")
-        rec.record("lk-recovery", recovery)
-    except kf.KernelBlocked:
-        return _blocked(spec, "kernel_inspect_blocked")
-    except kf.KernelRejected as exc:
-        return _failure(spec, exc.code)
-    except Exception as exc:
-        return _blocked(spec, f"kernel_inspect_exception:{type(exc).__name__}")
-    exit_code = _get(lost, "exit_code")
-    status = _get(recovery, "status")
-    if type(exit_code) is not int or not isinstance(status, str):
-        return _blocked(spec, "incomplete_kernel_receipts")
-    observed: dict[str, Any] = {
-        "cli_exit_code": exit_code,
-        "request_status": status,
-    }
-    if row == "LK1":
-        observed["goal_commit_count"] = 1 if _get(recovery, "unique_commit") is True else 0
-    else:
-        authorized = False
-        if grant is not None:
-            authorized = _get(grant, "authorized") is True
-        observed["resume_authorized"] = authorized
-        same_id = _get(recovery, "same_request_id")
-        observed["same_request_id"] = same_id if isinstance(same_id, str) and same_id else None
-        observed["original_request_id"] = rid
-        if isinstance(same_id, str) and same_id:
-            observed["recovered_request_id"] = same_id
-        for src_key, dst_key in (
-            ("redispatch_count", "retry_count"),
-            ("additional_write_count", "write_count"),
-        ):
-            value = _get(recovery, src_key)
-            if type(value) is int:
-                observed[dst_key] = value
-    receipts = {
-        "kill_receipt": _as_mapping(lost, "kill receipt"),
-        "recovery_receipt": _as_mapping(recovery, "recovery receipt"),
-    }
-    return _result(
-        spec,
-        rec,
-        observed,
-        receipts,
-        operation_status="completed",
-        delivery_path=CALLER_MEDIATED,
-    )
+        return _result(spec, rec, {}, receipts, operation_status="unknown", bundle=bundle,
+                       delivery_path=CALLER_MEDIATED, error=rec.error or f"kernel_execution:{type(exc).__name__}")
 
 
 def execute_case(spec: object, deps: Deps) -> ExecutionResult:
@@ -1086,11 +1215,10 @@ def execute_case(spec: object, deps: Deps) -> ExecutionResult:
     if row not in ROWS:
         return _blocked(normalized, f"unknown_row:{row}")
     rec = _Recorder(deps, normalized)
-    if row == "E1":
-        return _run_e1(normalized, deps, rec)
     if deps.sink is None:
         return _blocked(normalized, "missing_evidence_sink")
     handlers = {
+        "E1": _run_e1,
         "R": _run_r,
         "W": _run_w,
         "E2": _run_e2,
@@ -1101,25 +1229,20 @@ def execute_case(spec: object, deps: Deps) -> ExecutionResult:
         "LK2": _run_lk,
     }
     try:
-        return handlers[row](normalized, deps, rec)
+        rec.record("case-start", {"case_id": normalized.case_id, "row": row,
+                                  "harness": normalized.harness, "task_class": normalized.task_class,
+                                  "variant": normalized.variant})
+        result = handlers[row](normalized, deps, rec)
     except Exception as exc:  # fail closed on unexpected orchestration errors
-        return _blocked(normalized, f"unexpected:{type(exc).__name__}")
+        return _result(normalized, rec, {}, {}, error=rec.error or f"unexpected:{type(exc).__name__}",
+                       operation_status="unknown" if rec.pending else None)
+    if rec.error is not None and result.error != rec.error:
+        return _result(normalized, rec, {}, {}, error=rec.error)
+    return result
 
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def _is_pins_writer(sink: Any) -> bool:
-    """True when ``sink`` accepts the legacy pins append_event keyword shape."""
-
-    try:
-        import inspect
-
-        params = inspect.signature(sink.append_event).parameters
-    except (TypeError, ValueError):
-        return False
-    return "raw_data" in params and "phase" in params
 
 
 __all__ = [

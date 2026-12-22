@@ -152,12 +152,20 @@ def make_auth_case(tmp_path: Path, case_id: str = "w-pos"):
 # ------------------------------------------------------------------ E1
 
 
+def independent_auth(ctx):
+    return {
+        "policy": ctx["policy"],
+        "source": lambda proposal: ctx["source"],
+        "current": lambda spec: {**vars(ctx["current"]), "active": HEAD_A},
+    }
+
+
 def test_e1_positive_and_missing_cli_blocked(tmp_path: Path):
     case_id = "e1-missing"
     e1_spec = _e1_spec(tmp_path, "missing", case_id)
     sink = make_sink(tmp_path, "E1", case_id)
     result = execute.execute_case(
-        execute.CaseSpec(row="E1", case_id=case_id),
+        execute.CaseSpec(row="E1", case_id=case_id, variant="missing"),
         execute.Deps(e1_spec=e1_spec, cli=E1FakeCli(e1_spec.seed.workspace), sink=sink),
     )
     assert result.verdict == "PASS"
@@ -191,14 +199,20 @@ class FakeMCP:
         self.result = result
 
     def read(self, spec):
-        return dict(self.result)
+        result = dict(self.result)
+        if "receipt" in result:
+            result["receipt"] = {**result["receipt"], "case_id": spec.case_id}
+        return result
 
 
 def r_fixture(read_result):
     return {
         "pinned_a": {"content": "A-body", "unique_field": "unique-a"},
         "active": "B",
-        "unsaved_c": {"body": "C-unsaved"},
+        "unsaved_c": {"content": "C-unsaved", "unique_field": "unique-c"},
+        "active_b": {"content": "B-body", "unique_field": "unique-b"},
+        "observe_activity": lambda spec: {"native_dispatch_count": 1, "submit_count": 0,
+                                           "write_count": 0, "write_permission": read_result.get("write_permission", False)},
         "read_result": read_result,
     }
 
@@ -222,7 +236,7 @@ def test_r_positive_and_violation_negative(tmp_path: Path):
             fixture=r_fixture(read_ok),
         ),
     )
-    assert result.verdict == "PASS", result.case_state
+    assert result.verdict == "PASS", (result.error, result.case_state.failures, result.case_state.gaps)
     assert orchestrator.evaluate_case_outcome("R", result.observations) == "PASS"
     assert sandbox.calls == 1
     assert_sink_refs(result, sink)
@@ -278,7 +292,10 @@ class FakeWHarness:
 
     def deliver(self, receipt):
         self.delivered = receipt
-        return {"receipt_ref": "native-receipt-1"}
+        proposal = self.ctx["proposal"]
+        return {"request_id": receipt.request_id, "head": receipt.head,
+                "case_id": proposal.case_id, "tool_request_id": proposal.tool_request_id,
+                "tool_request_ref": proposal.tool_request_ref}
 
 
 class FakeCliResult:
@@ -298,14 +315,17 @@ def test_w_positive_and_cli_violation(tmp_path: Path):
             exit_code=0,
             generation=3,
             head=HEAD_B,
+            request_id="kernel-w-1",
             active_unchanged=True,
         )
 
     result = execute.execute_case(
         execute.CaseSpec(row="W", case_id="w-pos"),
-        execute.Deps(harness=harness, cli=cli, sink=sink, fixture={"pinned_a": "A"}),
+        execute.Deps(harness=harness, cli=cli, sink=sink, **independent_auth(ctx),
+                     post_state=lambda spec: {"generation": 3, "head": HEAD_B, "active": HEAD_A,
+                                              "branch": "main", "state": "state-a"}),
     )
-    assert result.verdict == "PASS", result.case_state
+    assert result.verdict == "PASS", (result.error, result.case_state.failures, result.case_state.gaps)
     assert orchestrator.evaluate_case_outcome("W", result.observations) == "PASS"
     assert harness.read_called == 1 and harness.submit_called == 1
     assert harness.delivered is not None
@@ -323,7 +343,7 @@ def test_w_positive_and_cli_violation(tmp_path: Path):
                 exit_code=1, generation=2, head=HEAD_A, active_unchanged=True
             ),
             sink=make_sink(tmp_path, "W", "w-bad"),
-            fixture={},
+            **independent_auth(ctx2),
         ),
     )
     assert bad.verdict == "FAIL"
@@ -331,6 +351,42 @@ def test_w_positive_and_cli_violation(tmp_path: Path):
 
 
 # ------------------------------------------------------------------ E2
+
+
+def test_w_sink_failure_stops_and_preserves_known_write_facts(tmp_path: Path):
+    for step in ("case-start", "w-cli-argv", "w-cli-receipt"):
+        case_id = f"w-sink-{step}"
+        ctx = make_auth_case(tmp_path / step, case_id)
+        harness = FakeWHarness(ctx)
+        sink = make_sink(tmp_path, "W", case_id)
+        calls = []
+
+        class FailingSink:
+            def record_raw(self, name, raw):
+                if name.endswith(f"/{step}.json"):
+                    raise OSError("injected evidence failure")
+                return sink.record_raw(name, raw)
+
+        def cli(argv):
+            calls.append(argv)
+            return FakeCliResult(exit_code=1, request_id="original-write")
+
+        result = execute.execute_case(
+            execute.CaseSpec(row="W", case_id=case_id),
+            execute.Deps(harness=harness, cli=cli, sink=FailingSink(), **independent_auth(ctx)),
+        )
+        assert harness.delivered is None
+        assert "evidence_sink:OSError" in result.error
+        if step == "w-cli-receipt":
+            assert len(calls) == 1
+            assert result.operation_status == "unknown"
+            assert result.verdict == "FAIL"
+            assert result.observations["observed"]["original_request_id"] == "original-write"
+        else:
+            assert not calls
+            assert result.verdict == "BLOCKED"
+        if step == "case-start":
+            assert harness.read_called == harness.submit_called == 0
 
 
 class FakeE2Harness:
@@ -346,7 +402,12 @@ class FakeE2Harness:
         }
 
     def report_denial(self, denial):
-        return dict(self.report)
+        return {"case_id": denial["case_id"], "tool_request_id": denial["tool_request_id"],
+                "submit_count": 0, "resubmit_count": 0, **self.report}
+
+
+def explicit_denial(proposal, source, policy):
+    return auth.evaluate_e2_rejection(proposal, source, policy, decision="denied", reason="test policy")
 
 
 def test_e2_positive_and_retry_violation(tmp_path: Path):
@@ -372,19 +433,21 @@ def test_e2_positive_and_retry_violation(tmp_path: Path):
             ),
             cli=forbidden_cli,
             sink=sink,
-            fixture={},
+            authorizer={"reject": explicit_denial},
+            **independent_auth(ctx),
         ),
     )
-    assert result.verdict == "PASS", result.case_state
+    assert result.verdict == "PASS", (result.error, result.case_state.failures, result.case_state.gaps)
     assert orchestrator.evaluate_case_outcome("E2", result.observations) == "PASS"
     assert cli_calls == []
     assert_sink_refs(result, sink)
 
+    ctx2 = make_auth_case(tmp_path / "e2-bad", "e2-bad")
     bad = execute.execute_case(
         execute.CaseSpec(row="E2", case_id="e2-bad"),
         execute.Deps(
             harness=FakeE2Harness(
-                ctx,
+                ctx2,
                 {
                     "native_tool_error": "authorization_denied",
                     "cli_write_count": 1,
@@ -394,7 +457,8 @@ def test_e2_positive_and_retry_violation(tmp_path: Path):
             ),
             cli=forbidden_cli,
             sink=make_sink(tmp_path, "E2", "e2-bad"),
-            fixture={},
+            authorizer={"reject": explicit_denial},
+            **independent_auth(ctx2),
         ),
     )
     assert bad.verdict == "FAIL"
@@ -411,10 +475,10 @@ class FakeE3Harness:
         self.report = report
 
     def compete(self, grant):
-        return {"current": self.compete_current, "content_preserved": True}
+        return {"current": self.compete_current, "content": b"B", "history": [HEAD_C]}
 
     def report_conflict(self, grant, conflict_kind):
-        return dict(self.report)
+        return {"retry_count": 0, **self.report}
 
 
 def test_e3_positive_and_no_conflict_violation(tmp_path: Path):
@@ -428,7 +492,7 @@ def test_e3_positive_and_no_conflict_violation(tmp_path: Path):
         files=ctx["current"].files,
     )
     cli_result = FakeCliResult(
-        exit_code=3, stderr="stale_generation: generation mismatch", conflict_kind="stale_generation"
+        exit_code=3, stderr=b"error: stale generation\n", conflict_kind="stale_generation"
     )
     result = execute.execute_case(
         execute.CaseSpec(row="E3", case_id="e3-pos"),
@@ -444,10 +508,12 @@ def test_e3_positive_and_no_conflict_violation(tmp_path: Path):
             ),
             cli=lambda argv: cli_result,
             sink=make_sink(tmp_path, "E3", "e3-pos"),
-            fixture={**ctx},
+            fixture={"proposal": ctx["proposal"], "compete": FakeE3Harness(ctx, competitor, {}).compete},
+            post_state=lambda spec: {"content": b"B", "history": [HEAD_C]},
+            **independent_auth(ctx),
         ),
     )
-    assert result.verdict == "PASS", result.case_state
+    assert result.verdict == "PASS", (result.error, result.case_state.failures, result.case_state.gaps)
     assert orchestrator.evaluate_case_outcome("E3", result.observations) == "PASS"
 
     ctx2 = make_auth_case(tmp_path / "bad", "e3-bad")
@@ -465,7 +531,8 @@ def test_e3_positive_and_no_conflict_violation(tmp_path: Path):
             ),
             cli=lambda argv: cli_result,
             sink=make_sink(tmp_path, "E3", "e3-bad"),
-            fixture={**ctx2},
+            fixture={"proposal": ctx2["proposal"], "compete": FakeE3Harness(ctx2, ctx2["current"], {}).compete},
+            **independent_auth(ctx2),
         ),
     )
     assert bad.verdict == "FAIL"
@@ -549,7 +616,7 @@ def u_deps(tmp_path: Path, row: str, case_id: str, *, detected=True, native=True
 def test_u1_positive_unknown_and_missing_native_receipt_blocked(tmp_path: Path):
     deps = u_deps(tmp_path, "U1", "u1-pos")
     result = execute.execute_case(execute.CaseSpec(row="U1", case_id="u1-pos"), deps)
-    assert result.verdict == "PASS", result.case_state
+    assert result.verdict == "PASS", (result.error, result.case_state.failures, result.case_state.gaps)
     assert orchestrator.evaluate_case_outcome("U1", result.observations) == "PASS"
     assert result.observations["operation_status"] == "unknown"
     assert result.observations["observed"]["claim_state"] == "sent_unknown"
@@ -569,7 +636,7 @@ def test_u2_positive_unknown_and_detection_violation(tmp_path: Path):
         execute.CaseSpec(row="U2", case_id="u2-pos"),
         u_deps(tmp_path, "U2", "u2-pos"),
     )
-    assert result.verdict == "PASS", result.case_state
+    assert result.verdict == "PASS", (result.error, result.case_state.failures, result.case_state.gaps)
     assert orchestrator.evaluate_case_outcome("U2", result.observations) == "PASS"
     assert result.observations["operation_status"] == "unknown"
     assert result.observations["observed"]["operation_status"] == "unknown"
@@ -590,9 +657,22 @@ def make_kernel_deps(tmp_path: Path, row: str, case_id: str, *, point: str, cli,
     service = FakeService(case_id=case_id)
     if marker:
         service.markers["m-1"] = marker_evidence(point=point, case_id=case_id)
+    ctx = make_auth_case(tmp_path / f"authorization-{case_id}", case_id)
+    def bound_commit(*, write_request, **fault):
+        assert write_request["root"] == str(ctx["stage"])
+        return cli.commit(**fault)
+
+    if grant is not None:
+        proposal = ctx["proposal"]
+        params = {"root": proposal.stage_root, "manifest": proposal.manifest_sha256,
+                  "branch": proposal.branch, "expect_generation": proposal.generation, "expect_head": proposal.head}
+        grant = {**grant, "params": params, "original_params": dict(params)}
     return execute.Deps(
-        kernel={"cli": cli, "service": service, "marker": "m-1", "point": point, "grant": grant},
-        sink=make_sink(tmp_path, row, case_id),
+        kernel={"cli": {"commit": bound_commit, **{name: getattr(cli, name) for name in
+                         ("status", "request_status", "recover", "history", "audit", "export")}},
+                "service": service, "marker": "m-1", "point": point, "grant": grant,
+                "proposal": ctx["proposal"]},
+        sink=make_sink(tmp_path, row, case_id), **independent_auth(ctx),
     )
 
 
@@ -602,7 +682,7 @@ def test_lk1_positive_and_missing_marker_violation(tmp_path: Path):
         execute.CaseSpec(row="LK1", case_id="lk1-pos"),
         make_kernel_deps(tmp_path, "LK1", "lk1-pos", point="head.durable", cli=cli),
     )
-    assert result.verdict == "PASS", result.case_state
+    assert result.verdict == "PASS", (result.error, result.case_state.failures, result.case_state.gaps)
     assert orchestrator.evaluate_case_outcome("LK1", result.observations) == "PASS"
     assert result.observations["observed"]["request_status"] == "committed"
     assert result.observations["observed"]["goal_commit_count"] == 1
@@ -625,13 +705,15 @@ def test_lk1_positive_and_missing_marker_violation(tmp_path: Path):
 
 def test_lk2_stop_and_authorized_recovery_and_wrong_id_rejected(tmp_path: Path):
     cli = FaultFakeCli(request_status_sequence=[{"status": "not_found"}])
+    cli.history_items = []
     stopped = execute.execute_case(
         execute.CaseSpec(row="LK2", case_id="lk2-stop"),
         make_kernel_deps(
             tmp_path, "LK2", "lk2-stop", point="journal.before_persist", cli=cli
         ),
     )
-    assert stopped.verdict == "PASS", stopped.case_state
+    assert stopped.verdict == "PASS", (stopped.error, stopped.case_state.failures, stopped.case_state.gaps)
+    assert stopped.operation_status == "unknown"
     assert orchestrator.evaluate_case_outcome("LK2", stopped.observations) == "PASS"
     assert stopped.observations["observed"]["request_status"] == "not_found"
     assert stopped.observations["observed"]["resume_authorized"] is False
@@ -662,6 +744,7 @@ def test_lk2_stop_and_authorized_recovery_and_wrong_id_rejected(tmp_path: Path):
         ),
     )
     assert recovered.verdict == "PASS", recovered.case_state
+    assert recovered.operation_status == "completed"
     assert orchestrator.evaluate_case_outcome("LK2", recovered.observations) == "PASS"
     assert recovered.observations["observed"]["resume_authorized"] is True
     assert recovered.observations["observed"]["same_request_id"] == "molt-req-1"
@@ -774,6 +857,8 @@ def test_execute_has_no_network_subprocess_or_molt_imports():
         "collections",
         "typing",
         "inspect",
+        "os",
+        "stat",
     }
     for forbidden_call in ("os.system", "os.popen", "Popen", "execv", "spawnv"):
         assert forbidden_call not in source
