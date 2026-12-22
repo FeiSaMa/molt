@@ -118,14 +118,14 @@ class Evidence:
         return ri._publish(self.raw if raw else self.root, name, data)
 
 
-def _bundle(stack, evidence):
+def _bundle(stack, evidence, *, files=BUNDLE_FILES):
     # Anonymous inode. Closing the last FD removes it without a path walk.
     fd = os.open(".", os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=evidence.root)
     stack.callback(os.close, fd)
     with os.fdopen(os.dup(fd), "wb") as stream, zipfile.ZipFile(stream, "w") as bundle:
         # Add a package entry for the host namespace package, for zipimport.
         bundle.writestr("tools/__init__.py", b"")
-        for name in BUNDLE_FILES:
+        for name in files:
             data = (ri.REPO / name).read_bytes()
             if not 0 < len(data) < 128 * 1024:
                 raise ri.Blocked("worker_source_size_invalid")
@@ -163,7 +163,9 @@ def _runtime(kind, binary_fd, deadline, received, stack):
     return stdlib, mounts, vendor_fd
 
 
-def _command(config, binary_fd, bundle_fd, runtime):
+def _command(
+    config, binary_fd, bundle_fd, runtime, *, extra_binds=(), worker="_isolated_harness_worker"
+):
     stdlib, mounts, vendor_fd = runtime
     tools = iso.TOOLS
     argv = [
@@ -208,6 +210,8 @@ def _command(config, binary_fd, bundle_fd, runtime):
         argv += ["--ro-bind", str(source), target]
     if vendor_fd is not None:
         argv += ["--ro-bind-fd", str(vendor_fd), str(CODEX_RUNTIME)]
+    for fd, target in extra_binds:
+        argv += ["--ro-bind-fd", str(fd), target]
     argv += [
         "--ro-bind-fd",
         str(binary_fd),
@@ -220,7 +224,7 @@ def _command(config, binary_fd, bundle_fd, runtime):
         "--chdir",
         "/private-home",
     ]
-    for key, value in ROLE_ENV.items():
+    for key, value in config.get("env", ROLE_ENV).items():
         argv += ["--setenv", key, value]
     return [
         tools["unshare"],
@@ -242,7 +246,7 @@ def _command(config, binary_fd, bundle_fd, runtime):
         "-B",
         "-c",
         "import runpy,sys;sys.path.insert(0,'/worker.zip');"
-        "runpy.run_module('tools.c1_equivalent._isolated_harness_worker',run_name='__main__')",
+        f"runpy.run_module('tools.c1_equivalent.{worker}',run_name='__main__')",
         json.dumps(config),
     ]
 

@@ -139,7 +139,7 @@ class Harness(WireProbe):
         self.counts = dict.fromkeys(self.streams, 0)
         self.stderr_tail = bytearray()
 
-    def start(self):
+    def start(self, *, report=True):
         self.proc = subprocess.Popen(
             self.config["harness_argv"],
             stdin=subprocess.DEVNULL,
@@ -149,7 +149,8 @@ class Harness(WireProbe):
             cwd=self.config["env"]["HOME"],
             env=self.config["env"],
         )
-        emit("process", pid=self.proc.pid, pgid=self.proc.pid)
+        if report:
+            emit("process", pid=self.proc.pid, pgid=self.proc.pid)
         for name in self.streams:
             pipe = getattr(self.proc, name)
             os.set_blocking(pipe.fileno(), False)

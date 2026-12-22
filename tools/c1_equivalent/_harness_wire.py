@@ -68,11 +68,8 @@ class WireProbe:
         self.evidence[f"{name}.rx.bin"] = received
         return sent, received
 
-    def http_get(self, path: str, name: str) -> dict[str, Any]:
+    def http_exchange(self, request: http.HttpRequest, name: str) -> http.HttpResponse:
         sent, received = self.capture(name)
-        request = http.HttpRequest(
-            "GET", path, (("Host", f"{HOST}:{self.port}"), ("Connection", "close"))
-        )
         with self.connect() as sock:
             self.send(sock, http.serialize_request(request), sent)
             # The serializer requests Connection: close. Complete framed replies
@@ -97,11 +94,17 @@ class WireProbe:
                     response = http.parse_response_bytes(
                         headers + length + body, max_bytes=self.wire_limit
                     )
-        body_ref = f"{name}.body.bin"
-        self.evidence[body_ref] = response.body
+        self.evidence[f"{name}.body.bin"] = response.body
+        return response
+
+    def http_get(self, path: str, name: str) -> dict[str, Any]:
+        request = http.HttpRequest(
+            "GET", path, (("Host", f"{HOST}:{self.port}"), ("Connection", "close"))
+        )
+        response = self.http_exchange(request, name)
         if response.status < 200:
             raise self.error_type("unexpected_http_informational_response", str(response.status))
-        return {"path": path, "status": response.status, "body_ref": f"raw/{body_ref}"}
+        return {"path": path, "status": response.status, "body_ref": f"raw/{name}.body.bin"}
 
     def initialize(self, result: dict[str, Any]) -> None:
         sent, received = self.capture("ws")
