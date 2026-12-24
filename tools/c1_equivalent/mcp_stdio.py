@@ -81,10 +81,9 @@ class Output:
 
 
 def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=False,
-                w_submit=False, e3_stale=False) -> int:
-    if any(type(mode) is not bool for mode in (submit_denial, w_submit, e3_stale)) or sum(
-        (submit_denial, w_submit, e3_stale)
-    ) > 1:
+                w_submit=False, e3_stale=False, e1_missing_input=False) -> int:
+    modes = (submit_denial, w_submit, e3_stale, e1_missing_input)
+    if any(type(mode) is not bool for mode in modes) or sum(modes) > 1:
         raise ValueError("mcp_diagnostic_modes_are_exclusive")
     submit_channel = None
     if w_submit or e3_stale:
@@ -116,6 +115,7 @@ def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=Fa
             config=mcp_server.McpConfig(
                 read_only_diagnostic=True,
                 submit_denial_diagnostic=submit_denial,
+                missing_input_diagnostic=e1_missing_input,
                 w_diagnostic=w_submit or e3_stale,
                 max_frame_bytes=MAX_FRAME - 1,
                 max_read_bytes=1024,
@@ -134,12 +134,16 @@ def main(argv=None) -> int:
     parser.add_argument(provider_config.E2_OPTION, action="store_true")
     parser.add_argument(provider_config.W_OPTION, action="store_true")
     parser.add_argument(provider_config.E3_OPTION, action="store_true")
+    parser.add_argument(provider_config.E1_INPUT_OPTION, action="store_true")
     args = parser.parse_args(argv)
     try:
         if not args.stdio or os.environ.get(AUTH_ENV) != "1":
             raise ValueError("mcp_diagnostic_authorization_required")
         if args.socket is not None:
             raise ValueError("mcp_socket_and_writes_disabled")
+        if (os.environ.get(provider_config.E1_INPUT_AUTH_ENV) != ("1" if args.e1_missing_input else None)
+                or args.e1_missing_input and (args.e2_submit_denial or args.w_submit or args.e3_stale)):
+            raise ValueError("mcp_e1_input_authorization_mismatch")
         if os.environ.get(provider_config.E2_AUTH_ENV) != ("1" if args.e2_submit_denial else None):
             raise ValueError("mcp_submit_denial_authorization_mismatch")
         if (args.w_submit and args.e2_submit_denial or
@@ -152,6 +156,11 @@ def main(argv=None) -> int:
         state = provider_config._role_path(args.state_dir or f"{workspace}/mcp-state", workspace)
         if state != f"{workspace}/mcp-state":
             raise ValueError("mcp_private_state_directory_required")
+        if args.e1_missing_input:
+            if workspace != WORKSPACE or state != STATE or args.state_dir != STATE:
+                raise ValueError("mcp_e1_input_requires_private_workspace")
+            return serve_stdio(sys.stdin.buffer, sys.stdout.buffer, Path(workspace), Path(state),
+                               e1_missing_input=True)
         if args.e3_stale:
             if workspace != WORKSPACE or state != STATE or args.state_dir != STATE:
                 raise ValueError("mcp_e3_requires_private_workspace")

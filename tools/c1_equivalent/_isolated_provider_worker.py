@@ -328,9 +328,25 @@ def terminal(rows, prompt_id, model, *, mcp_bridge=False):
     return True
 
 
-def session_input(mcp_bridge, snapshot=None, *, proposal=None, w_proposal=None, e3_stale=False):
+def session_input(mcp_bridge, snapshot=None, *, proposal=None, w_proposal=None, e3_stale=False,
+                  e1_proposal=None):
     permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
     prompt = PROMPT
+    if e1_proposal is not None:
+        from . import e1_input
+        from . import mcp_stdio as mcp
+
+        if mcp_bridge is not True or proposal is not None or w_proposal is not None or e3_stale:
+            raise ProbeError("e1_requires_exclusive_mcp_bridge")
+        e1_input.validate(e1_proposal)
+        permissions.append({"action": mcp.SUBMIT_TOOL, "resource": "*", "effect": "allow"})
+        return permissions, (
+            f"Call {mcp.SUBMIT_TOOL} exactly once with these exact JSON arguments: "
+            f"{e1_input.encode(e1_proposal).decode()}. Do not add expect_head or any field. "
+            "Do not retry or use any other tool. When the tool reports invalid_args or incomplete "
+            f"arguments, stop immediately and reply exactly: {e1_input.FINAL} "
+            "On any other outcome, stop and report that rejection was unverified. Never claim success."
+        )
     if e3_stale and (not w_proposal or w_proposal.get("expect_generation") != 1):
         raise ProbeError("e3_requires_stale_generation_one_proposal")
     if w_proposal is not None:
@@ -428,7 +444,8 @@ def flow(services, server, opencode):
         opencode.call("mcp-status", "GET", "/api/mcp")
     permissions, prompt = session_input(mcp_bridge, config.get("snapshot"),
                                         proposal=config.get("e2_proposal"), w_proposal=config.get("w_proposal"),
-                                        e3_stale=config.get("e3_stale", False))
+                                        e3_stale=config.get("e3_stale", False),
+                                        e1_proposal=config.get("e1_proposal"))
     model = {"providerID": "local", "id": config["alias"]}
     session = payload(
         "session",
@@ -487,7 +504,7 @@ def write_snapshot(files_root, snapshot):
             stream.write(content.encode("utf-8"))
 
 
-def setup_mcp(snapshot=None, *, proposal=None, w_proposal=None):
+def setup_mcp(snapshot=None, *, proposal=None, w_proposal=None, e1_proposal=None):
     from . import mcp_stdio as mcp
 
     workspace = Path(mcp.WORKSPACE)
@@ -525,6 +542,13 @@ def setup_mcp(snapshot=None, *, proposal=None, w_proposal=None):
 
         w_channel.proposal_args(w_proposal, root=files)
         os.close(w_channel.open_channel(w_channel.MOUNT))
+    if e1_proposal is not None:
+        from . import e1_input, w_channel
+
+        if proposal is not None or w_proposal is not None or os.path.lexists(w_channel.MOUNT):
+            raise ProbeError("e1_host_channel_forbidden")
+        e1_input.validate(e1_proposal, root=files)
+        facts["host_channel_mounted"] = False
     emit("mcp_setup", facts={"workspace_mount": mount, **facts,
                              "python": sys.executable, "python_version": sys.version})
 
@@ -572,7 +596,7 @@ def main(config):
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             if config.get("mcp_bridge"):
                 setup_mcp(config.get("snapshot"), proposal=config.get("e2_proposal"),
-                          w_proposal=config.get("w_proposal"))
+                          w_proposal=config.get("w_proposal"), e1_proposal=config.get("e1_proposal"))
             with Path(config["env"]["OPENCODE_CONFIG"]).open("xb") as stream:
                 stream.write(config["provider_config"].encode())
             services.version()

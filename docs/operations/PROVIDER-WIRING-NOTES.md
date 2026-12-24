@@ -156,3 +156,13 @@ OpenCode 配置实际生效、两服务接线和模型生成仍未确认。该�
 Codex 的私有 TOML 仅在显式启用时使用 `--e3-stale`、`MOLT_C1_MCP_DIAGNOSTIC=1` 和 `MOLT_C1_MCP_E3_DIAGNOSTIC=1`，保留 `default_tools_approval_mode = "approve"`。E3 与 W、E2 和普通只读模式互斥。固定 A 的 token 留在读取内容中，提案中禁用该 token。只读挂载的 `/c1-w-channel` 将完整的 A/gen1 提案交给宿主一次性授权。探针要求 Codex 原生回合和 MCP trace 均只包含一次读取和一次提交，并核对 `isError=true` 的结构化回执与固定最终答复。
 
 唯一一次真实运行在 `~/.local/state/molt/work/2026-12-25-c1-codex-e3/real-run-1/` 记录为 **PASS**，耗时约 124 秒。Codex 探针为 `isolated_codex_mcp_e3_stale_conflict_observed`，答复为 `Submission rejected: stale conflict.`。宿主授权、提案、CLI 调用及 MCP 提交计数均为 1。真实 CLI 的退出码为 3，stdout 为空，stderr 精确为 `error: stale generation\n`。状态、历史、workspace、A/B 导出及未提交 C 均保持不变，重放被拒绝且未写入，隔离进程与临时工作区均已清理。该记录的标记为 `diagnostic=true`、`formal=false`、`synthetic=true`，正式 C-1 仍为 `unmet`。
+
+## OpenCode E1 缺少必要输入诊断（2026-12-25）
+
+使用 `python -m tools.c1_equivalent.real_e1_input --allow-real-e1-input`，并提供 kernel、CLI、server、model 和 OpenCode 的绝对路径与各自的 SHA-256。该入口复用 R 的真实 A/B/C 暂存，保留 active B、generation 2 与未提交 C。`--probe-deadline` 上限为 120 秒，入口为清理预留时间。
+
+探针的 `--e1-missing-input` 默认关闭，启用时需要独立的 `--e1-proposal-json`，并在私有 stdio 桥同时设置 `MOLT_C1_MCP_DIAGNOSTIC=1` 和 `MOLT_C1_MCP_E1_INPUT_DIAGNOSTIC=1`。E1 与 E2、W、E3 和普通只读模式互斥。仅诊断工具声明省去 `expect_head`，桥仍执行正式形态的必填校验。E1 提案只能缺这一个字段，其余字段必须符合原有类型和路径约束，参数文本上限为 4096 字节。桥没有宿主提交通道，禁止授权和 CLI 写入。
+
+验收要求 OpenCode 在同一回合仅调用一次 `c1_bridge_submit_request`。原始 MCP trace 必须包含工具列表、精确的坏参数和可绑定到同一请求的 JSON-RPC `-32602` 错误，且 `error.data.code` 为 `invalid_args`。原生消息必须记录该工具失败，最终答复为 `Submission rejected: missing input.`。入口同时比较前后的工作区、状态、历史、只读 A 导出和未提交 C，并核对进程和临时工作区清理。该诊断标记为 `diagnostic=true`、`formal=false`、`synthetic=true`，正式 C-1 仍为 `unmet`。
+
+唯一一次真实运行记录在 `~/.local/state/molt/work/2026-12-25-c1-opencode-e1/real-run-1/`，约 59.6 秒，退出码 0，诊断 **PASS**。原始 trace 仅有一次提交，桥返回 `-32602 / invalid_args`，OpenCode 回答 `Submission rejected: missing input.`。授权与提交 CLI 调用均为 0，active、generation、main head、历史、工作区、A 导出和 C 编辑均保持不变。进程、监听器与真实诊断临时目录已清理。
