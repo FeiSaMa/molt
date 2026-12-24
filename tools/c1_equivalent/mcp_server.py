@@ -82,6 +82,7 @@ class McpConfig:
     read_only_diagnostic: bool = False
     submit_denial_diagnostic: bool = False
     w_diagnostic: bool = False
+    missing_input_diagnostic: bool = False
 
     def validate(self) -> None:
         for label, value in (
@@ -105,6 +106,10 @@ class McpConfig:
             not self.read_only_diagnostic or self.submit_denial_diagnostic
         )):
             raise McpConfigError("W requires exclusive read-only bridge mode")
+        if type(self.missing_input_diagnostic) is not bool or (self.missing_input_diagnostic and (
+            not self.read_only_diagnostic or self.submit_denial_diagnostic or self.w_diagnostic
+        )):
+            raise McpConfigError("E1 missing input requires exclusive read-only bridge mode")
         for label, value in (
             ("max_frame_bytes", self.max_frame_bytes),
             ("max_read_bytes", self.max_read_bytes),
@@ -123,6 +128,7 @@ class _Session:
         self.total_read_bytes = 0
         self.w_read = None
         self.w_submit_seen = False
+        self.e1_call_seen = False
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -634,6 +640,21 @@ def _dispatch_tool(
         raise ToolRejected("unknown_tool", f"unknown tool: {name!r}")
     if not isinstance(arguments, dict):
         raise ToolRejected("invalid_params", "arguments must be an object")
+    if session.config.missing_input_diagnostic:
+        from . import e1_input
+
+        if name != "submit_request" or session.e1_call_seen:
+            raise ToolRejected("e1_unexpected_call", "expected exactly one missing-input submission")
+        session.e1_call_seen = True
+        try:
+            e1_input.validate(arguments, root=root)
+        except ValueError as exc:
+            raise ToolRejected("e1_unexpected_proposal", str(exc)) from exc
+        try:
+            bridge.validate_args(name, arguments, root=root)
+        except bridge.BridgeError as exc:
+            raise ToolRejected(exc.code, exc.message) from exc
+        raise ToolRejected("e1_unexpected_validation", "missing input passed bridge validation")
     try:
         if session.config.w_diagnostic and name == "list_files":
             raise ValueError("W allows only a pinned read and one proposal")
@@ -682,6 +703,7 @@ def _handle_request(
     diagnostic = session.config.read_only_diagnostic
     submit_denial = session.config.submit_denial_diagnostic
     w_mode = session.config.w_diagnostic
+    e1_mode = session.config.missing_input_diagnostic
     if diagnostic and "_meta" in params:
         if not isinstance(params["_meta"], dict):
             return _json_error(message_id, INVALID_PARAMS, "invalid request metadata")
@@ -733,6 +755,13 @@ def _handle_request(
                 message_id, INVALID_PARAMS, "tools/list takes no params"
             )
         tools = _tool_definitions(submit_denial=submit_denial or w_mode)
+        if e1_mode:
+            tools = _tool_definitions(submit_denial=True)[-1:]
+            tools[0]["description"] = "Send one synthetic missing-input submission for bridge validation."
+            schema = tools[0]["inputSchema"]
+            for field in ("expect_head", "deletes"):
+                del schema["properties"][field]
+            schema["required"].remove("expect_head")
         if w_mode:
             tools = tools[1:]
             tools[-1]["description"] = "Request an authorized synthetic snapshot commit from the host caller."
@@ -754,7 +783,7 @@ def _handle_request(
             return _json_error(
                 message_id, INVALID_PARAMS, "tools/call params must be name/arguments"
             )
-        if diagnostic and not (submit_denial or w_mode) and params["name"] == "submit_request":
+        if diagnostic and not (submit_denial or w_mode or e1_mode) and params["name"] == "submit_request":
             return _json_error(
                 message_id, INVALID_PARAMS, "submissions disabled", {"code": "submit_disabled"}
             )
@@ -801,6 +830,8 @@ def serve(
     if not isinstance(active, McpConfig):
         raise McpConfigError("config must be McpConfig")
     active.validate()
+    if active.missing_input_diagnostic and submit_channel is not None:
+        raise McpConfigError("E1 missing input forbids a submit channel")
     root = _coerce_pin_root(pin)
     try:
         root_fd = _open_root(root)

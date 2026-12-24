@@ -21,11 +21,14 @@ E2_OPTION = "--e2-submit-denial"
 E2_AUTH_ENV = "MOLT_C1_MCP_SUBMIT_DENIAL_DIAGNOSTIC"
 E3_OPTION = "--e3-stale"
 E3_AUTH_ENV = "MOLT_C1_MCP_E3_DIAGNOSTIC"
+E1_INPUT_OPTION = "--e1-missing-input"
+E1_INPUT_AUTH_ENV = "MOLT_C1_MCP_E1_INPUT_DIAGNOSTIC"
 _E2_COMMAND = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",
                "--state-dir", "/workspace/mcp-state", E2_OPTION]
 
 _W_COMMAND = [*_E2_COMMAND[:-1], W_OPTION]
 _E3_COMMAND = [*_E2_COMMAND[:-1], E3_OPTION]
+_E1_INPUT_COMMAND = [*_E2_COMMAND[:-1], E1_INPUT_OPTION]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -72,7 +75,7 @@ def _role_path(value: str, root: str, *, allow_root: bool = False) -> str:
 
 def _mcp_argv(
     command: Sequence[str] | None, workspace: str | None = None, *, submit_denial: bool = False, w_submit: bool = False,
-    e3_stale: bool = False,
+    e3_stale: bool = False, e1_missing_input: bool = False,
 ) -> list[str] | None:
     if workspace is not None:
         _role_path(workspace, "/workspace", allow_root=True)
@@ -94,6 +97,7 @@ def _mcp_argv(
         index += 1
         if option == "--stdio" or option in (
             E2_OPTION if submit_denial else None, W_OPTION if w_submit else None, E3_OPTION if e3_stale else None,
+            E1_INPUT_OPTION if e1_missing_input else None,
         ):
             continue
         if option not in _PATH_OPTIONS or index >= len(argv):
@@ -117,6 +121,7 @@ def render_opencode_config(
     submit_denial: bool = False,
     w_submit: bool = False,
     e3_stale: bool = False,
+    e1_missing_input: bool = False,
 ) -> dict:
     """Build OpenCode JSON data. The launcher owns the harness cwd and mounts."""
     _require_profile(profile)
@@ -126,7 +131,12 @@ def render_opencode_config(
         raise ValueError("invalid W diagnostic mode")
     if type(e3_stale) is not bool or (e3_stale and (submit_denial or w_submit)):
         raise ValueError("invalid E3 diagnostic mode")
-    argv = _mcp_argv(mcp_command, workspace, submit_denial=submit_denial, w_submit=w_submit, e3_stale=e3_stale)
+    if type(e1_missing_input) is not bool or (e1_missing_input and (submit_denial or w_submit or e3_stale)):
+        raise ValueError("invalid E1 missing-input diagnostic mode")
+    argv = _mcp_argv(mcp_command, workspace, submit_denial=submit_denial, w_submit=w_submit,
+                     e3_stale=e3_stale, e1_missing_input=e1_missing_input)
+    if e1_missing_input and (tool_call is not True or workspace != "/workspace" or argv != _E1_INPUT_COMMAND):
+        raise ValueError("E1 requires the dedicated private MCP command")
     if e3_stale and (not tool_call or workspace != "/workspace" or argv != _E3_COMMAND):
         raise ValueError("E3 requires the dedicated private MCP command")
     if w_submit and (not tool_call or workspace != "/workspace" or argv != _W_COMMAND):
@@ -289,7 +299,7 @@ def _validated_data(config: dict | str) -> dict:
                 profile, mcp_command=server.get("command"), workspace=server.get("cwd"),
                 tool_call=config["provider"]["local"]["models"][alias].get("tool_call", False),
                 submit_denial=E2_OPTION in command, w_submit=W_OPTION in command,
-                e3_stale=E3_OPTION in command,
+                e3_stale=E3_OPTION in command, e1_missing_input=E1_INPUT_OPTION in command,
             )
         elif type(config) is str:
             data = tomllib.loads(config)

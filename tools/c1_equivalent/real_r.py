@@ -35,31 +35,37 @@ CODEX_E2_MAX_SECONDS = 205
 CODEX_WRITE_MAX_SECONDS = 300
 
 
-def _parser(*, e2=False, w=False, e3=False):
-    description = ("Run one synthetic local E3 stale conflict diagnostic." if e3 else
+def _parser(*, e2=False, w=False, e3=False, e1_missing_input=False):
+    description = ("Run one synthetic local E1 missing-input diagnostic." if e1_missing_input else
+                   "Run one synthetic local E3 stale conflict diagnostic." if e3 else
                    "Run one synthetic local W diagnostic." if w else
                    "Run one synthetic local authorization-denial diagnostic." if e2 else __doc__)
     parser = ri.Parser(description=description, allow_abbrev=False)
-    parser.add_argument("--allow-real-e3" if e3 else "--allow-real-w" if w else
+    parser.add_argument("--allow-real-e1-input" if e1_missing_input else
+                        "--allow-real-e3" if e3 else "--allow-real-w" if w else
                         "--allow-real-e2" if e2 else "--allow-real-r",
                         action="store_true")
     for role in (*BASE_ROLES, *real_provider_probe.TARGETS):
         parser.add_argument(f"--{role}")
         parser.add_argument(f"--{role}-sha256")
-    parser.add_argument("--codex")
-    parser.add_argument("--codex-sha256")
     parser.add_argument("--evidence-dir", required=True)
     parser.add_argument("--probe-deadline", type=int, default=120)
     parser.add_argument("--ctx-size", type=int, default=8192)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=512)
-    parser.add_argument("--harness", choices=("opencode", "codex"), default="opencode")
-    parser.add_argument("--empty-base-instructions", action="store_true")
+    if e1_missing_input:
+        parser.set_defaults(harness="opencode")
+    else:
+        parser.add_argument("--codex")
+        parser.add_argument("--codex-sha256")
+        parser.add_argument("--harness", choices=("opencode", "codex"), default="opencode")
+        parser.add_argument("--empty-base-instructions", action="store_true")
     return parser
 
 
-def _validate(args, *, e2=False, w=False, e3=False):
-    allow = "allow_real_e3" if e3 else "allow_real_w" if w else "allow_real_e2" if e2 else "allow_real_r"
+def _validate(args, *, e2=False, w=False, e3=False, e1_missing_input=False):
+    allow = ("allow_real_e1_input" if e1_missing_input else "allow_real_e3" if e3 else
+             "allow_real_w" if w else "allow_real_e2" if e2 else "allow_real_r")
     if not getattr(args, allow, False):
         raise ri.Blocked(f"explicit_{allow}_required")
     if os.geteuid() == 0:
@@ -155,7 +161,8 @@ def _edit(directory, token):
     return contents
 
 
-def _probe_args(args, evidence, tree, token, *, proposal=None, w=False, e3=False, channel_dir=None):
+def _probe_args(args, evidence, tree, token, *, proposal=None, w=False, e3=False,
+                channel_dir=None, e1_missing_input=False):
     module = real_codex_provider_probe if args.harness == "codex" else real_provider_probe
     target_roles = module.TARGETS
     command = [
@@ -164,7 +171,14 @@ def _probe_args(args, evidence, tree, token, *, proposal=None, w=False, e3=False
         "--mcp-bridge", "--snapshot-dir", str(tree),
         "--snapshot-file", TARGET,
     ]
-    if w or e3:
+    if e1_missing_input:
+        from . import e1_input, provider_config
+
+        if args.harness != "opencode" or w or e3 or channel_dir is not None:
+            raise Failed("e1_forbids_host_channel_and_other_modes")
+        command.extend((provider_config.E1_INPUT_OPTION, "--e1-proposal-json",
+                        e1_input.encode(e1_input.validate(proposal)).decode()))
+    elif w or e3:
         command.extend(("--e3-stale" if e3 else "--w-submit", "--w-channel-dir", str(channel_dir),
                         "--w-proposal-json", json.dumps(proposal, sort_keys=True)))
         if e3:
@@ -186,7 +200,8 @@ def _probe_args(args, evidence, tree, token, *, proposal=None, w=False, e3=False
     return command
 
 
-def _run(args, evidence, result, root, received, deadline, *, e2=False, w=False, e3=False):
+def _run(args, evidence, result, root, received, deadline, *, e2=False, w=False, e3=False,
+         e1_missing_input=False):
     kernel, cli = [real_e1._Candidate.check(getattr(args, role),
                                           getattr(args, role + "_sha256"), role)
                    for role in ("kernel", "cli")]
@@ -246,7 +261,7 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False, w=False,
         if not receipt.ok:
             raise ri.Blocked(f"version_{parts[0]}_failed: exit={receipt.exit_code}, "
                              f"error={receipt.error}, timeout={receipt.timed_out}")
-        if (e2 or w or e3) and parts == ("history",):
+        if (e2 or w or e3 or e1_missing_input) and parts == ("history",):
             history = json.loads(receipt.stdout, object_pairs_hook=mcp_server._reject_duplicate_keys)
             if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
                 raise Failed("invalid_workspace_history")
@@ -258,7 +273,7 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False, w=False,
                              str(exports), executable_prefix=prefix)
         pin = pins.seed_export(spec, version, pins.SeedGrant(
             True, grant_id="real-e3-diagnostic" if e3 else "real-w-diagnostic" if w else
-            "real-e2-diagnostic" if e2 else "real-r-diagnostic",
+            "real-e1-input-diagnostic" if e1_missing_input else "real-e2-diagnostic" if e2 else "real-r-diagnostic",
         ))
         tree = Path(pin.export_tree)
         original = snapshot_input.capture(tree)
@@ -286,9 +301,15 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False, w=False,
                 raise Failed("workspace_state_drift")
             if state.get("active") != snapshot_b:
                 raise Failed("active_snapshot_drift")
-            return state if e2 or w or e3 else state["active"]
+            return state if e2 or w or e3 or e1_missing_input else state["active"]
 
         before = status()
+        if e1_missing_input:
+            from . import real_e1_input
+
+            real_e1_input.run_case(args, evidence, result, root, received, deadline, invoke=invoke,
+                                   command=command, edits=edits, tree=tree, original=original, before=before)
+            return
         if e3:
             from . import real_e3
 
@@ -384,16 +405,18 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False, w=False,
             raise Failed("kernel_output_truncated")
 
 
-def main(argv=None, *, e2=False, w=False, e3=False):
-    row = "e3" if e3 else "w" if w else "e2" if e2 else "r"
+def main(argv=None, *, e2=False, w=False, e3=False, e1_missing_input=False):
+    row = "e1-input" if e1_missing_input else "e3" if e3 else "w" if w else "e2" if e2 else "r"
     started = time.monotonic()
     result = dict(ri.MARKERS, schema=f"c1-real-{row}-diagnostic/1", c1_status="unmet",
                   verdict="BLOCKED", reason=None, started_at=ri._now())
     with ExitStack() as stack, real_e1._interrupts() as received:
         evidence = None
         try:
-            args = _parser(e2=e2, w=w, e3=e3).parse_args(argv)
-            if w or e3:
+            args = _parser(e2=e2, w=w, e3=e3, e1_missing_input=e1_missing_input).parse_args(argv)
+            if e1_missing_input:
+                budget = E2_MAX_SECONDS  # Leave time for the external 180 s cap and cleanup.
+            elif w or e3:
                 budget = CODEX_WRITE_MAX_SECONDS if args.harness == "codex" else MAX_SECONDS
             elif e2:
                 budget = CODEX_E2_MAX_SECONDS if args.harness == "codex" else E2_MAX_SECONDS
@@ -402,11 +425,12 @@ def main(argv=None, *, e2=False, w=False, e3=False):
             deadline = started + budget
             evidence = Evidence(args.evidence_dir, stack)
             result["requested_arguments"] = vars(args)
-            _validate(args, e2=e2, w=w, e3=e3)
+            _validate(args, e2=e2, w=w, e3=e3, e1_missing_input=e1_missing_input)
             with tempfile.TemporaryDirectory(prefix=f"molt-c1-{row}-", dir="/tmp") as directory:
                 result["temporary_workspace"] = directory
                 try:
-                    _run(args, evidence, result, Path(directory), received, deadline, e2=e2, w=w, e3=e3)
+                    _run(args, evidence, result, Path(directory), received, deadline, e2=e2, w=w, e3=e3,
+                         e1_missing_input=e1_missing_input)
                 finally:
                     if result.get("export_unchanged") is False:
                         result.update(verdict="FAIL", reason="a_export_changed")
