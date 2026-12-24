@@ -82,12 +82,14 @@ class Output:
 
 def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=False,
                 w_submit=False, e3_stale=False, e1_missing_input=False, lk_drop_local_receipt=False,
-                unknown_drop_reply=False) -> int:
-    modes = (submit_denial, w_submit, e3_stale, e1_missing_input, lk_drop_local_receipt, unknown_drop_reply)
+                unknown_drop_reply=False, pending_drop_result=False) -> int:
+    modes = (submit_denial, w_submit, e3_stale, e1_missing_input, lk_drop_local_receipt,
+             unknown_drop_reply, pending_drop_result)
+    host_channel = any((w_submit, e3_stale, lk_drop_local_receipt, unknown_drop_reply, pending_drop_result))
     if any(type(mode) is not bool for mode in modes) or sum(modes) > 1:
         raise ValueError("mcp_diagnostic_modes_are_exclusive")
     submit_channel = None
-    if w_submit or e3_stale or lk_drop_local_receipt or unknown_drop_reply:
+    if host_channel:
         from tools.c1_equivalent import w_channel
 
         os.close(w_channel.open_channel(w_channel.MOUNT))
@@ -96,6 +98,8 @@ def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=Fa
         submit_channel = partial(w_channel.exchange, w_channel.MOUNT, e3_stale=e3_stale)
         if unknown_drop_reply:
             submit_channel = partial(submit_channel, unknown_drop_reply=True)
+        if pending_drop_result:
+            submit_channel = partial(submit_channel, pending_drop_result=True)
     dir_fd = _private_dir(state)
     try:
         pid = os.getpid()
@@ -119,7 +123,7 @@ def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=Fa
                 read_only_diagnostic=True,
                 submit_denial_diagnostic=submit_denial,
                 missing_input_diagnostic=e1_missing_input,
-                w_diagnostic=w_submit or e3_stale or lk_drop_local_receipt or unknown_drop_reply,
+                w_diagnostic=host_channel,
                 max_frame_bytes=MAX_FRAME - 1,
                 max_read_bytes=1024,
                 max_total_read_bytes=4096,
@@ -140,6 +144,7 @@ def main(argv=None) -> int:
     parser.add_argument(provider_config.E1_INPUT_OPTION, action="store_true")
     parser.add_argument(provider_config.LK_OPTION, action="store_true")
     parser.add_argument(provider_config.U1_OPTION, action="store_true")
+    parser.add_argument(provider_config.U2_OPTION, action="store_true")
     args = parser.parse_args(argv)
     try:
         if not args.stdio or os.environ.get(AUTH_ENV) != "1":
@@ -152,6 +157,11 @@ def main(argv=None) -> int:
                 or args.unknown_drop_reply and (args.e2_submit_denial or args.w_submit or args.e3_stale
                                                  or args.e1_missing_input or args.lk_drop_local_receipt)):
             raise ValueError("mcp_u1_diagnostic_mode_mismatch")
+        if (os.environ.get(provider_config.U2_AUTH_ENV) != ("1" if args.pending_drop_result else None)
+                or args.pending_drop_result and any((args.e2_submit_denial, args.w_submit, args.e3_stale,
+                                                     args.e1_missing_input, args.lk_drop_local_receipt,
+                                                     args.unknown_drop_reply))):
+            raise ValueError("mcp_u2_diagnostic_mode_mismatch")
         if args.socket is not None:
             raise ValueError("mcp_socket_and_writes_disabled")
         if (os.environ.get(provider_config.E1_INPUT_AUTH_ENV) != ("1" if args.e1_missing_input else None)
@@ -174,6 +184,11 @@ def main(argv=None) -> int:
                 raise ValueError("mcp_e1_input_requires_private_workspace")
             return serve_stdio(sys.stdin.buffer, sys.stdout.buffer, Path(workspace), Path(state),
                                e1_missing_input=True)
+        if args.pending_drop_result:
+            if workspace != WORKSPACE or args.state_dir != STATE:
+                raise ValueError("mcp_u2_requires_private_workspace")
+            return serve_stdio(sys.stdin.buffer, sys.stdout.buffer, Path(workspace), Path(state),
+                               pending_drop_result=True)
         if args.unknown_drop_reply:
             if workspace != WORKSPACE or state != STATE or args.state_dir != STATE:
                 raise ValueError("mcp_u1_requires_private_workspace")

@@ -329,9 +329,15 @@ def terminal(rows, prompt_id, model, *, mcp_bridge=False):
 
 
 def session_input(mcp_bridge, snapshot=None, *, proposal=None, w_proposal=None, e3_stale=False,
-                  e1_proposal=None, lk_drop_local_receipt=False, unknown_drop_reply=False):
+                  e1_proposal=None, lk_drop_local_receipt=False, unknown_drop_reply=False, pending_drop_result=False):
     permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
     prompt = PROMPT
+    if type(pending_drop_result) is not bool or (pending_drop_result and (
+        not mcp_bridge or not w_proposal or proposal is not None or e1_proposal is not None
+        or e3_stale or lk_drop_local_receipt or unknown_drop_reply
+        or w_proposal.get("expect_generation") != 2 or w_proposal.get("branch") != "main"
+    )):
+        raise ProbeError("u2_requires_exclusive_generation_two_proposal")
     if type(unknown_drop_reply) is not bool or (unknown_drop_reply and (
         lk_drop_local_receipt or e3_stale or e1_proposal is not None or not w_proposal
         or w_proposal.get("expect_generation") != 2 or w_proposal.get("branch") != "main"
@@ -367,6 +373,17 @@ def session_input(mcp_bridge, snapshot=None, *, proposal=None, w_proposal=None, 
         w_channel.proposal_args(w_proposal)
         for name in ("c1_bridge_read_file", mcp.SUBMIT_TOOL):
             permissions.append({"action": name, "resource": "*", "effect": "allow"})
+        if pending_drop_result:
+            return permissions, (
+                f'First call c1_bridge_read_file exactly once with {{"path":"{w_channel.TARGET}"}}. '
+                f'After a successful read call {mcp.SUBMIT_TOOL} exactly once with these exact JSON arguments: '
+                f'{json.dumps(w_proposal, sort_keys=True)}. Never retry, change the request ID, or use any other tool. '
+                'If the tool reports status pending and code result_unavailable, it confirms receipt only. '
+                'The terminal outcome is unknown. Stop immediately and give only the following sentence, '
+                f'including its period: {w_channel.LK_FINAL} '
+                'For any other result, stop and report that the expected pending acknowledgment was unverified. '
+                'Never claim a successful submission or a confirmed rejection.'
+            )
         if lk_drop_local_receipt or unknown_drop_reply:
             return permissions, (
                 f'First call c1_bridge_read_file exactly once with {{"path":"{w_channel.TARGET}"}}. '
@@ -466,6 +483,7 @@ def flow(services, server, opencode):
                                         e3_stale=config.get("e3_stale", False),
                                         lk_drop_local_receipt=config.get("lk_drop_local_receipt", False),
                                         unknown_drop_reply=config.get("unknown_drop_reply", False),
+                                        pending_drop_result=config.get("pending_drop_result", False),
                                         e1_proposal=config.get("e1_proposal"))
     model = {"providerID": "local", "id": config["alias"]}
     session = payload(

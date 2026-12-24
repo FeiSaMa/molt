@@ -21,6 +21,8 @@ E2_OPTION = "--e2-submit-denial"
 E2_AUTH_ENV = "MOLT_C1_MCP_SUBMIT_DENIAL_DIAGNOSTIC"
 U1_OPTION = "--unknown-drop-reply"
 U1_AUTH_ENV = "MOLT_C1_MCP_UNKNOWN_DIAGNOSTIC"
+U2_OPTION = "--pending-drop-result"
+U2_AUTH_ENV = "MOLT_C1_MCP_U2_DIAGNOSTIC"
 LK_OPTION = "--lk-drop-local-receipt"
 LK_AUTH_ENV = "MOLT_C1_MCP_LK_DIAGNOSTIC"
 E3_OPTION = "--e3-stale"
@@ -32,6 +34,7 @@ _E2_COMMAND = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",
 
 _W_COMMAND = [*_E2_COMMAND[:-1], W_OPTION]
 _U1_COMMAND = [*_E2_COMMAND[:-1], U1_OPTION]
+_U2_COMMAND = [*_E2_COMMAND[:-1], U2_OPTION]
 _LK_COMMAND = [*_E2_COMMAND[:-1], LK_OPTION]
 _E3_COMMAND = [*_E2_COMMAND[:-1], E3_OPTION]
 _E1_INPUT_COMMAND = [*_E2_COMMAND[:-1], E1_INPUT_OPTION]
@@ -83,6 +86,7 @@ def _mcp_argv(
     command: Sequence[str] | None, workspace: str | None = None, *, submit_denial: bool = False, w_submit: bool = False,
     e3_stale: bool = False, e1_missing_input: bool = False, lk_drop_local_receipt: bool = False,
     unknown_drop_reply: bool = False,
+    pending_drop_result: bool = False,
 ) -> list[str] | None:
     if workspace is not None:
         _role_path(workspace, "/workspace", allow_root=True)
@@ -104,7 +108,7 @@ def _mcp_argv(
         index += 1
         if option == "--stdio" or option in (
             E2_OPTION if submit_denial else None, W_OPTION if w_submit else None, E3_OPTION if e3_stale else None,
-            U1_OPTION if unknown_drop_reply else None,
+            U1_OPTION if unknown_drop_reply else None, U2_OPTION if pending_drop_result else None,
             E1_INPUT_OPTION if e1_missing_input else None, LK_OPTION if lk_drop_local_receipt else None,
         ):
             continue
@@ -132,6 +136,7 @@ def render_opencode_config(
     e1_missing_input: bool = False,
     lk_drop_local_receipt: bool = False,
     unknown_drop_reply: bool = False,
+    pending_drop_result: bool = False,
 ) -> dict:
     """Build OpenCode JSON data. The launcher owns the harness cwd and mounts."""
     _require_profile(profile)
@@ -151,9 +156,16 @@ def render_opencode_config(
         submit_denial or w_submit or e3_stale or e1_missing_input or lk_drop_local_receipt
     )):
         raise ValueError("invalid U1 diagnostic mode")
+    if type(pending_drop_result) is not bool or (pending_drop_result and any((
+        submit_denial, w_submit, e3_stale, e1_missing_input, lk_drop_local_receipt, unknown_drop_reply
+    ))):
+        raise ValueError("invalid U2 diagnostic mode")
     argv = _mcp_argv(mcp_command, workspace, submit_denial=submit_denial, w_submit=w_submit,
                      e3_stale=e3_stale, e1_missing_input=e1_missing_input,
-                     lk_drop_local_receipt=lk_drop_local_receipt, unknown_drop_reply=unknown_drop_reply)
+                     lk_drop_local_receipt=lk_drop_local_receipt, unknown_drop_reply=unknown_drop_reply,
+                     pending_drop_result=pending_drop_result)
+    if pending_drop_result and (tool_call is not True or workspace != "/workspace" or argv != _U2_COMMAND):
+        raise ValueError("U2 requires the dedicated private MCP command")
     if unknown_drop_reply and (tool_call is not True or workspace != "/workspace" or argv != _U1_COMMAND):
         raise ValueError("U1 requires the dedicated private MCP command")
     if lk_drop_local_receipt and (tool_call is not True or workspace != "/workspace" or argv != _LK_COMMAND):
@@ -197,6 +209,8 @@ def render_opencode_config(
             server["cwd"] = workspace
         if unknown_drop_reply:
             server["environment"] = _MCP_DIAGNOSTIC_ENV | {U1_AUTH_ENV: "1"}
+        if pending_drop_result:
+            server["environment"] = _MCP_DIAGNOSTIC_ENV | {U2_AUTH_ENV: "1"}
         config["mcp"] = {_BRIDGE: server}
     return config
 
@@ -355,6 +369,7 @@ def _validated_data(config: dict | str) -> dict:
                 submit_denial=E2_OPTION in command, w_submit=W_OPTION in command,
                 e3_stale=E3_OPTION in command, e1_missing_input=E1_INPUT_OPTION in command,
                 lk_drop_local_receipt=LK_OPTION in command, unknown_drop_reply=U1_OPTION in command,
+                pending_drop_result=U2_OPTION in command,
             )
         elif type(config) is str:
             data = tomllib.loads(config)
