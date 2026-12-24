@@ -79,6 +79,7 @@ class McpConfig:
     max_read_bytes: int = 256 << 10
     max_total_read_bytes: int = 1 << 20
     max_list_files: int = 1024
+    read_only_diagnostic: bool = False
 
     def validate(self) -> None:
         for label, value in (
@@ -90,6 +91,10 @@ class McpConfig:
                 raise McpConfigError(f"invalid {label}")
         if not isinstance(self.allow_submit, bool):
             raise McpConfigError("allow_submit must be boolean")
+        if type(self.read_only_diagnostic) is not bool or (
+            self.read_only_diagnostic and self.allow_submit
+        ):
+            raise McpConfigError("invalid read-only diagnostic configuration")
         for label, value in (
             ("max_frame_bytes", self.max_frame_bytes),
             ("max_read_bytes", self.max_read_bytes),
@@ -605,6 +610,13 @@ def _handle_request(
     message_id = message.get("id")
     method = message["method"]
     params = message.get("params", {})
+    diagnostic = session.config.read_only_diagnostic
+    if diagnostic and "_meta" in params:
+        if not isinstance(params["_meta"], dict):
+            return _json_error(message_id, INVALID_PARAMS, "invalid request metadata")
+        params = {key: value for key, value in params.items() if key != "_meta"}
+    if diagnostic and method == "ping" and not params:
+        return {"jsonrpc": JSONRPC_VERSION, "id": message_id, "result": {}}
     if method == "initialize":
         if session.state != "new":
             return _json_error(
@@ -629,7 +641,10 @@ def _handle_request(
             "jsonrpc": JSONRPC_VERSION,
             "id": message_id,
             "result": {
-                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersion": (
+                    "2025-06-18" if diagnostic and params["protocolVersion"] != PROTOCOL_VERSION
+                    else PROTOCOL_VERSION
+                ),
                 "capabilities": {"tools": {}},
                 "serverInfo": dict(SERVER_INFO),
             },
@@ -649,7 +664,7 @@ def _handle_request(
         return {
             "jsonrpc": JSONRPC_VERSION,
             "id": message_id,
-            "result": {"tools": _tool_definitions()},
+            "result": {"tools": _tool_definitions()[:2] if diagnostic else _tool_definitions()},
         }
     if method == "tools/call":
         if session.state != "ready":
@@ -662,6 +677,10 @@ def _handle_request(
         if set(params) != {"name", "arguments"}:
             return _json_error(
                 message_id, INVALID_PARAMS, "tools/call params must be name/arguments"
+            )
+        if diagnostic and params["name"] == "submit_request":
+            return _json_error(
+                message_id, INVALID_PARAMS, "submissions disabled", {"code": "submit_disabled"}
             )
         try:
             result = _dispatch_tool(
@@ -685,7 +704,7 @@ def _handle_request(
 
 def _handle_notification(session: _Session, message: dict[str, Any]) -> bool:
     if message["method"] != "notifications/initialized":
-        return False
+        return session.config.read_only_diagnostic and message["method"].startswith("notifications/")
     if session.state != "await_initialized":
         return False
     session.state = "ready"

@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
 import os
 import re
 import selectors
+import stat
 import subprocess
 import time
 from contextlib import ExitStack
 
 from . import http_transport as http
-from . import isolation
+from . import isolation, tool_receiver
 from . import local_inference as li
+from . import mcp_stdio as mcp
 from . import provider_config as pc
 from . import real_harness_isolated as harness
 from . import real_inference as ri
@@ -37,10 +40,18 @@ ENV = harness.ROLE_ENV | {
     "OPENCODE_DISABLE_FILEWATCHER": "1",
 }
 BUNDLE = (*harness.BUNDLE_FILES, "tools/c1_equivalent/_isolated_provider_worker.py")
+MCP_BUNDLE = (
+    "tools/c1_equivalent/mcp_stdio.py",
+    "tools/c1_equivalent/mcp_server.py",
+    "tools/c1_equivalent/provider_config.py",
+    "adapters/c1_equivalent/bridge.py",
+)
 CLEANUP_RESERVE = 4.0
 ARTIFACT = re.compile(
-    r"(?:server|version|opencode).(?:stdout|stderr).bin|"
-    r"(?:health-[0-9]{2}|models|session|prompt|wait|messages-[0-9]{2}).(?:tx|rx|body).bin"
+    r"(?:server|version|opencode)\.(?:stdout|stderr)\.bin|"
+    r"(?:health-[0-9]{2}|models|mcp-status|session|prompt|wait|messages-[0-9]{2})"
+    r"\.(?:tx|rx|body)\.bin|"
+    r"bridge-[1-9][0-9]{0,9}.jsonl"
 )
 
 
@@ -50,6 +61,22 @@ class Failed(ValueError):
 
 class Launcher(iso.Launcher):
     control_limit = 18 * 1024 * 1024
+
+
+def _bridge_fd(stack):
+    source = ri.REPO / "tools/c1_equivalent/mcp_stdio.py"
+    fd = os.open(source, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    stack.callback(os.close, fd)
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+            or info.st_mode & 0o6022 or not info.st_mode & 0o100
+            or not 0 < info.st_size <= 16 * 1024):
+        raise ri.Blocked("mcp_bridge_source_not_safe_executable")
+    identity = ri._identity(info)
+    payload = os.pread(fd, info.st_size + 1, 0)
+    if len(payload) != info.st_size or ri._identity(os.fstat(fd)) != identity:
+        raise ri.Blocked("mcp_bridge_source_changed")
+    return fd, identity, hashlib.sha256(payload).hexdigest()
 
 
 def _prepare(args, stack, evidence, result, raw, deadline, received):
@@ -111,23 +138,43 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
     ):
         raise ri.Blocked("sandbox_runtime_mount_conflict")
     mounts = server_mounts | oc_mounts
-    bundle, bundle_sha256 = harness._bundle(stack, evidence, files=BUNDLE)
-    config_bytes = pc.canonical_json_bytes(pc.render_opencode_config(profile))
+    bridge = args.mcp_bridge
+    bundle, bundle_sha256 = harness._bundle(
+        stack, evidence, files=BUNDLE + MCP_BUNDLE if bridge else BUNDLE
+    )
+    extra_binds = [(server, iso.SERVER), (model, iso.MODEL)]
+    fds = [server, model, opencode, bundle]
+    identities = {target: list(pins[role][1]) for role, target in TARGETS.items()}
+    bridge_digest = None
+    if bridge:
+        fd, identity, bridge_digest = _bridge_fd(stack)
+        fds.append(fd)
+        extra_binds.append((fd, mcp.BRIDGE))
+        pins["mcp_bridge"] = (fd, identity)
+        identities[mcp.BRIDGE] = list(identity)
+    config_bytes = pc.canonical_json_bytes(pc.render_opencode_config(
+        profile,
+        mcp_command=[mcp.BRIDGE, "--stdio", "--workspace", mcp.WORKSPACE, "--state-dir", mcp.STATE]
+        if bridge else None,
+        workspace=mcp.WORKSPACE if bridge else None,
+        tool_call=bridge,
+    ))
     raw["opencode.config.json"] = config_bytes
     config = {
         "kind": "opencode",
-        "env": ENV,
+        "env": ENV | ({mcp.AUTH_ENV: "1"} if bridge else {}),
         "ports": PORTS,
         "alias": profile.model_alias,
         "deadline": deadline,
         "provider_config": config_bytes.decode(),
         "hidden": harness._hidden(evidence),
-        "runtime_ro": ["/worker.zip", str(stdlib), *sorted(mounts)],
+        "runtime_ro": ["/worker.zip", str(stdlib), *sorted(mounts)] +
+        (["/project", "/c1-tools", mcp.BRIDGE] if bridge else []),
         "host_namespaces": {
             key: os.stat(f"/proc/self/ns/{entry}").st_ino
             for key, entry in isolation.PROC_NS_NAMES.items()
         },
-        "asset_identities": {target: list(pins[role][1]) for role, target in TARGETS.items()},
+        "asset_identities": identities,
         "argv": {
             "server": li.build_server_argv(inference)
             + [
@@ -147,12 +194,15 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
             ],
         },
     }
+    if bridge:
+        config["mcp_bridge"] = True
     argv = harness._command(
         config,
         opencode,
         bundle,
         (stdlib, mounts, None),
-        extra_binds=((server, iso.SERVER), (model, iso.MODEL)),
+        extra_binds=extra_binds,
+        private_workspace=bridge,
         worker="_isolated_provider_worker",
     )
     raw["launch.json"] = ri._json(
@@ -161,10 +211,11 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
             "launcher_env_allowlist": ri.ENV,
             "config": config,
             "worker_bundle_sha256": bundle_sha256,
+            "bridge_sha256": bridge_digest,
             "runtime_readonly_paths": config["runtime_ro"],
         }
     )
-    return config, argv, (server, model, opencode, bundle), pins
+    return config, argv, tuple(fds), pins
 
 
 def _decode(data, raw, result):
@@ -179,7 +230,7 @@ def _decode(data, raw, result):
             raw[name] = base64.b64decode(row["base64"], validate=True)
         else:
             events.setdefault(kind, []).append(row)
-    for kind in ("isolation", "cleanup", "session", "prompt", "assistant", "observed", "error"):
+    for kind in ("isolation", "cleanup", "session", "prompt", "assistant", "observed", "error", "mcp_setup"):
         rows = events.get(kind, [])
         if len(rows) > 1:
             raise Failed(f"duplicate_worker_event:{kind}")
@@ -255,7 +306,97 @@ def _check_wire(requests, responses, raw):
             raise Failed(f"http_response_evidence_mismatch:{label}")
 
 
+def _mcp_facts(raw, result):
+    facts = {
+        "initialize": "BLOCKED", "tools_list": "BLOCKED", "tools": [],
+        "tool_call": "BLOCKED", "calls": [], "processes": [],
+        "reason": "mcp_bridge_not_observed",
+    }
+    sid = result.get("session", {}).get("session_id")
+    opcode_pid = next((row["pid"] for row in result.get("events", {}).get("process", [])
+                       if row["role"] == "opencode"), None)
+    for name, data in sorted(raw.items()):
+        if not name.startswith("bridge-"):
+            continue
+        try:
+            process, *frames = [json.loads(line) for line in data.splitlines()]
+            pid = process["pid"]
+            if (type(pid) is not int or pid < 2 or name != f"bridge-{pid}.jsonl"
+                    or opcode_pid is None or process["ppid"] != opcode_pid):
+                raise ValueError("mcp_process_not_bound_to_opencode")
+            facts["processes"].append(process)
+            pending = {}
+            ready = initialized = listed = False
+            for row in frames:
+                wire = base64.b64decode(row["base64"], validate=True)
+                frame = json.loads(wire)
+                if frame["jsonrpc"] != "2.0" or not wire.endswith(b"\n"):
+                    raise ValueError("mcp_invalid_frame")
+                rpc_id = frame.get("id")
+                if row["direction"] == "request":
+                    if rpc_id is None:
+                        if frame.get("method") == "notifications/initialized":
+                            ready = initialized
+                        continue
+                    if rpc_id in pending:
+                        raise ValueError("mcp_duplicate_request_id")
+                    pending[rpc_id] = (frame, wire)
+                    continue
+                if row["direction"] != "response" or rpc_id not in pending:
+                    raise ValueError("mcp_unmatched_response")
+                request, request_wire = pending.pop(rpc_id)
+                method = request["method"]
+                payload = frame.get("result", {})
+                if (method == "initialize" and payload.get("capabilities", {}).get("tools") == {}
+                        and payload.get("serverInfo", {}).get("name") == mcp.SERVER_NAME):
+                    initialized = True
+                    facts["initialize"] = "PASS"
+                    facts["protocol_version"] = payload["protocolVersion"]
+                elif method == "tools/list" and ready:
+                    names = [entry["name"] for entry in payload.get("tools", [])]
+                    if tuple(names) != mcp.TOOLS:
+                        raise ValueError("mcp_tools_mismatch")
+                    listed = True
+                    facts.update(tools_list="PASS", tools=names)
+                elif method == "tools/call" and listed:
+                    params = request["params"]
+                    bound_sid = params.get("_meta", {}).get("ai.opencode/sessionID")
+                    if not sid or bound_sid != sid:
+                        raise ValueError("mcp_call_session_mismatch")
+                    binding = tool_receiver.ToolBinding("c1-provider-diagnostic", "stdio-mcp", sid)
+                    receiver = tool_receiver.ToolReceiver(binding, max_frame_bytes=mcp.MAX_FRAME)
+                    call = receiver.record_call("call", request_wire, binding=binding,
+                                                expected_receipt_id="reply")
+                    reply = receiver.record_reply("call", wire, binding=binding, receipt_id="reply")
+                    if not receiver.verify_receipt(call) or not receiver.verify_receipt(reply):
+                        raise ValueError("mcp_receiver_receipt_invalid")
+                    facts["calls"].append({
+                        "pid": pid, "rpc_id": rpc_id, "name": params["name"],
+                        "arguments": params["arguments"], "call_receipt": call.to_dict(),
+                        "reply_receipt": reply.to_dict(), "result": payload, "error": frame.get("error"),
+                    })
+                    expected = {"tool": "list_files", "path": ".", "files": sorted(mcp.FIXTURE),
+                                "count": len(mcp.FIXTURE)}
+                    if (params["name"] == "list_files" and payload.get("isError") is False
+                            and payload.get("structuredContent") == expected
+                            and json.loads(payload["content"][0]["text"]) == expected):
+                        facts["tool_call"] = "PASS"
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError,
+                tool_receiver.ReceiverError) as exc:
+            facts.update(tool_call="BLOCKED", reason=f"mcp_trace_invalid:{exc}")
+            return facts
+    facts["reason"] = (
+        None if facts["tool_call"] == "PASS" else
+        "mcp_tool_call_or_expected_reply_not_observed" if facts["tools_list"] == "PASS" else
+        "mcp_tools_list_not_observed" if facts["initialize"] == "PASS" else
+        "mcp_initialize_not_observed" if facts["processes"] else "mcp_bridge_not_observed"
+    )
+    return facts
+
+
 def _assess(config, raw, result, issue):
+    if config.get("mcp_bridge"):
+        result["mcp"] = _mcp_facts(raw, result)
     _check_cleanup(result, raw)
     if issue is not None:
         raise ri.Blocked(str(issue))
@@ -294,9 +435,11 @@ def _assess(config, raw, result, issue):
         not result.get("session", {}).get("session_id")
         or not result.get("prompt", {}).get("message_id")
         or not result.get("assistant", {}).get("message_id")
-        or result["assistant"]["output"].strip() != "OK"
+        or (not config.get("mcp_bridge") and result["assistant"]["output"].strip() != "OK")
     ):
         raise Failed("assistant_evidence_missing_or_invalid")
+    if config.get("mcp_bridge") and result["mcp"]["tool_call"] != "PASS":
+        raise ri.Blocked(result["mcp"]["reason"])
 
 
 def _run(args, stack, evidence, result, raw, received, started):
@@ -337,6 +480,7 @@ def _run(args, stack, evidence, result, raw, received, started):
 def _parser():
     parser = ri.Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--allow-provider-probe", action="store_true")
+    parser.add_argument("--mcp-bridge", action="store_true", help="Enable the read-only MCP diagnostic")
     for role in TARGETS:
         parser.add_argument(f"--{role}", required=True)
         parser.add_argument(f"--{role}-sha256")
@@ -368,7 +512,11 @@ def main(argv=None):
                 model_alias=args.model_alias,
             )
             _run(args, stack, evidence, result, raw, received, started)
-            result.update(verdict="PASS", reason="isolated_provider_reply_observed")
+            result.update(
+                verdict="PASS",
+                reason="isolated_mcp_tool_reply_observed" if args.mcp_bridge else
+                "isolated_provider_reply_observed",
+            )
         except (Failed, harness.Failed) as exc:
             result.update(verdict="FAIL", reason=str(exc))
         except (ri.Blocked, OSError, subprocess.TimeoutExpired) as exc:
