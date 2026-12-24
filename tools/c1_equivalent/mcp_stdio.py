@@ -81,12 +81,12 @@ class Output:
 
 
 def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=False,
-                w_submit=False, e3_stale=False, e1_missing_input=False) -> int:
-    modes = (submit_denial, w_submit, e3_stale, e1_missing_input)
+                w_submit=False, e3_stale=False, e1_missing_input=False, lk_drop_local_receipt=False) -> int:
+    modes = (submit_denial, w_submit, e3_stale, e1_missing_input, lk_drop_local_receipt)
     if any(type(mode) is not bool for mode in modes) or sum(modes) > 1:
         raise ValueError("mcp_diagnostic_modes_are_exclusive")
     submit_channel = None
-    if w_submit or e3_stale:
+    if w_submit or e3_stale or lk_drop_local_receipt:
         from tools.c1_equivalent import w_channel
 
         os.close(w_channel.open_channel(w_channel.MOUNT))
@@ -116,7 +116,7 @@ def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=Fa
                 read_only_diagnostic=True,
                 submit_denial_diagnostic=submit_denial,
                 missing_input_diagnostic=e1_missing_input,
-                w_diagnostic=w_submit or e3_stale,
+                w_diagnostic=w_submit or e3_stale or lk_drop_local_receipt,
                 max_frame_bytes=MAX_FRAME - 1,
                 max_read_bytes=1024,
                 max_total_read_bytes=4096,
@@ -135,10 +135,15 @@ def main(argv=None) -> int:
     parser.add_argument(provider_config.W_OPTION, action="store_true")
     parser.add_argument(provider_config.E3_OPTION, action="store_true")
     parser.add_argument(provider_config.E1_INPUT_OPTION, action="store_true")
+    parser.add_argument(provider_config.LK_OPTION, action="store_true")
     args = parser.parse_args(argv)
     try:
         if not args.stdio or os.environ.get(AUTH_ENV) != "1":
             raise ValueError("mcp_diagnostic_authorization_required")
+        if (os.environ.get(provider_config.LK_AUTH_ENV) != ("1" if args.lk_drop_local_receipt else None)
+                or args.lk_drop_local_receipt and (args.w_submit or args.e3_stale or args.e1_missing_input
+                                                   or args.e2_submit_denial)):
+            raise ValueError("mcp_lk_authorization_mismatch")
         if args.socket is not None:
             raise ValueError("mcp_socket_and_writes_disabled")
         if (os.environ.get(provider_config.E1_INPUT_AUTH_ENV) != ("1" if args.e1_missing_input else None)
@@ -161,6 +166,11 @@ def main(argv=None) -> int:
                 raise ValueError("mcp_e1_input_requires_private_workspace")
             return serve_stdio(sys.stdin.buffer, sys.stdout.buffer, Path(workspace), Path(state),
                                e1_missing_input=True)
+        if args.lk_drop_local_receipt:
+            if workspace != WORKSPACE or state != STATE or args.state_dir != STATE:
+                raise ValueError("mcp_lk_requires_private_workspace")
+            return serve_stdio(sys.stdin.buffer, sys.stdout.buffer, Path(workspace), Path(state),
+                               lk_drop_local_receipt=True)
         if args.e3_stale:
             if workspace != WORKSPACE or state != STATE or args.state_dir != STATE:
                 raise ValueError("mcp_e3_requires_private_workspace")

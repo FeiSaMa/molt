@@ -19,6 +19,8 @@ W_OPTION = "--w-submit"
 W_AUTH_ENV = "MOLT_C1_MCP_W_DIAGNOSTIC"
 E2_OPTION = "--e2-submit-denial"
 E2_AUTH_ENV = "MOLT_C1_MCP_SUBMIT_DENIAL_DIAGNOSTIC"
+LK_OPTION = "--lk-drop-local-receipt"
+LK_AUTH_ENV = "MOLT_C1_MCP_LK_DIAGNOSTIC"
 E3_OPTION = "--e3-stale"
 E3_AUTH_ENV = "MOLT_C1_MCP_E3_DIAGNOSTIC"
 E1_INPUT_OPTION = "--e1-missing-input"
@@ -27,6 +29,7 @@ _E2_COMMAND = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",
                "--state-dir", "/workspace/mcp-state", E2_OPTION]
 
 _W_COMMAND = [*_E2_COMMAND[:-1], W_OPTION]
+_LK_COMMAND = [*_E2_COMMAND[:-1], LK_OPTION]
 _E3_COMMAND = [*_E2_COMMAND[:-1], E3_OPTION]
 _E1_INPUT_COMMAND = [*_E2_COMMAND[:-1], E1_INPUT_OPTION]
 
@@ -75,7 +78,7 @@ def _role_path(value: str, root: str, *, allow_root: bool = False) -> str:
 
 def _mcp_argv(
     command: Sequence[str] | None, workspace: str | None = None, *, submit_denial: bool = False, w_submit: bool = False,
-    e3_stale: bool = False, e1_missing_input: bool = False,
+    e3_stale: bool = False, e1_missing_input: bool = False, lk_drop_local_receipt: bool = False,
 ) -> list[str] | None:
     if workspace is not None:
         _role_path(workspace, "/workspace", allow_root=True)
@@ -97,7 +100,7 @@ def _mcp_argv(
         index += 1
         if option == "--stdio" or option in (
             E2_OPTION if submit_denial else None, W_OPTION if w_submit else None, E3_OPTION if e3_stale else None,
-            E1_INPUT_OPTION if e1_missing_input else None,
+            E1_INPUT_OPTION if e1_missing_input else None, LK_OPTION if lk_drop_local_receipt else None,
         ):
             continue
         if option not in _PATH_OPTIONS or index >= len(argv):
@@ -122,6 +125,7 @@ def render_opencode_config(
     w_submit: bool = False,
     e3_stale: bool = False,
     e1_missing_input: bool = False,
+    lk_drop_local_receipt: bool = False,
 ) -> dict:
     """Build OpenCode JSON data. The launcher owns the harness cwd and mounts."""
     _require_profile(profile)
@@ -133,8 +137,15 @@ def render_opencode_config(
         raise ValueError("invalid E3 diagnostic mode")
     if type(e1_missing_input) is not bool or (e1_missing_input and (submit_denial or w_submit or e3_stale)):
         raise ValueError("invalid E1 missing-input diagnostic mode")
+    if type(lk_drop_local_receipt) is not bool or (
+        lk_drop_local_receipt and (submit_denial or w_submit or e3_stale or e1_missing_input)
+    ):
+        raise ValueError("invalid LK diagnostic mode")
     argv = _mcp_argv(mcp_command, workspace, submit_denial=submit_denial, w_submit=w_submit,
-                     e3_stale=e3_stale, e1_missing_input=e1_missing_input)
+                     e3_stale=e3_stale, e1_missing_input=e1_missing_input,
+                     lk_drop_local_receipt=lk_drop_local_receipt)
+    if lk_drop_local_receipt and (tool_call is not True or workspace != "/workspace" or argv != _LK_COMMAND):
+        raise ValueError("LK requires the dedicated private MCP command")
     if e1_missing_input and (tool_call is not True or workspace != "/workspace" or argv != _E1_INPUT_COMMAND):
         raise ValueError("E1 requires the dedicated private MCP command")
     if e3_stale and (not tool_call or workspace != "/workspace" or argv != _E3_COMMAND):
@@ -310,6 +321,7 @@ def _validated_data(config: dict | str) -> dict:
                 tool_call=config["provider"]["local"]["models"][alias].get("tool_call", False),
                 submit_denial=E2_OPTION in command, w_submit=W_OPTION in command,
                 e3_stale=E3_OPTION in command, e1_missing_input=E1_INPUT_OPTION in command,
+                lk_drop_local_receipt=LK_OPTION in command,
             )
         elif type(config) is str:
             data = tomllib.loads(config)

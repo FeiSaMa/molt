@@ -41,7 +41,7 @@ def assess(result, probe):
 
 
 def run_case(args, evidence, result, root, received, deadline, *, invoke, command, version,
-             prefix, workspace, edits, exports, tree, original, tokens, before, b_files):
+             prefix, workspace, edits, exports, tree, original, tokens, before, b_files, lk=False):
     history = command("history")
     if [row.get("generation") for row in history] != [1, 2]:
         raise Failed("unexpected_baseline_history")
@@ -67,6 +67,9 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
         raise ri.Blocked("insufficient_remaining_probe_budget")
     probe_limit = time.monotonic() + probe_budget
 
+    if lk:
+        result["cli_dispatch_count"] = 0
+
     def execute(granted):
         if command("status") != before:
             raise Failed("w_write_baseline_changed")
@@ -81,6 +84,8 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
                 stream.write(content.encode("utf-8"))
         manifest.write_bytes(w_channel.encode(sorted(files)))
         result["w_cli_dispatch_attempted"] = True
+        if lk:
+            result["cli_dispatch_count"] += 1
         cli_receipt = version([*prefix, "--workspace", str(workspace), "commit-files",
                                "--root", str(staging), "--manifest", str(manifest),
                                "--branch", granted["branch"], "--activate", "--include-request-id",
@@ -108,13 +113,13 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
             raise Failed(str(exc)) from exc
 
     caller = w_channel.Caller(proposal, w_channel.read_result(original[0][real_r.TARGET]),
-                              guarded_execute, deadline=probe_limit - 12)
+                              guarded_execute, deadline=probe_limit - 12, lk_drop_local_receipt=lk)
     probe = None
     channel = root / "w-channel"
     with ExitStack() as stack:
         listener = w_channel.Listener(channel, caller, stack)
         argv = real_r._probe_args(args, evidence, tree, tokens["A"], proposal=proposal,
-                                  w=True, channel_dir=channel)
+                                  w=not lk, lk=lk, channel_dir=channel)
         try:
             provider = invoke(argv, probe_limit, cwd=ri.REPO, label="provider", on_poll=listener.poll)
             probe_path = evidence.path / "provider" / "RESULT.json"
@@ -122,13 +127,22 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
                 probe = real_e1._unique_object(probe_path.read_bytes())
                 result.update(provider_result=str(probe_path), provider_verdict=probe.get("verdict"))
             if provider.error or provider.timed_out or provider.signal:
-                raise ri.Blocked(f"provider_process_failed:{provider.error or 'timeout_or_signal'}")
+                if lk:
+                    result["provider_process_error"] = provider.error or "timeout_or_signal"
+                    probe = None
+                else:
+                    raise ri.Blocked(f"provider_process_failed:{provider.error or 'timeout_or_signal'}")
             if probe is not None and provider.exit_code != EXIT.get(probe.get("verdict")):
                 raise Failed("provider_result_exit_mismatch")
         finally:
             listener.close_peer()
             result.update(host_receipt=caller.receipt, authorization_count=caller.authorizations,
                           provider_proposal_count=caller.attempts, authorization_error=getattr(caller, "error", None))
+            if lk:
+                result.update(receipt_dropped=listener.receipt_dropped,
+                              host_channel_mounted=(probe or {}).get("host_channel_mounted"),
+                              submit_calls=((probe or {}).get("mcp") or {}).get("submit_calls"),
+                              assistant_unknown_verified=(probe or {}).get("assistant_unknown_verified"))
             real_r._record(evidence, "w-host.json", {"proposal": proposal, "host_receipt": caller.receipt,
                                                    "authorization_count": caller.authorizations})
             result["export_unchanged"] = snapshot_input.capture(tree) == original
@@ -157,6 +171,16 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
                                        and after_history[-1].get("previous_head") == b_head
                                        and after_history[-1].get("to") == snapshot
                                        and after_history[-1].get("event") == event)
+        if lk:
+            receipt = result["w_cli_result"]
+            request_id = receipt.get("request_id")
+            if not isinstance(request_id, str) or not request_id:
+                raise Failed("lk_original_kernel_request_id_missing")
+            result["molt_kernel_request_id"] = request_id
+            result["original_request_status"] = command("request-status", request_id)
+            result["original_request_verified"] = (
+                result["original_request_status"] == {"status": "committed", "result": receipt["current"]}
+            )
         audit = command("audit", event)
         audited = audit.get("evidence") if isinstance(audit, dict) else None
         result["audit_verified"] = (isinstance(audited, dict) and audited.get("action") == "commit"
@@ -166,7 +190,12 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
             exported = command("export", "--into", str(exports), "--", head)
             result[label] = (exported.get("snapshot") == head
                              and snapshot_input.capture(Path(exported["tree"]))[0] == expected)
-    result["verdict"], result["reason"] = assess(result, probe)
+    if lk:
+        from . import real_lk
+
+        result["verdict"], result["reason"] = real_lk.assess(result, probe)
+    else:
+        result["verdict"], result["reason"] = assess(result, probe)
 
 
 def main(argv=None):
