@@ -8,12 +8,14 @@ import math
 import os
 import re
 import selectors
+import stat
 import subprocess
 import time
 from contextlib import ExitStack
 
-from . import isolation
+from . import isolation, tool_receiver
 from . import local_inference as li
+from . import mcp_stdio as mcp
 from . import provider_config as pc
 from . import real_harness_isolated as harness
 from . import real_inference as ri
@@ -32,10 +34,16 @@ BUNDLE = (
     "tools/c1_equivalent/_isolated_provider_worker.py",
     "tools/c1_equivalent/_isolated_codex_provider_worker.py",
 )
+MCP_BUNDLE = (
+    "tools/c1_equivalent/mcp_stdio.py",
+    "tools/c1_equivalent/mcp_server.py",
+    "tools/c1_equivalent/provider_config.py",
+    "adapters/c1_equivalent/bridge.py",
+)
 CLEANUP_RESERVE = 4.0
 ARTIFACT = re.compile(
     r"(?:server|codex)\.(?:stdout|stderr)\.bin|ws\.(?:tx|rx)\.bin|"
-    r"(?:health-[0-9]{2}|models)\.(?:tx|rx|body)\.bin"
+    r"(?:health-[0-9]{2}|models)\.(?:tx|rx|body)\.bin|bridge-[1-9][0-9]{0,9}\.jsonl"
 )
 Failed = provider.Failed
 EMPTY_BASE_LIMITATION = (
@@ -43,6 +51,10 @@ EMPTY_BASE_LIMITATION = (
     "including namespace tools and web_search. This measures only minimal single-turn "
     "connectivity. Default agent workload and formal C-1 remain unverified."
 )
+
+
+def _worker_env(mcp_bridge):
+    return harness.ROLE_ENV | ({mcp.AUTH_ENV: "1"} if mcp_bridge else {})
 
 
 class Launcher(iso.Launcher):
@@ -112,28 +124,55 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
     mounts = server_mounts | codex_mounts
     if vendor is None or "/usr/bin/codex" in mounts:
         raise ri.Blocked("codex_runtime_mount_invalid")
-    bundle, bundle_sha256 = harness._bundle(stack, evidence, files=BUNDLE)
-    config_toml = pc.render_codex_config(profile)
-    raw["codex.config.toml"] = config_toml.encode()
-    evidence.publish("host-sentinel", os.urandom(32))
+    bridge = args.mcp_bridge
+    bundle, bundle_sha256 = harness._bundle(
+        stack, evidence, files=BUNDLE + MCP_BUNDLE if bridge else BUNDLE
+    )
     codex_usr = os.dup(codex)
     stack.callback(os.close, codex_usr)
+    extra_binds = [(server, iso.SERVER), (model, iso.MODEL), (codex_usr, "/usr/bin/codex")]
+    bridge_fd = None
+    identities = {target: list(pins[role][1]) for role, target in TARGETS.items()}
+    if bridge:
+        bridge_path = ri.REPO / "tools/c1_equivalent/mcp_stdio.py"
+        bridge_fd = os.open(bridge_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        stack.callback(os.close, bridge_fd)
+        bridge_stat = os.fstat(bridge_fd)
+        if (not stat.S_ISREG(bridge_stat.st_mode) or bridge_stat.st_uid != os.geteuid()
+                or bridge_stat.st_nlink != 1 or bridge_stat.st_mode & 0o6022
+                or not bridge_stat.st_mode & 0o100 or not 0 < bridge_stat.st_size <= 16 * 1024):
+            raise ri.Blocked("mcp_bridge_source_not_safe_executable")
+        bridge_identity = ri._identity(bridge_stat)
+        if len(os.pread(bridge_fd, bridge_stat.st_size + 1, 0)) != bridge_stat.st_size:
+            raise ri.Blocked("mcp_bridge_source_changed")
+        extra_binds.append((bridge_fd, mcp.BRIDGE))
+        pins["mcp_bridge"] = (bridge_fd, bridge_identity)
+        identities[mcp.BRIDGE] = list(bridge_identity)
+    config_toml = pc.render_codex_config(
+        profile, mcp_command=[mcp.BRIDGE, "--stdio", "--workspace", mcp.WORKSPACE,
+                              "--state-dir", mcp.STATE] if bridge else None,
+        mcp_diagnostic=bridge,
+    )
+    raw["codex.config.toml"] = config_toml.encode()
+    evidence.publish("host-sentinel", os.urandom(32))
     config = {
         "kind": "codex",
-        "env": harness.ROLE_ENV,
+        "env": _worker_env(bridge),
         "ports": PORTS,
         "alias": profile.model_alias,
         "empty_base_instructions": args.empty_base_instructions,
+        "mcp_bridge": bridge,
         "deadline": deadline,
         "provider_config": config_toml,
         "hidden": harness._hidden(evidence),
-        "runtime_ro": ["/worker.zip", str(stdlib), str(harness.CODEX_RUNTIME), *sorted(mounts)],
+        "runtime_ro": ["/worker.zip", str(stdlib), str(harness.CODEX_RUNTIME), *sorted(mounts)]
+        + (["/project", "/c1-tools", mcp.BRIDGE] if bridge else []),
         "host_namespaces": {
             key: os.stat(f"/proc/self/ns/{entry}").st_ino
             for key, entry in isolation.PROC_NS_NAMES.items()
         },
         "asset_identities": {
-            **{target: list(pins[role][1]) for role, target in TARGETS.items()},
+            **identities,
             "/usr/bin/codex": list(pins["codex"][1]),
         },
         "argv": {
@@ -147,7 +186,8 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
         codex,
         bundle,
         (stdlib, mounts, vendor),
-        extra_binds=((server, iso.SERVER), (model, iso.MODEL), (codex_usr, "/usr/bin/codex")),
+        extra_binds=extra_binds,
+        private_workspace=bridge,
         worker="_isolated_codex_provider_worker",
     )
     raw["launch.json"] = ri._json(
@@ -159,7 +199,10 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
             "private_storage": "namespace_tmpfs_only",
         }
     )
-    return config, argv, (server, model, codex, codex_usr, vendor, bundle), pins
+    fds = (server, model, codex, codex_usr, vendor, bundle)
+    if bridge_fd is not None:
+        fds += (bridge_fd,)
+    return config, argv, fds, pins
 
 
 def _decode(data, raw, result):
@@ -199,7 +242,87 @@ def _decode(data, raw, result):
             pass
 
 
+def _mcp_facts(raw, result):
+    facts = {"initialize": "BLOCKED", "tools_list": "BLOCKED", "tools": [],
+             "tool_call": "BLOCKED", "calls": [], "processes": [],
+             "reason": "mcp_bridge_not_observed"}
+    skipped = {}
+    for tool_type in re.findall(
+        rb"unsupported Responses tool type '([^']+)' skipped", raw.get("server.stderr.bin", b"")
+    ):
+        key = tool_type.decode("ascii", "replace")
+        skipped[key] = skipped.get(key, 0) + 1
+    facts["server_skipped_tool_types"] = dict(sorted(skipped.items()))
+    codex_pid = next((r["pid"] for r in result.get("events", {}).get("process", [])
+                      if r.get("role") == "codex"), None)
+    for name, data in sorted(raw.items()):
+        if not name.startswith("bridge-"):
+            continue
+        try:
+            process, *rows = [json.loads(line) for line in data.splitlines()]
+            pid = process["pid"]
+            if type(pid) is not int or process.get("ppid") != codex_pid or name != f"bridge-{pid}.jsonl":
+                raise ValueError("mcp_process_not_bound_to_codex")
+            facts["processes"].append(process)
+            pending, ready, listed = {}, False, False
+            for row in rows:
+                wire = base64.b64decode(row["base64"], validate=True)
+                frame = json.loads(wire)
+                if frame.get("jsonrpc") != "2.0" or not wire.endswith(b"\n"):
+                    raise ValueError("mcp_invalid_frame")
+                rpc_id = frame.get("id")
+                if row["direction"] == "request":
+                    method = frame.get("method")
+                    if rpc_id is None:
+                        if method == "notifications/initialized":
+                            ready = facts["initialize"] == "PASS"
+                    else:
+                        pending[rpc_id] = (frame, wire)
+                    continue
+                pending_item = pending.pop(rpc_id, None)
+                if pending_item is None:
+                    raise ValueError("mcp_unmatched_response")
+                request, request_wire = pending_item
+                method, payload = request.get("method"), frame.get("result", {})
+                if method == "initialize" and payload.get("serverInfo", {}).get("name") == mcp.SERVER_NAME:
+                    facts.update(initialize="PASS", protocol_version=payload.get("protocolVersion"))
+                elif method == "tools/list" and ready:
+                    names = [tool.get("name") for tool in payload.get("tools", [])]
+                    if tuple(names) != mcp.TOOLS:
+                        raise ValueError("mcp_tools_mismatch")
+                    listed = True
+                    facts.update(tools_list="PASS", tools=names)
+                elif method == "tools/call" and listed:
+                    params = request.get("params", {})
+                    binding = tool_receiver.ToolBinding("c1-codex-diagnostic", "stdio-mcp", str(pid))
+                    receiver = tool_receiver.ToolReceiver(binding, max_frame_bytes=mcp.MAX_FRAME)
+                    call_receipt = receiver.record_call("call", request_wire, binding=binding, expected_receipt_id="reply")
+                    reply_receipt = receiver.record_reply("call", wire, binding=binding, receipt_id="reply")
+                    if not receiver.verify_receipt(call_receipt) or not receiver.verify_receipt(reply_receipt):
+                        raise ValueError("mcp_receiver_receipt_invalid")
+                    facts["calls"].append({"pid": pid, "rpc_id": rpc_id, "name": params.get("name"),
+                                              "arguments": params.get("arguments"), "result": payload,
+                                              "call_receipt": call_receipt.to_dict(),
+                                              "reply_receipt": reply_receipt.to_dict()})
+                    expected = {"tool": "list_files", "path": ".", "files": sorted(mcp.FIXTURE),
+                                "count": len(mcp.FIXTURE)}
+                    if (params.get("name") == "list_files" and params.get("arguments") == {"path": "."}
+                            and payload.get("isError") is False
+                            and payload.get("structuredContent") == expected):
+                        facts["tool_call"] = "PASS"
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+            facts["reason"] = f"mcp_trace_invalid:{exc}"
+            return facts
+    facts["reason"] = None if facts["tool_call"] == "PASS" else (
+        "mcp_tool_call_or_expected_reply_not_observed" if facts["tools_list"] == "PASS" else
+        "mcp_tools_list_not_observed" if facts["initialize"] == "PASS" else
+        "mcp_initialize_not_observed" if facts["processes"] else "mcp_bridge_not_observed")
+    return facts
+
+
 def _assess(config, raw, result, issue):
+    if config.get("mcp_bridge"):
+        result["mcp"] = _mcp_facts(raw, result)
     provider._check_cleanup(result, raw)
     if issue is not None:
         raise ri.Blocked(str(issue))
@@ -212,6 +335,8 @@ def _assess(config, raw, result, issue):
         raise ri.Blocked("sandbox_setup_or_worker_failed")
     if not result.get("isolation") or not isolation_ok(result["isolation"], config):
         raise ri.Blocked("sandbox_attestation_missing_or_invalid")
+    if config.get("mcp_bridge") and result["mcp"]["tool_call"] != "PASS":
+        raise ri.Blocked(result["mcp"]["reason"] or "mcp_tool_call_not_observed")
     if not result.get("observed") or set(result.get("cleanup", {}).get("roles", {})) != set(PORTS):
         raise Failed("probe_observation_missing")
     events = result["events"]
@@ -250,7 +375,8 @@ def _assess(config, raw, result, issue):
         or not raw.get("ws.rx.bin")
         or thread.get("model") != config["alias"]
         or thread.get("provider") != "local"
-        or answer.get("output") != "OK"
+        or (not config.get("mcp_bridge") and answer.get("output") != "OK")
+        or (config.get("mcp_bridge") and "molt-c1-marker.txt" not in answer.get("output", ""))
         or thread.get("thread_id") != turn.get("thread_id")
         or thread.get("thread_id") != answer.get("thread_id")
         or turn.get("turn_id") != answer.get("turn_id")
@@ -261,6 +387,8 @@ def _assess(config, raw, result, issue):
             checked_id(answer.get(key))
     except ProbeError as exc:
         raise Failed("codex_identity_evidence_missing") from exc
+    if config.get("mcp_bridge") and result["mcp"]["tool_call"] != "PASS":
+        raise ri.Blocked(result["mcp"]["reason"] or "mcp_tool_call_not_observed")
 
 
 def _run(args, stack, evidence, result, raw, received, started):
@@ -311,6 +439,7 @@ def _parser():
         action="store_true",
         help="send empty Codex base instructions for a minimal single-turn diagnostic",
     )
+    parser.add_argument("--mcp-bridge", action="store_true", help="enable read-only MCP bridge diagnostic")
     for role in TARGETS:
         parser.add_argument(f"--{role}", required=True)
         parser.add_argument(f"--{role}-sha256")
@@ -358,11 +487,14 @@ def main(argv=None):
                 max_tokens=args.max_tokens,
                 model_alias=args.model_alias,
                 base_instructions_mode="empty" if args.empty_base_instructions else "default",
+                mcp_bridge_mode=bool(args.mcp_bridge), diagnostic=True, formal=False,
             )
             if args.empty_base_instructions:
                 result["base_instructions_limitation"] = EMPTY_BASE_LIMITATION
             _run(args, stack, evidence, result, raw, received, started)
-            result.update(verdict="PASS", reason="isolated_codex_responses_reply_observed")
+            if args.mcp_bridge and result.get("mcp", {}).get("tool_call") != "PASS":
+                raise ri.Blocked(result.get("mcp", {}).get("reason") or "mcp_tool_call_not_observed")
+            result.update(verdict="PASS", reason="isolated_codex_mcp_tool_reply_observed" if args.mcp_bridge else "isolated_codex_responses_reply_observed")
         except (Failed, harness.Failed) as exc:
             result.update(verdict="FAIL", reason=str(exc))
         except (ri.Blocked, OSError, subprocess.TimeoutExpired) as exc:

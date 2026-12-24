@@ -210,6 +210,7 @@ def _command(
     if private_workspace:
         argv += ["--size", "4194304", "--perms", "0700", "--tmpfs", "/workspace"]
         argv += ["--dir", "/project"]
+        argv += ["--dir", "/c1-tools"]
     for target, source in sorted(mounts.items()):
         argv += ["--ro-bind", str(source), target]
     if vendor_fd is not None:

@@ -54,3 +54,15 @@ OpenCode 配置实际生效、两服务接线和模型生成仍未确认。该�
 `default`。空指令模式仅验证最小单轮连通性。llama-server 可能仍警告跳过 namespace 工具和
 `web_search`，因此不验证工具可用性或默认 Agent 工作负载。结果保持 `diagnostic=true`、
 `formal=false`，正式 C-1 仍未达标。
+
+## Codex MCP stdio 真实接线诊断
+
+`real_codex_provider_probe --mcp-bridge` 为隔离 Codex app-server 增加默认关闭的只读 MCP 诊断。该模式仅在角色沙箱中创建 0700 私有 tmpfs `/workspace`，写入合成 marker 文件和 MCP trace 状态目录，并通过只读 fd 将 bridge 绑定到 `/c1-tools/mcp_stdio`。`render_codex_config(..., mcp_diagnostic=True)` 在私有 `[mcp_servers.c1_bridge]` 中只注入 `MOLT_C1_MCP_DIAGNOSTIC=1`（实测 Codex 启动 MCP 时不会继承 worker 的该变量，缺它会握手前退出）；其他宿主凭据不进入角色环境，网络仍限制在隔离网络命名空间的回环。诊断提示要求 Codex 调用 `c1_bridge_list_files`，探针核验 MCP `initialize`、`tools/list`、`tools/call` 的原始帧、进程与 Codex PID/PPID 关系、预置文件的 `structuredContent`、tool_receiver 回执和最终回答。必须配合 `--empty-base-instructions` 使用，以避开默认编码指令已知的模板错误。
+
+**2026-12-24 真实隔离诊断结果：BLOCKED**（`~/.local/state/molt/work/2026-12-24-c1-codex-mcpbridge/real-run-final4/RESULT.json`；`diagnostic=true, formal=false`）：
+
+- MCP 桥在隔离沙箱内成功启动：`initialize=PASS`（protocolVersion `2025-06-18`）、`tools/list=PASS`（`["list_files", "read_file"]`），桥进程与 Codex PID/PPID 绑定成立；`tools/call` 未发生。
+- 在 thread/start 后等待 `mcpServer/startupStatus/updated=ready` 再发 turn/start，Codex 发往 llama-server 的 `/v1/responses` 请求中因此多了一组工具，但 llama-server 日志记录跳过 **4** 个 `unsupported Responses tool type 'namespace' skipped`（无 MCP 基线为 3 个）及 1 个 `web_search`。模型最终回答明确说当前工具集中没有 `c1_bridge_list_files`，只列出 `list_mcp_resources` 等通用工具。
+- 结论：Codex 0.179.0 把 MCP 工具暴露为 Responses 请求中的 `namespace` 类型工具，而本机 llama-server b13146 的 `/v1/responses` 尚不支持该工具类型并静默跳过；模型因此看不到 `c1_bridge` 工具，无法发起 `tools/call`。探针结果 `BLOCKED`、reason `mcp_tool_call_or_expected_reply_not_observed`，`mcp.server_skipped_tool_types={"namespace":4,"web_search":1}`。
+- 这是协议/服务器能力阻塞，不能靠探针配置绕过；需维护者决定后续路线（例如升级/修改 llama-server 支持 Responses namespace 工具，或引入/评审 Responses→Chat 转接层，或换用兼容 Responses 工具类型的模型服务器）。
+- 该路径仍是诊断，结果标记 `diagnostic=true`、`formal=false`，不影响 `run.py` 的固定 BLOCKED 或 C-1 正式结论。协议不兼容、没有实际工具调用或隔离条件不成立时，结果保留原始证据并报告 BLOCKED/FAIL，不进行自动重试或降级。离线单测只能验证本地逻辑，不能替代真实 Codex 与 llama-server 的校准。
