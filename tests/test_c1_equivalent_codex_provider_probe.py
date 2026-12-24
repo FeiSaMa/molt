@@ -11,7 +11,10 @@ from pathlib import Path
 import pytest
 
 from tools.c1_equivalent import real_codex_provider_probe as probe
-from tools.c1_equivalent._isolated_codex_provider_worker import parse_codex_event
+from tools.c1_equivalent._isolated_codex_provider_worker import (
+    _thread_start_request,
+    parse_codex_event,
+)
 from tools.c1_equivalent._isolated_inference_worker import ProbeError
 
 FAKE_SERVICE = r"""
@@ -100,8 +103,11 @@ class Handler(BaseHTTPRequestHandler):
             'status': 'disabled', 'serverName': 'sandbox', 'installationId': 'synthetic',
             'environmentId': None}, 'emittedAtMs': 1797940671786}))
         params = self.rpc('thread/start', 2)
-        assert (params['model'], params['modelProvider'], params['sandbox'], params['approvalPolicy']) == (
-            'demo', 'local', 'read-only', 'never')
+        expected = {'model': 'demo', 'modelProvider': 'local', 'sandbox': 'read-only',
+                    'approvalPolicy': 'never', 'cwd': os.environ['HOME']}
+        if EXPECT_EMPTY:
+            expected['baseInstructions'] = ''
+        assert params == expected, params
         if mode == 'rpc-error':
             self.wfile.write(self.frame({'id': 2, 'error': {'code': -32000, 'message': 'requires auth'}}))
             return
@@ -230,13 +236,13 @@ def args_for(assets, path):
 
 @pytest.fixture
 def launch(tmp_path, monkeypatch):
-    def run(mode="ok", *, allow=True, pin="ok", occupied=False):
+    def run(mode="ok", *, allow=True, pin="ok", occupied=False, empty_base=False):
         fake = tmp_path / "fake"
         fake.write_text(
             f"#!{sys.executable} -B\n"
-            + FAKE_SERVICE.replace("MODE", repr(mode), 1).replace(
-                "REPO", repr(str(probe.ri.REPO)), 1
-            )
+            + FAKE_SERVICE.replace("MODE", repr(mode), 1)
+            .replace("REPO", repr(str(probe.ri.REPO)), 1)
+            .replace("EXPECT_EMPTY", repr(empty_base), 1)
         )
         fake.chmod(0o700)
         model = tmp_path / "model"
@@ -287,6 +293,8 @@ def launch(tmp_path, monkeypatch):
         argv = args_for(assets, evidence) + ["--model-alias", "demo", "--deadline-seconds", "9"]
         if allow:
             argv += ["--allow-codex-provider-probe"]
+        if empty_base:
+            argv += ["--empty-base-instructions"]
         if pin == "missing":
             i = argv.index("--codex-sha256")
             del argv[i : i + 2]
@@ -301,8 +309,9 @@ def launch(tmp_path, monkeypatch):
     return run
 
 
-def test_fake_provider_flow(launch):
-    rc, result, path = launch()
+@pytest.mark.parametrize("empty_base", [False, True], ids=["default", "empty"])
+def test_fake_provider_flow(launch, empty_base):
+    rc, result, path = launch(empty_base=empty_base)
     assert rc == 0, result
     assert {key: result[key] for key in probe.ri.MARKERS} == probe.ri.MARKERS
     assert result["thread"]["model"] == "demo"
@@ -331,7 +340,38 @@ def test_fake_provider_flow(launch):
     assert launch_config["argv"]["server"][-2:] == ["--n-predict", "64"]
     for name, meta in result["raw_files"].items():
         assert hashlib.sha256((path / name).read_bytes()).hexdigest() == meta["sha256"]
-    assert "formal=false" in (path / "SUMMARY.md").read_text()
+    mode = "empty" if empty_base else "default"
+    summary = (path / "SUMMARY.md").read_text()
+    assert result["base_instructions_mode"] == mode
+    assert f"base_instructions_mode={mode}" in summary
+    assert "diagnostic=true, formal=false" in summary
+    if empty_base:
+        limitation = result["base_instructions_limitation"]
+        assert limitation in summary
+        for phrase in ("default coding instructions are removed", "skipped tools", "single-turn"):
+            assert phrase in limitation
+    else:
+        assert "base_instructions_limitation" not in result
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"empty_base_instructions": value} for value in (None, 0, 1, "", "false", "true", [])
+    ] + [{"baseInstructions": "custom"}],
+)
+def test_invalid_worker_base_instructions_config(override):
+    config = {"alias": "demo", "env": {"HOME": "/private-home"}, **override}
+    with pytest.raises(ProbeError, match="^invalid_empty_base_instructions_config$"):
+        _thread_start_request(config)
+
+
+@pytest.mark.parametrize("flags", [["--empty-base-instructions=false"], ["--base-instructions=x"]])
+def test_cli_rejects_base_instructions_values(flags, tmp_path):
+    path = tmp_path / "evidence"
+    argv = ["--server=s", "--model=m", "--codex=c", "--evidence-dir", str(path)]
+    assert probe.main(argv + flags) == 3
+    assert not path.exists()
 
 
 @pytest.mark.parametrize(

@@ -38,6 +38,11 @@ ARTIFACT = re.compile(
     r"(?:health-[0-9]{2}|models)\.(?:tx|rx|body)\.bin"
 )
 Failed = provider.Failed
+EMPTY_BASE_LIMITATION = (
+    "Codex default coding instructions are removed. llama-server may warn about skipped tools, "
+    "including namespace tools and web_search. This measures only minimal single-turn "
+    "connectivity. Default agent workload and formal C-1 remain unverified."
+)
 
 
 class Launcher(iso.Launcher):
@@ -118,6 +123,7 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
         "env": harness.ROLE_ENV,
         "ports": PORTS,
         "alias": profile.model_alias,
+        "empty_base_instructions": args.empty_base_instructions,
         "deadline": deadline,
         "provider_config": config_toml,
         "hidden": harness._hidden(evidence),
@@ -300,6 +306,11 @@ def _run(args, stack, evidence, result, raw, received, started):
 def _parser():
     parser = ri.Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--allow-codex-provider-probe", action="store_true")
+    parser.add_argument(
+        "--empty-base-instructions",
+        action="store_true",
+        help="send empty Codex base instructions for a minimal single-turn diagnostic",
+    )
     for role in TARGETS:
         parser.add_argument(f"--{role}", required=True)
         parser.add_argument(f"--{role}-sha256")
@@ -346,7 +357,10 @@ def main(argv=None):
                 deadline_seconds=args.deadline_seconds,
                 max_tokens=args.max_tokens,
                 model_alias=args.model_alias,
+                base_instructions_mode="empty" if args.empty_base_instructions else "default",
             )
+            if args.empty_base_instructions:
+                result["base_instructions_limitation"] = EMPTY_BASE_LIMITATION
             _run(args, stack, evidence, result, raw, received, started)
             result.update(verdict="PASS", reason="isolated_codex_responses_reply_observed")
         except (Failed, harness.Failed) as exc:
@@ -370,6 +384,8 @@ def main(argv=None):
                     f"raw/{name}": evidence.publish(name, data, raw=True)
                     for name, data in sorted(raw.items())
                 }
+                limitation = result.get("base_instructions_limitation")
+                limitation_note = f"{limitation}\n\n" if limitation else ""
                 evidence.publish(
                     "SUMMARY.md",
                     (
@@ -377,6 +393,8 @@ def main(argv=None):
                         f"Verdict **{result['verdict']}**\n\n"
                         f"Reason {json.dumps(result['reason'], ensure_ascii=True)}\n\n"
                         f"{result.get('next_step', 'Exact assistant output observed.')}\n\n"
+                        f"base_instructions_mode={result['base_instructions_mode']}\n\n"
+                        f"{limitation_note}"
                         "diagnostic=true, formal=false, synthetic=true\n"
                     ).encode(),
                 )
