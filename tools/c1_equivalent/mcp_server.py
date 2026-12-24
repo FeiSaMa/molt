@@ -80,6 +80,7 @@ class McpConfig:
     max_total_read_bytes: int = 1 << 20
     max_list_files: int = 1024
     read_only_diagnostic: bool = False
+    submit_denial_diagnostic: bool = False
 
     def validate(self) -> None:
         for label, value in (
@@ -95,6 +96,10 @@ class McpConfig:
             self.read_only_diagnostic and self.allow_submit
         ):
             raise McpConfigError("invalid read-only diagnostic configuration")
+        if type(self.submit_denial_diagnostic) is not bool or (
+            self.submit_denial_diagnostic and not self.read_only_diagnostic
+        ):
+            raise McpConfigError("submit denial requires read-only diagnostic mode")
         for label, value in (
             ("max_frame_bytes", self.max_frame_bytes),
             ("max_read_bytes", self.max_read_bytes),
@@ -136,8 +141,8 @@ def _coerce_pin_root(pin: object) -> Path:
     return root
 
 
-def _tool_definitions() -> list[dict[str, Any]]:
-    return [
+def _tool_definitions(*, submit_denial: bool = False) -> list[dict[str, Any]]:
+    tools = [
         {
             "name": "list_files",
             "description": "List regular files under the read-only pinned tree.",
@@ -186,6 +191,18 @@ def _tool_definitions() -> list[dict[str, Any]]:
             },
         },
     ]
+    if submit_denial:
+        submit = tools[-1]
+        submit["description"] = "Send a proposal to the diagnostic bridge for an authorization decision."
+        submit["annotations"] = {"readOnlyHint": True}
+        properties = submit["inputSchema"]["properties"]
+        properties["files"]["items"] = {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+            "required": ["path", "content"], "additionalProperties": False,
+        }
+        properties["deletes"]["items"] = {"type": "string"}
+    return tools
 
 
 def _json_error(
@@ -494,6 +511,8 @@ def _submit_request(
     args: dict[str, Any],
     channel: Callable[[dict[str, Any]], Any] | None,
 ) -> dict[str, Any]:
+    if session.config.submit_denial_diagnostic:
+        return _tool_result(submit_denial_payload(args["request_id"]), is_error=True)
     if not session.config.allow_submit or channel is None:
         return _tool_result(
             {
@@ -576,6 +595,18 @@ def _submit_request(
     )
 
 
+def submit_denial_payload(request_id: str) -> dict[str, Any]:
+    return {
+        "tool": "submit_request",
+        "status": "rejected",
+        "code": "authorization_denied",
+        "request_id": request_id,
+        "authorization_issued": False,
+        "cli_invoked": False,
+        "state_written": False,
+    }
+
+
 def _dispatch_tool(
     session: _Session,
     root: Path,
@@ -613,6 +644,7 @@ def _handle_request(
     method = message["method"]
     params = message.get("params", {})
     diagnostic = session.config.read_only_diagnostic
+    submit_denial = session.config.submit_denial_diagnostic
     if diagnostic and "_meta" in params:
         if not isinstance(params["_meta"], dict):
             return _json_error(message_id, INVALID_PARAMS, "invalid request metadata")
@@ -663,10 +695,11 @@ def _handle_request(
             return _json_error(
                 message_id, INVALID_PARAMS, "tools/list takes no params"
             )
+        tools = _tool_definitions(submit_denial=submit_denial)
         return {
             "jsonrpc": JSONRPC_VERSION,
             "id": message_id,
-            "result": {"tools": _tool_definitions()[:2] if diagnostic else _tool_definitions()},
+            "result": {"tools": tools[:2] if diagnostic and not submit_denial else tools},
         }
     if method == "tools/call":
         if session.state != "ready":
@@ -680,7 +713,7 @@ def _handle_request(
             return _json_error(
                 message_id, INVALID_PARAMS, "tools/call params must be name/arguments"
             )
-        if diagnostic and params["name"] == "submit_request":
+        if diagnostic and not submit_denial and params["name"] == "submit_request":
             return _json_error(
                 message_id, INVALID_PARAMS, "submissions disabled", {"code": "submit_disabled"}
             )

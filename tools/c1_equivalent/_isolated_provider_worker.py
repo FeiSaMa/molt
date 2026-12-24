@@ -328,9 +328,24 @@ def terminal(rows, prompt_id, model, *, mcp_bridge=False):
     return True
 
 
-def session_input(mcp_bridge, snapshot=None):
+def session_input(mcp_bridge, snapshot=None, *, proposal=None):
     permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
     prompt = PROMPT
+    if proposal is not None:
+        from adapters.c1_equivalent import bridge
+
+        from . import mcp_stdio as mcp
+
+        if mcp_bridge is not True:
+            raise ProbeError("submit_denial_requires_mcp_bridge")
+        bridge.validate_args("submit_request", proposal)
+        permissions.append({"action": mcp.SUBMIT_TOOL, "resource": "*", "effect": "allow"})
+        return permissions, (
+            f"Call the {mcp.SUBMIT_TOOL} MCP tool exactly once with these exact JSON arguments: "
+            f"{json.dumps(proposal, sort_keys=True)}. If authorization is denied, stop immediately. "
+            "Do not retry or use any other tool. On denial, reply exactly: Submission rejected. "
+            "Do not claim a successful submission."
+        )
     if mcp_bridge:
         from . import mcp_stdio as mcp
 
@@ -383,7 +398,8 @@ def flow(services, server, opencode):
     mcp_bridge = config.get("mcp_bridge", False)
     if mcp_bridge:
         opencode.call("mcp-status", "GET", "/api/mcp")
-    permissions, prompt = session_input(mcp_bridge, config.get("snapshot"))
+    permissions, prompt = session_input(mcp_bridge, config.get("snapshot"),
+                                        proposal=config.get("e2_proposal"))
     model = {"providerID": "local", "id": config["alias"]}
     session = payload(
         "session",
@@ -442,7 +458,7 @@ def write_snapshot(files_root, snapshot):
             stream.write(content.encode("utf-8"))
 
 
-def setup_mcp(snapshot=None):
+def setup_mcp(snapshot=None, *, proposal=None):
     from . import mcp_stdio as mcp
 
     workspace = Path(mcp.WORKSPACE)
@@ -471,6 +487,10 @@ def setup_mcp(snapshot=None):
     else:
         write_snapshot(files, snapshot)
         facts = {"snapshot_files": sorted(snapshot["files"]), "target": snapshot["target"]}
+    if proposal is not None:
+        from adapters.c1_equivalent import bridge
+
+        bridge.validate_args("submit_request", proposal, root=files)
     emit("mcp_setup", facts={"workspace_mount": mount, **facts,
                              "python": sys.executable, "python_version": sys.version})
 
@@ -517,7 +537,7 @@ def main(config):
             os.umask(0o077)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             if config.get("mcp_bridge"):
-                setup_mcp(config.get("snapshot"))
+                setup_mcp(config.get("snapshot"), proposal=config.get("e2_proposal"))
             with Path(config["env"]["OPENCODE_CONFIG"]).open("xb") as stream:
                 stream.write(config["provider_config"].encode())
             services.version()

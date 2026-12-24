@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -IBS
-"""Executable, read-only MCP bridge for the isolated OpenCode diagnostic."""
+"""Read-only MCP bridge with an optional isolated submit-denial diagnostic."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ MAX_TRACES = 4
 FIXTURE = {"molt-c1-marker.txt": "synthetic C-1 MCP marker\n"}
 TOOL = "c1_bridge_list_files"
 TOOLS = ("list_files", "read_file")
+SUBMIT_TOOL = "c1_bridge_submit_request"
 SERVER_NAME = mcp_server.SERVER_INFO["name"]
 
 
@@ -78,7 +79,7 @@ class Output:
         self.trace.frame("response", frame)
 
 
-def serve_stdio(stdin, stdout, workspace: Path, state: Path) -> int:
+def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=False) -> int:
     dir_fd = _private_dir(state)
     try:
         pid = os.getpid()
@@ -99,6 +100,7 @@ def serve_stdio(stdin, stdout, workspace: Path, state: Path) -> int:
             workspace / "files",
             config=mcp_server.McpConfig(
                 read_only_diagnostic=True,
+                submit_denial_diagnostic=submit_denial,
                 max_frame_bytes=MAX_FRAME - 1,
                 max_read_bytes=1024,
                 max_total_read_bytes=4096,
@@ -113,16 +115,24 @@ def main(argv=None) -> int:
     parser.add_argument("--workspace", default=WORKSPACE)
     parser.add_argument("--state-dir")
     parser.add_argument("--socket")
+    parser.add_argument(provider_config.E2_OPTION, action="store_true")
     args = parser.parse_args(argv)
     try:
         if not args.stdio or os.environ.get(AUTH_ENV) != "1":
             raise ValueError("mcp_diagnostic_authorization_required")
         if args.socket is not None:
             raise ValueError("mcp_socket_and_writes_disabled")
+        if os.environ.get(provider_config.E2_AUTH_ENV) != ("1" if args.e2_submit_denial else None):
+            raise ValueError("mcp_submit_denial_authorization_mismatch")
         workspace = provider_config._role_path(args.workspace, WORKSPACE, allow_root=True)
         state = provider_config._role_path(args.state_dir or f"{workspace}/mcp-state", workspace)
         if state != f"{workspace}/mcp-state":
             raise ValueError("mcp_private_state_directory_required")
+        if args.e2_submit_denial:
+            if workspace != WORKSPACE or state != STATE:
+                raise ValueError("mcp_submit_denial_requires_private_workspace")
+            return serve_stdio(sys.stdin.buffer, sys.stdout.buffer, Path(workspace), Path(state),
+                               submit_denial=True)
         return serve_stdio(sys.stdin.buffer, sys.stdout.buffer, Path(workspace), Path(state))
     except (ValueError, OSError, mcp_server.ToolRejected) as exc:
         print(str(exc), file=sys.stderr)

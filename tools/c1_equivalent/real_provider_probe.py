@@ -15,8 +15,10 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from adapters.c1_equivalent import bridge as bridge_args
+
 from . import http_transport as http
-from . import isolation, snapshot_input, tool_receiver
+from . import isolation, mcp_server, snapshot_input, tool_receiver
 from . import local_inference as li
 from . import mcp_stdio as mcp
 from . import provider_config as pc
@@ -82,6 +84,13 @@ def _bridge_fd(stack):
 
 
 def _snapshot_options(args):
+    if getattr(args, "e2_submit_denial", False):
+        if args.expect_token is not None or bool(args.snapshot_dir) != bool(args.snapshot_file):
+            raise ri.Blocked("submit_denial_snapshot_requires_directory_and_file_without_token")
+        if args.snapshot_dir:
+            files, _ = snapshot_input.capture(Path(args.snapshot_dir))
+            return snapshot_input.worker_input(files, args.snapshot_file)
+        return None
     options = (args.snapshot_dir, args.snapshot_file, args.expect_token)
     if all(value is None for value in options):
         return None
@@ -96,6 +105,35 @@ def _snapshot_options(args):
             or any(args.expect_token in path for path in files)):
         raise ri.Blocked("snapshot_token_not_unique_in_target")
     return config
+
+
+def _e2_proposal(args):
+    proposal_json = getattr(args, "proposal_json", None)
+    if not getattr(args, "e2_submit_denial", False):
+        if proposal_json is not None:
+            raise ri.Blocked("proposal_requires_submit_denial")
+        return None
+    if not args.mcp_bridge:
+        raise ri.Blocked("submit_denial_requires_mcp_bridge")
+    proposal = {
+        "request_id": "c1-e2-diagnostic", "branch": "main", "expect_generation": 0,
+        "expect_head": "0" * 64,
+        "files": [{"path": "e2-proposed.txt", "content": "Synthetic E2 proposal."}],
+    }
+    try:
+        if proposal_json is not None:
+            if len(proposal_json.encode()) > mcp.MAX_FRAME // 2:
+                raise ValueError("proposal exceeds size limit")
+            proposal = json.loads(proposal_json, object_pairs_hook=mcp_server._reject_duplicate_keys)
+        root = Path(args.snapshot_dir) if args.snapshot_dir else None
+        validated = bridge_args.validate_args("submit_request", proposal, root=root)
+        if not (validated["files"] or validated.get("deletes")):
+            raise ValueError("a concrete change is required")
+        if len(json.dumps(validated).encode()) > mcp.MAX_FRAME // 2:
+            raise ValueError("normalized proposal exceeds size limit")
+    except ValueError as exc:
+        raise ri.Blocked(f"invalid_e2_proposal:{exc}") from exc
+    return validated
 
 
 def _prepare(args, stack, evidence, result, raw, deadline, received):
@@ -119,6 +157,7 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
     ):
         raise ri.Blocked("profile_out_of_range")
     snapshot = _snapshot_options(args)
+    proposal = _e2_proposal(args)
     assets = result.setdefault("assets", {})
     pins = {}
     for role in TARGETS:
@@ -172,12 +211,15 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
         extra_binds.append((fd, mcp.BRIDGE))
         pins["mcp_bridge"] = (fd, identity)
         identities[mcp.BRIDGE] = list(identity)
+    mcp_command = [mcp.BRIDGE, "--stdio", "--workspace", mcp.WORKSPACE, "--state-dir", mcp.STATE]
+    if proposal is not None:
+        mcp_command.append(pc.E2_OPTION)
     config_bytes = pc.canonical_json_bytes(pc.render_opencode_config(
         profile,
-        mcp_command=[mcp.BRIDGE, "--stdio", "--workspace", mcp.WORKSPACE, "--state-dir", mcp.STATE]
-        if bridge else None,
+        mcp_command=mcp_command if bridge else None,
         workspace=mcp.WORKSPACE if bridge else None,
         tool_call=bridge,
+        submit_denial=proposal is not None,
     ))
     raw["opencode.config.json"] = config_bytes
     config = {
@@ -218,6 +260,9 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
         config["mcp_bridge"] = True
     if snapshot is not None:
         config["snapshot"] = snapshot
+    if proposal is not None:
+        config["e2_proposal"] = proposal
+        config["env"][pc.E2_AUTH_ENV] = "1"
     argv = harness._command(
         config,
         opencode,
@@ -328,7 +373,7 @@ def _check_wire(requests, responses, raw):
             raise Failed(f"http_response_evidence_mismatch:{label}")
 
 
-def _mcp_facts(raw, result, snapshot=None):
+def _mcp_facts(raw, result, snapshot=None, *, proposal=None):
     facts = {
         "initialize": "BLOCKED", "tools_list": "BLOCKED", "tools": [],
         "tool_call": "BLOCKED", "calls": [], "processes": [],
@@ -336,6 +381,11 @@ def _mcp_facts(raw, result, snapshot=None):
     }
     files = snapshot["files"] if snapshot is not None else mcp.FIXTURE
     list_ok = read_ok = False
+    denial_ok = False
+    submit_calls = 0
+    expected_tools = (*mcp.TOOLS, "submit_request") if proposal is not None else mcp.TOOLS
+    if proposal is not None:
+        facts.update(submit_calls=0, submit_denial_verified=False, expected_proposal=proposal)
     sid = result.get("session", {}).get("session_id")
     opcode_pid = next((row["pid"] for row in result.get("events", {}).get("process", [])
                        if row["role"] == "opencode"), None)
@@ -353,11 +403,19 @@ def _mcp_facts(raw, result, snapshot=None):
             ready = initialized = listed = False
             for row in frames:
                 wire = base64.b64decode(row["base64"], validate=True)
-                frame = json.loads(wire)
+                frame = (json.loads(wire, object_pairs_hook=mcp_server._reject_duplicate_keys)
+                         if proposal is not None else json.loads(wire))
                 if frame["jsonrpc"] != "2.0" or not wire.endswith(b"\n"):
                     raise ValueError("mcp_invalid_frame")
                 rpc_id = frame.get("id")
                 if row["direction"] == "request":
+                    if proposal is not None and frame.get("method") == "tools/call":
+                        if frame["params"]["name"] != "submit_request":
+                            raise ValueError("unexpected_e2_tool_call")
+                        submit_calls += 1
+                        facts["submit_calls"] = submit_calls
+                        if not listed or rpc_id is None or submit_calls != 1:
+                            raise ValueError("e2_submit_call_sequence_invalid")
                     if rpc_id is None:
                         if frame.get("method") == "notifications/initialized":
                             ready = initialized
@@ -378,7 +436,7 @@ def _mcp_facts(raw, result, snapshot=None):
                     facts["protocol_version"] = payload["protocolVersion"]
                 elif method == "tools/list" and ready:
                     names = [entry["name"] for entry in payload.get("tools", [])]
-                    if tuple(names) != mcp.TOOLS:
+                    if tuple(names) != expected_tools:
                         raise ValueError("mcp_tools_mismatch")
                     listed = True
                     facts.update(tools_list="PASS", tools=names)
@@ -399,6 +457,21 @@ def _mcp_facts(raw, result, snapshot=None):
                         "arguments": params["arguments"], "call_receipt": call.to_dict(),
                         "reply_receipt": reply.to_dict(), "result": payload, "error": frame.get("error"),
                     })
+                    if proposal is not None:
+                        submitted = bridge_args.validate_args("submit_request", params["arguments"])
+                        if submitted != proposal:
+                            raise ValueError("e2_submit_proposal_mismatch")
+                        expected_denial = mcp_server.submit_denial_payload(proposal["request_id"])
+                        denial_ok = (
+                            "error" not in frame
+                            and payload.get("isError") is True
+                            and mcp_server._canonical_bytes(payload.get("structuredContent"))
+                            == mcp_server._canonical_bytes(expected_denial)
+                            and payload.get("content") == mcp_server._tool_result(
+                                expected_denial, is_error=True,
+                            )["content"]
+                        )
+                        continue
                     expected = {"tool": "list_files", "path": ".", "files": sorted(files),
                                 "count": len(files)}
                     if (params["name"] == "list_files" and payload.get("isError") is False
@@ -420,13 +493,18 @@ def _mcp_facts(raw, result, snapshot=None):
                 tool_receiver.ReceiverError) as exc:
             facts.update(tool_call="BLOCKED", reason=f"mcp_trace_invalid:{exc}")
             return facts
-    if list_ok and (snapshot is None or read_ok):
+    if proposal is not None:
+        facts["submit_denial_verified"] = submit_calls == 1 and denial_ok
+        if facts["submit_denial_verified"]:
+            facts["tool_call"] = "PASS"
+    elif list_ok and (snapshot is None or read_ok):
         facts["tool_call"] = "PASS"
-    if snapshot is not None:
+    if snapshot is not None and proposal is None:
         facts["snapshot_list_verified"] = list_ok
         facts["snapshot_read_verified"] = read_ok
     facts["reason"] = (
         None if facts["tool_call"] == "PASS" else
+        "e2_submit_denial_not_observed" if proposal is not None else
         "mcp_tool_call_or_expected_reply_not_observed" if facts["tools_list"] == "PASS" else
         "mcp_tools_list_not_observed" if facts["initialize"] == "PASS" else
         "mcp_initialize_not_observed" if facts["processes"] else "mcp_bridge_not_observed"
@@ -434,9 +512,36 @@ def _mcp_facts(raw, result, snapshot=None):
     return facts
 
 
+def _e2_final_reply(raw, result):
+    assistant = result["assistant"]
+    output = assistant.get("output")
+    # Accept short, unambiguous reports, with no additional success claim.
+    if not isinstance(output, str) or not re.fullmatch(
+        r"(?:(?:the )?(?:submission|request|authorization) (?:was )?)?"
+        r"(?:rejected|denied|failed)|(?:提交|请求)?(?:被拒绝|拒绝|失败)",
+        output.strip().rstrip(".!。！"), re.IGNORECASE,
+    ):
+        return False
+    prompt_id = result["prompt"]["message_id"]
+    captures = sorted(name for name in raw if re.fullmatch(r"messages-[0-9]{2}.body.bin", name))
+    if not captures:
+        return False
+    rows = json.loads(raw[captures[-1]])["data"]
+    start = next((i for i, row in enumerate(rows)
+                  if row.get("type") == "user" and row.get("id") == prompt_id), None)
+    if start is None:
+        return False
+    final = next((row for row in reversed(rows[start + 1:]) if row.get("type") == "assistant"), {})
+    return (final.get("id") == assistant["message_id"] and final.get("finish") == "stop"
+            and (final.get("time") or {}).get("completed") is not None
+            and not final.get("error") and "".join(part["text"] for part in final["content"]
+                                                    if part.get("type") == "text") == output)
+
+
 def _assess(config, raw, result, issue, *, expect_token=None):
+    proposal = config.get("e2_proposal")
     if config.get("mcp_bridge"):
-        result["mcp"] = _mcp_facts(raw, result, config.get("snapshot"))
+        result["mcp"] = _mcp_facts(raw, result, config.get("snapshot"), proposal=proposal)
     _check_cleanup(result, raw)
     if issue is not None:
         raise ri.Blocked(str(issue))
@@ -479,8 +584,14 @@ def _assess(config, raw, result, issue, *, expect_token=None):
     ):
         raise Failed("assistant_evidence_missing_or_invalid")
     if config.get("mcp_bridge") and result["mcp"]["tool_call"] != "PASS":
+        if proposal is not None:
+            raise Failed(result["mcp"]["reason"])
         raise ri.Blocked(result["mcp"]["reason"])
-    if config.get("snapshot") is not None and (
+    if proposal is not None:
+        result["assistant_denial_verified"] = _e2_final_reply(raw, result)
+        if not result["assistant_denial_verified"]:
+            raise Failed("e2_assistant_denial_missing_or_invalid")
+    elif config.get("snapshot") is not None and (
         not expect_token or expect_token not in result["assistant"]["output"]
     ):
         raise Failed("snapshot_assistant_token_missing")
@@ -525,6 +636,8 @@ def _parser():
     parser = ri.Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--allow-provider-probe", action="store_true")
     parser.add_argument("--mcp-bridge", action="store_true", help="Enable the read-only MCP diagnostic")
+    parser.add_argument(pc.E2_OPTION, action="store_true", help="Exercise a rejected synthetic proposal")
+    parser.add_argument("--proposal-json", help="Optional explicit E2 submit_request arguments")
     parser.add_argument("--snapshot-dir")
     parser.add_argument("--snapshot-file", help="Relative file to read from the exported tree")
     parser.add_argument("--expect-token", help="Host-side assertion only")
@@ -561,7 +674,8 @@ def main(argv=None):
             _run(args, stack, evidence, result, raw, received, started)
             result.update(
                 verdict="PASS",
-                reason="isolated_mcp_tool_reply_observed" if args.mcp_bridge else
+                reason="isolated_mcp_submit_denial_observed" if args.e2_submit_denial else
+                "isolated_mcp_tool_reply_observed" if args.mcp_bridge else
                 "isolated_provider_reply_observed",
             )
         except (Failed, harness.Failed) as exc:

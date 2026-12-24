@@ -110,3 +110,11 @@ OpenCode 配置实际生效、两服务接线和模型生成仍未确认。该�
 - `real-run-2`：**PASS**，reason `exported_a_read_while_b_active_and_c_uncommitted`；真实 kernel/CLI 创建/导出 A、提交激活 B、写入未提交 C；`active_before == active_after == snapshot_b (7e2353ee27b4a5ab273822edf71c8138c3f09e800f2d3f94928f5b02afd3bd8c)`，`export_unchanged=true`；隔离 Codex 0.179.0 通过 patched llama-server 调 MCP `read_file({"path":"verification.txt"})` 成功，`snapshot_read_verified=true`，最终回答含 A token；`server_skipped_tool_types={"web_search":2}`；临时目录移除、无残留进程。
 
 限制：全部仍是合成业务状态与单次真跑，`diagnostic=true, formal=false, synthetic=true`，不是正式 C-1 证据；Codex 侧同样依赖未合并上游服务器补丁；未验证正式矩阵/故障注入/独立复跑；`run.py` 保持固定 BLOCKED。
+
+## OpenCode E2 拒绝写授权诊断（2026-12-25）
+
+默认关闭的 submit-denial 诊断模式：`mcp_stdio --e2-submit-denial`（需同时满足 `MOLT_C1_MCP_DIAGNOSTIC=1` 与 `MOLT_C1_MCP_SUBMIT_DENIAL_DIAGNOSTIC=1`，严格限制私有 `/workspace`/mcp-state），`mcp_server.McpConfig.submit_denial_diagnostic=True` 时 tools/list 暴露 `submit_request`（annotations readOnlyHint），参数经 `adapters.c1_equivalent.bridge.validate_args` 完整校验（含 root 约束）后返回 `authorization_denied`、`authorization_issued=false`、`cli_invoked=false`、`state_written=false`（isError=true）；不调用 channel/CLI/kernel，不写状态。普通 read_only marker/snapshot 模式保持两个工具且 submit_request 仍禁用。
+
+`real_r.py` 增加 E2 模式（`tools/c1_equivalent/real_e2.py` 包装，`--allow-real-e2`）：真实 kernel/CLI 走 A/B/C 暂存，真实 B 的 generation=2/head 作为 proposal 的 expect_generation/expect_head；隔离 OpenCode 真实调 MCP `submit_request` 一次，探针校验原始 trace 中恰好一次 submit_request、参数与期望一致、返回 authorization_denied、最终回答体现拒绝（不重试）；结束后核对 active/head/generation/history/edits/export A 全部与调用前一致并清理。
+
+真实记录（`~/.local/state/molt/work/2026-12-25-c1-opencode-e2/real-run-1/`）：**PASS**，reason `submit_denied_without_workspace_changes`，provider PASS `isolated_mcp_submit_denial_observed`；`submit_calls=1`、`submit_denial_verified=true`、assistant 输出 `Submission rejected.`；active_before==active_after==B `4477334e13ce23ed4bf181c780939cc17ab000d328f56fd2f2741c0f83d43f26`，snapshot_a `287cbbb78163f91ae1ef64374e0f0ecd34beb8e13fd31d720707acc32f612194`；history/status/edits/export A 哈希不变，`export_unchanged=true`、`temporary_workspace_removed=true`、无残留进程。仍为诊断口径（diagnostic=true, formal=false, synthetic=true），不是正式 E2 证据；拒绝由诊断桥内建返回，真实外部授权方拒绝路径留待 W 阶段。
