@@ -1,4 +1,4 @@
-"""Offline checks for the isolated OpenCode stale-conflict diagnostic."""
+"""Offline checks for the isolated OpenCode and Codex stale-conflict diagnostic."""
 
 import hashlib
 import io
@@ -14,6 +14,7 @@ import pytest
 from tools.c1_equivalent import _isolated_provider_worker as worker
 from tools.c1_equivalent import mcp_server, mcp_stdio, real_e3, real_r, w_channel
 from tools.c1_equivalent import provider_config as pc
+from tools.c1_equivalent import real_codex_provider_probe as codex_probe
 from tools.c1_equivalent import real_inference as ri
 from tools.c1_equivalent import real_provider_probe as probe
 
@@ -310,9 +311,6 @@ def test_real_e3_validation_and_assessment(tmp_path, monkeypatch):
     provider_args = probe._parser().parse_args(command[4:])
     snapshot = probe._snapshot_options(provider_args)
     assert snapshot == SNAPSHOT and probe._w_options(provider_args, snapshot) == PROPOSAL
-    args.harness = "codex"
-    with pytest.raises(ri.Blocked, match="e3_requires_opencode_only"):
-        real_r._validate(args, e3=True)
     facts, receipt = trace(tmp_path, "exact")
     observed_probe = {**ri.MARKERS, "mcp": facts, "assistant_stale_rejection_verified": True, "verdict": "PASS"}
     result = {key: True for key in (*real_e3.STATE_CHECKS, "replay_rejected", "replay_no_write")}
@@ -324,6 +322,48 @@ def test_real_e3_validation_and_assessment(tmp_path, monkeypatch):
         assert real_e3.assess(result | change, observed_probe)[0] == "FAIL"
     tampered = facts | {"submit_receipt": receipt | {"cli_activated": True}}
     assert real_e3.assess(result, observed_probe | {"mcp": tampered})[0] == "FAIL"
+
+
+def test_codex_e3_driver_requires_only_codex_pins_and_extended_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(real_r.os, "geteuid", lambda: 1000)
+    argv = ["--evidence-dir", str(tmp_path), "--allow-real-e3", "--harness", "codex",
+            "--empty-base-instructions", "--probe-deadline", "240", "--max-tokens", "1536"]
+    for role in (*real_r.BASE_ROLES, *codex_probe.TARGETS):
+        argv.extend((f"--{role}", f"/tmp/{role}", f"--{role}-sha256", "a" * 64))
+    args = real_r._parser(e3=True).parse_args(argv)
+    real_r._validate(args, e3=True)
+    assert args.opencode is None
+    for field, value, reason in (
+        ("empty_base_instructions", False, "codex_e3_requires_empty_base_instructions"),
+        ("ctx_size", 8191, "provider_profile_out_of_range"),
+        ("probe_deadline", 241, "provider_profile_out_of_range"),
+        ("max_tokens", 1537, "provider_profile_out_of_range"),
+        ("codex_sha256", None, "codex_sha256_required"),
+    ):
+        with pytest.raises(ri.Blocked, match=reason):
+            real_r._validate(SimpleNamespace(**(vars(args) | {field: value})), e3=True)
+    for name, content in FILES.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    command = real_r._probe_args(args, SimpleNamespace(path=tmp_path), tmp_path, FILES[w_channel.TARGET],
+                                 proposal=PROPOSAL, e3=True, channel_dir=tmp_path)
+    provider_args = codex_probe._parser().parse_args(command[4:])
+    assert command[3] == codex_probe.__name__
+    assert provider_args.e3_stale and provider_args.empty_base_instructions and not provider_args.w_submit
+    assert codex_probe._w_proposal(provider_args, codex_probe._snapshot_options(provider_args)) == PROPOSAL
+
+
+@pytest.mark.parametrize(("harness", "budget"), [("opencode", 190), ("codex", 300)])
+def test_e3_main_passes_harness_budget(tmp_path, monkeypatch, harness, budget):
+    now = time.monotonic()
+    monkeypatch.setattr(real_r, "_validate", lambda *args, **kwargs: None)
+
+    def run(args, evidence, result, root, received, deadline, **flags):
+        assert flags["e3"] and args.harness == harness
+        assert now <= deadline - budget <= time.monotonic()
+        result.update(verdict="PASS", reason="offline_mock")
+
+    monkeypatch.setattr(real_r, "_run", run)
+    assert real_e3.main(["--evidence-dir", str(tmp_path / "run"), "--harness", harness]) == 0
 
 
 def test_tree_fingerprint_detects_addition_and_binary_changes(tmp_path):
@@ -339,7 +379,8 @@ def test_tree_fingerprint_detects_addition_and_binary_changes(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["conflict", "unexpected-success", "state-write", "timeout"])
-def test_e3_runner_hands_off_exact_cli_argv_and_replays_once(tmp_path, mode):
+@pytest.mark.parametrize("harness", ["opencode", "codex"])
+def test_e3_runner_hands_off_exact_cli_argv_and_replays_once(tmp_path, mode, harness):
     workspace, edits, exports, evidence_dir = (tmp_path / name for name in ("ws", "edits", "exports", "evidence"))
     a_tree, b_tree = exports / "A", exports / "B"
     for directory in (workspace, edits, a_tree, b_tree, evidence_dir / "provider"):
@@ -373,11 +414,14 @@ def test_e3_runner_hands_off_exact_cli_argv_and_replays_once(tmp_path, mode):
         fields = {"exit_code": 0} if mode == "unexpected-success" else {"timed_out": mode == "timeout"}
         return SimpleNamespace(**(CLI | fields))
 
-    def invoke(argv, _deadline, *, cwd, label, on_poll):
+    def invoke(argv, probe_limit, *, cwd, label, on_poll):
         assert cwd == ri.REPO and label == "provider"
-        args = probe._parser().parse_args(argv[4:])
-        snapshot = probe._snapshot_options(args)
-        proposal = probe._w_options(args, snapshot)
+        assert time.monotonic() + (19 if harness == "codex" else 14) < probe_limit
+        module = codex_probe if harness == "codex" else probe
+        args = module._parser().parse_args(argv[4:])
+        snapshot = module._snapshot_options(args)
+        options = codex_probe._w_proposal if harness == "codex" else probe._w_options
+        proposal = options(args, snapshot)
         packet = w_channel.envelope(proposal, w_channel.read_result(snapshot["files"][w_channel.TARGET]))
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
             sock.settimeout(1)
@@ -392,8 +436,9 @@ def test_e3_runner_hands_off_exact_cli_argv_and_replays_once(tmp_path, mode):
         (evidence_dir / "provider" / "RESULT.json").write_bytes(ri._json(probe_result))
         return SimpleNamespace(error=None, timed_out=False, signal=None, exit_code=0)
 
-    roles = {name: value for role in real_r.ROLES for name, value in ((role, f"/mock/{role}"), (role + "_sha256", "a" * 64))}
-    args = SimpleNamespace(**roles, harness="opencode", probe_deadline=8, ctx_size=8192, threads=12, max_tokens=512)
+    roles = {name: value for role in (*real_r.ROLES, "codex")
+             for name, value in ((role, f"/mock/{role}"), (role + "_sha256", "a" * 64))}
+    args = SimpleNamespace(**roles, harness=harness, probe_deadline=8, ctx_size=8192, threads=12, max_tokens=512)
     evidence = SimpleNamespace(path=evidence_dir, publish=lambda *a, **kw: None)
     real_e3.run_case(args, evidence, result, tmp_path, [], time.monotonic() + 60,
                      invoke=invoke, command=command, version=version, prefix=prefix, workspace=workspace,
