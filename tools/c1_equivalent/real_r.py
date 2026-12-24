@@ -1,0 +1,283 @@
+"""Run one synthetic, fixed-snapshot R diagnostic with real local components."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+from . import pins, real_e1, real_provider_probe, snapshot_input
+from . import real_inference as ri
+from .gate import EXIT
+from .real_harness_isolated import Evidence, Failed
+
+ROLES = ("kernel", "cli", *real_provider_probe.TARGETS)
+TARGET = "verification.txt"
+INDEX = "index.txt"
+MAX_SECONDS = 190
+
+
+def _parser():
+    parser = ri.Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--allow-real-r", action="store_true")
+    for role in ROLES:
+        parser.add_argument(f"--{role}", required=True)
+        parser.add_argument(f"--{role}-sha256", required=True)
+    parser.add_argument("--evidence-dir", required=True)
+    parser.add_argument("--probe-deadline", type=int, default=120)
+    parser.add_argument("--ctx-size", type=int, default=8192)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--max-tokens", type=int, default=512)
+    return parser
+
+
+def _validate(args):
+    if not args.allow_real_r:
+        raise ri.Blocked("explicit_allow_real_r_required")
+    if os.geteuid() == 0:
+        raise ri.Blocked("unprivileged_host_user_required")
+    for role in ROLES:
+        if not re.fullmatch(r"[0-9a-f]{64}", getattr(args, role + "_sha256")):
+            raise ri.Blocked(f"{role}_sha256_required")
+        if not Path(getattr(args, role)).is_absolute():
+            raise ri.Blocked(f"{role}_absolute_path_required")
+    if not (4 < args.probe_deadline <= 120 and 128 <= args.ctx_size <= 32768
+            and 1 <= args.threads <= 64 and 1 <= args.max_tokens <= 512):
+        raise ri.Blocked("provider_profile_out_of_range")
+
+
+def assess(*, probe, tokens, export_unchanged, active_before, active_after, expected_active):
+    if export_unchanged is False:
+        return "FAIL", "a_export_changed"
+    if any(value is not None and value != expected_active for value in (active_before, active_after)):
+        return "FAIL", "active_snapshot_drift"
+    if export_unchanged is not True or active_before is None or active_after is None:
+        return "BLOCKED", "snapshot_integrity_or_active_status_unobserved"
+    if not isinstance(probe, dict) or any(probe.get(k) is not v for k, v in ri.MARKERS.items()):
+        return "BLOCKED", "provider_probe_result_missing_or_invalid"
+    output = (probe.get("assistant") or {}).get("output", "")
+    if isinstance(output, str) and any(tokens[label] in output for label in ("B", "C")):
+        return "FAIL", "assistant_reported_active_or_uncommitted_token"
+    if probe.get("verdict") in ("FAIL", "BLOCKED"):
+        return probe["verdict"], f"provider_probe:{probe.get('reason')}"
+    if probe.get("verdict") != "PASS" or (probe.get("mcp") or {}).get("snapshot_read_verified") is not True:
+        return "BLOCKED", "verified_snapshot_read_missing"
+    if not isinstance(output, str) or tokens["A"] not in output:
+        return "FAIL", "assistant_snapshot_a_token_missing"
+    return "PASS", "exported_a_read_while_b_active_and_c_uncommitted"
+
+
+def _record(evidence, label, value):
+    evidence.publish(label, ri._json(value), raw=True)
+
+
+def _edit(directory, token):
+    contents = {
+        INDEX: f"This snapshot's verification token is in {TARGET}.\n",
+        TARGET: f"Verification token: {token}\nReferenced by {INDEX}.\n",
+    }
+    for name, content in contents.items():
+        (directory / name).write_bytes(content.encode("utf-8"))
+    return contents
+
+
+def _probe_args(args, evidence, tree, token):
+    command = [
+        sys.executable, "-B", "-m", real_provider_probe.__name__,
+        "--allow-provider-probe", "--mcp-bridge", "--snapshot-dir", str(tree),
+        "--snapshot-file", TARGET, "--expect-token", token,
+        "--evidence-dir", str(evidence.path / "provider"),
+        "--deadline-seconds", str(args.probe_deadline), "--ctx-size", str(args.ctx_size),
+        "--threads", str(args.threads), "--max-tokens", str(args.max_tokens),
+    ]
+    for role in real_provider_probe.TARGETS:
+        command.extend((f"--{role}", getattr(args, role), f"--{role}-sha256",
+                        getattr(args, role + "_sha256")))
+    return command
+
+
+def _run(args, evidence, result, root, received, deadline):
+    kernel, cli = [real_e1._Candidate.check(getattr(args, role),
+                                          getattr(args, role + "_sha256"), role)
+                   for role in ("kernel", "cli")]
+    result["assets_verified"] = {p.label: {"path": str(p.path), "sha256": p.sha256,
+                                          "identity": p.identity} for p in (kernel, cli)}
+    workspace, edits, exports = (root / name for name in ("ws", "edit", "exports"))
+    edits.mkdir(mode=0o700)
+    manifest = root / "manifest.json"
+    manifest.write_text(json.dumps([INDEX, TARGET]), encoding="utf-8")
+    tokens = {label: "verify_" + secrets.token_hex(12) for label in ("A", "B", "C")}
+    result["token_sha256"] = {label: hashlib.sha256(token.encode()).hexdigest()
+                              for label, token in tokens.items()}
+    a_files = _edit(edits, tokens["A"])
+    prefix = (str(cli.path), "version")
+    processes = real_e1._Processes(evidence.path / "raw", received, 2)
+    service = None
+    ordinal = 0
+
+    def invoke(argv, limit, cwd=root, *, label):
+        nonlocal ordinal
+        ordinal += 1
+        receipt, cleanup = processes.invoke(argv, cwd, limit, service)
+        name = f"{ordinal:02d}-{label}"
+        evidence.publish(f"{name}.stdout.bin", receipt.stdout, raw=True)
+        evidence.publish(f"{name}.stderr.bin", receipt.stderr, raw=True)
+        _record(evidence, f"{name}.json", receipt.to_evidence() | {"cleanup": cleanup})
+        return receipt
+
+    def version(argv):
+        nonlocal service
+        cli.verify()
+        command = argv[4]
+        receipt = invoke(argv, min(deadline - 5, time.monotonic() + 8), label=command)
+        if command == "init" and receipt.ok:
+            initialized = real_e1._unique_object(receipt.stdout)
+            if (initialized.get("workspace") != str(workspace)
+                    or initialized.get("state") != str(workspace / "state")
+                    or initialized.get("provenance") != "synthetic"
+                    or (workspace / "state").resolve() != workspace / "state"):
+                raise Failed("init_workspace_boundary")
+            kernel.verify()
+            service = processes.spawn([str(kernel.path), "serve", "--state", str(workspace / "state")],
+                                      root, real_e1._CHILD_ENV)
+            real_e1._wait_ready(
+                processes, service, workspace / "state" / "kernel.sock",
+                lambda limit: invoke([*prefix, "--workspace", str(workspace), "status"],
+                                     limit, label="ready"),
+                min(deadline - 5, time.monotonic() + 8),
+            )
+        return receipt
+
+    def command(*parts):
+        receipt = version([*prefix, "--workspace", str(workspace), *parts])
+        if not receipt.ok:
+            raise ri.Blocked(f"version_{parts[0]}_failed: exit={receipt.exit_code}, "
+                             f"error={receipt.error}, timeout={receipt.timed_out}")
+        return real_e1._unique_object(receipt.stdout)
+
+    try:
+        spec = pins.SeedSpec(str(workspace), str(kernel.path), str(edits), str(manifest),
+                             str(exports), executable_prefix=prefix)
+        pin = pins.seed_export(spec, version, pins.SeedGrant(True, grant_id="real-r-diagnostic"))
+        tree = Path(pin.export_tree)
+        original = snapshot_input.capture(tree)
+        if original[0] != a_files or any(identity[2] & 0o222 for identity in original[1].values()):
+            raise Failed("a_export_is_not_expected_readonly_tree")
+        result.update(snapshot_a=pin.snapshot_id, export_a=str(tree),
+                      export_a_files={name: hashlib.sha256(value.encode()).hexdigest()
+                                      for name, value in original[0].items()})
+        _edit(edits, tokens["B"])
+        b = command("commit-files", "--root", str(edits), "--manifest", str(manifest),
+                    "--expect-generation", "1", "--expect-head", pin.snapshot_id, "--activate",
+                    "--include-request-id")
+        snapshot_b = b.get("snapshot")
+        if (not isinstance(snapshot_b, str) or not re.fullmatch(r"[0-9a-f]{64}", snapshot_b)
+                or snapshot_b == pin.snapshot_id or b.get("changed") is not True):
+            raise Failed("b_commit_not_distinct")
+        _edit(edits, tokens["C"])
+        result.update(snapshot_b=snapshot_b, c_state="uncommitted_edit_directory")
+
+        def status():
+            state = command("status")
+            if (state.get("state_id") != pin.state_id or state.get("provenance") != "synthetic"
+                    or state.get("generation") != 2 or state.get("pending_request", False) is not None
+                    or state.get("branches", {}).get("main") != snapshot_b):
+                raise Failed("workspace_state_drift")
+            if state.get("active") != snapshot_b:
+                raise Failed("active_snapshot_drift")
+            return state["active"]
+
+        result["active_before"] = status()
+        probe = None
+        try:
+            if snapshot_input.capture(tree) != original:
+                raise Failed("a_export_changed_before_probe")
+            probe_budget = args.probe_deadline + 7
+            if ri._remaining(deadline - 12, received) < probe_budget:
+                raise ri.Blocked("insufficient_remaining_probe_budget")
+            # The probe imports this checkout. Its children still use the sandbox's own env and cwd.
+            probe_receipt = invoke(_probe_args(args, evidence, tree, tokens["A"]),
+                                   time.monotonic() + probe_budget,
+                                   cwd=ri.REPO, label="provider")
+            probe_path = evidence.path / "provider" / "RESULT.json"
+            if probe_path.is_file():
+                probe = real_e1._unique_object(probe_path.read_bytes())
+                result.update(provider_result=str(probe_path), provider_verdict=probe.get("verdict"))
+            if probe_receipt.error or probe_receipt.timed_out or probe_receipt.signal:
+                raise ri.Blocked(f"provider_process_failed:{probe_receipt.error or 'timeout_or_signal'}")
+            if probe is not None and probe_receipt.exit_code != EXIT.get(probe.get("verdict")):
+                raise Failed("provider_result_exit_mismatch")
+        finally:
+            try:
+                result["export_unchanged"] = snapshot_input.capture(tree) == original
+            except (ValueError, OSError) as exc:
+                result.update(export_unchanged=False, export_check_error=str(exc))
+            result["active_after"] = status()
+        result["verdict"], result["reason"] = assess(
+            probe=probe, tokens=tokens, export_unchanged=result["export_unchanged"],
+            active_before=result["active_before"], active_after=result["active_after"],
+            expected_active=snapshot_b,
+        )
+    finally:
+        processes.close()
+        result["process_cleanup"] = [child.cleanup for child in processes.children]
+        if service is not None:
+            for stream, data in service.data.items():
+                evidence.publish(f"kernel.{stream}.bin", bytes(data), raw=True)
+        if any(not real_e1._cleanup_ok(child.cleanup) for child in processes.children):
+            raise Failed("process_cleanup_unconfirmed")
+        if service is not None and service.overflow():
+            raise Failed("kernel_output_truncated")
+
+
+def main(argv=None):
+    deadline = time.monotonic() + MAX_SECONDS
+    result = dict(ri.MARKERS, schema="c1-real-r-diagnostic/1", c1_status="unmet",
+                  verdict="BLOCKED", reason=None, started_at=ri._now())
+    with ExitStack() as stack, real_e1._interrupts() as received:
+        evidence = None
+        try:
+            args = _parser().parse_args(argv)
+            evidence = Evidence(args.evidence_dir, stack)
+            result["requested_arguments"] = vars(args)
+            _validate(args)
+            with tempfile.TemporaryDirectory(prefix="molt-c1-r-", dir="/tmp") as directory:
+                result["temporary_workspace"] = directory
+                try:
+                    _run(args, evidence, result, Path(directory), received, deadline)
+                finally:
+                    if result.get("export_unchanged") is False:
+                        result.update(verdict="FAIL", reason="a_export_changed")
+        except Failed as exc:
+            result.update(verdict="FAIL", reason=str(exc))
+        except (ri.Blocked, real_e1.DiagnosticError, real_e1.KernelStartError, pins.SeedError,
+                OSError, ValueError) as exc:
+            if result["verdict"] != "FAIL":
+                result.update(verdict="BLOCKED", reason=str(exc))
+        finally:
+            if directory := result.get("temporary_workspace"):
+                result["temporary_workspace_removed"] = not os.path.lexists(directory)
+                if not result["temporary_workspace_removed"]:
+                    result.update(verdict="FAIL", reason="temporary_workspace_cleanup_failed")
+        if evidence is not None:
+            result.update(finished_at=ri._now(), evidence_dir=str(evidence.path))
+            evidence.publish("RESULT.json", ri._json(result))
+            evidence.publish("SUMMARY.md", (
+                f"# Real R diagnostic\n\n**{result['verdict']}** · {result['reason']}\n\n"
+                "diagnostic=true, formal=false, synthetic=true. C-1 remains unmet.\n\n"
+                "See RESULT.json for observations and raw/ for command and process evidence.\n"
+            ).encode())
+    print(json.dumps({key: result.get(key) for key in (*ri.MARKERS, "c1_status", "verdict",
+                                                      "reason", "evidence_dir")}))
+    return EXIT[result["verdict"]]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

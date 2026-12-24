@@ -30,13 +30,14 @@ from ._isolated_harness_worker import (
 from ._isolated_inference_worker import ProbeError, alive, emit, preliminary, remaining
 
 PROMPT = "Reply with exactly: OK"
-VERSION = "2.6.4"
+VERSIONS = ("2.6.4", "2.6.7")
 MAX_HEALTH = 48
 MAX_MESSAGES = 8
 
 
 def version_matches(raw):
-    return raw.strip() in {VERSION.encode(), f"opencode v{VERSION}".encode()}
+    value = raw.strip()
+    return any(value in {version.encode(), f"opencode v{version}".encode()} for version in VERSIONS)
 
 
 class Services:
@@ -77,11 +78,14 @@ class Services:
                 continue
             fds = set()
             directory = Path(f"/proc/{service.proc.pid}/fd")
-            for entry in directory.iterdir():
-                try:
-                    fds.add(os.readlink(entry))
-                except FileNotFoundError:
-                    continue
+            try:
+                for entry in directory.iterdir():
+                    try:
+                        fds.add(os.readlink(entry))
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                pass
             owned[self.config["ports"][name]] = fds
         ready = set()
         for row in _listeners():
@@ -324,6 +328,32 @@ def terminal(rows, prompt_id, model, *, mcp_bridge=False):
     return True
 
 
+def session_input(mcp_bridge, snapshot=None):
+    permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
+    prompt = PROMPT
+    if mcp_bridge:
+        from . import mcp_stdio as mcp
+
+        permissions.append({"action": mcp.TOOL, "resource": "*", "effect": "allow"})
+        prompt = (
+            f"Call the {mcp.TOOL} MCP tool now with arguments {{}} to list the files in "
+            "the diagnostic workspace. Use the actual tool. Then report the filename it returned."
+        )
+    if snapshot is not None:
+        from . import snapshot_input
+
+        target = snapshot["target"]
+        snapshot_input.checked_path(target)
+        read_tool = "c1_bridge_read_file"
+        permissions.append({"action": read_tool, "resource": "*", "effect": "allow"})
+        prompt = (
+            f"Call {mcp.TOOL} with empty arguments to list the snapshot files. "
+            f"Then call {read_tool} with the path {json.dumps(target)}. "
+            "Report the verification token found in that file. Use both actual MCP tools."
+        )
+    return permissions, prompt
+
+
 def flow(services, server, opencode):
     config = services.config
     for attempt in range(MAX_HEALTH):
@@ -351,17 +381,9 @@ def flow(services, server, opencode):
     services.secret_token = token
     opencode.authorize(token)
     mcp_bridge = config.get("mcp_bridge", False)
-    permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
-    prompt = PROMPT
     if mcp_bridge:
-        from . import mcp_stdio as mcp
-
         opencode.call("mcp-status", "GET", "/api/mcp")
-        permissions.append({"action": mcp.TOOL, "resource": "*", "effect": "allow"})
-        prompt = (
-            f"Call the {mcp.TOOL} MCP tool now with arguments {{}} to list the files in "
-            "the diagnostic workspace. Use the actual tool. Then report the filename it returned."
-        )
+    permissions, prompt = session_input(mcp_bridge, config.get("snapshot"))
     model = {"providerID": "local", "id": config["alias"]}
     session = payload(
         "session",
@@ -409,7 +431,18 @@ def flow(services, server, opencode):
     raise ProbeError("assistant_terminal_message_missing")
 
 
-def setup_mcp():
+def write_snapshot(files_root, snapshot):
+    from . import snapshot_input
+
+    validated = snapshot_input.worker_input(snapshot["files"], snapshot["target"])
+    for name, content in validated["files"].items():
+        path = files_root.joinpath(*snapshot_input.checked_path(name))
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(content.encode("utf-8"))
+
+
+def setup_mcp(snapshot=None):
     from . import mcp_stdio as mcp
 
     workspace = Path(mcp.WORKSPACE)
@@ -430,10 +463,15 @@ def setup_mcp():
     files = workspace / "files"
     files.mkdir(mode=0o700)
     Path(mcp.STATE).mkdir(mode=0o700)
-    for name, content in mcp.FIXTURE.items():
-        with (files / name).open("x", encoding="utf-8") as stream:
-            stream.write(content)
-    emit("mcp_setup", facts={"workspace_mount": mount, "fixtures": mcp.FIXTURE,
+    if snapshot is None:
+        for name, content in mcp.FIXTURE.items():
+            with (files / name).open("x", encoding="utf-8") as stream:
+                stream.write(content)
+        facts = {"fixtures": mcp.FIXTURE}
+    else:
+        write_snapshot(files, snapshot)
+        facts = {"snapshot_files": sorted(snapshot["files"]), "target": snapshot["target"]}
+    emit("mcp_setup", facts={"workspace_mount": mount, **facts,
                              "python": sys.executable, "python_version": sys.version})
 
 
@@ -479,7 +517,7 @@ def main(config):
             os.umask(0o077)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             if config.get("mcp_bridge"):
-                setup_mcp()
+                setup_mcp(config.get("snapshot"))
             with Path(config["env"]["OPENCODE_CONFIG"]).open("xb") as stream:
                 stream.write(config["provider_config"].encode())
             services.version()

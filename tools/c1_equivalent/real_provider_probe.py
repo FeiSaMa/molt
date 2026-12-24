@@ -13,9 +13,10 @@ import stat
 import subprocess
 import time
 from contextlib import ExitStack
+from pathlib import Path
 
 from . import http_transport as http
-from . import isolation, tool_receiver
+from . import isolation, snapshot_input, tool_receiver
 from . import local_inference as li
 from . import mcp_stdio as mcp
 from . import provider_config as pc
@@ -44,6 +45,7 @@ MCP_BUNDLE = (
     "tools/c1_equivalent/mcp_stdio.py",
     "tools/c1_equivalent/mcp_server.py",
     "tools/c1_equivalent/provider_config.py",
+    "tools/c1_equivalent/snapshot_input.py",
     "adapters/c1_equivalent/bridge.py",
 )
 CLEANUP_RESERVE = 4.0
@@ -79,6 +81,23 @@ def _bridge_fd(stack):
     return fd, identity, hashlib.sha256(payload).hexdigest()
 
 
+def _snapshot_options(args):
+    options = (args.snapshot_dir, args.snapshot_file, args.expect_token)
+    if all(value is None for value in options):
+        return None
+    if not args.mcp_bridge or not all(options):
+        raise ri.Blocked("snapshot_requires_mcp_bridge_directory_file_and_token")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", args.expect_token):
+        raise ri.Blocked("snapshot_token_invalid")
+    files, _ = snapshot_input.capture(Path(args.snapshot_dir))
+    config = snapshot_input.worker_input(files, args.snapshot_file)
+    if (files[args.snapshot_file].count(args.expect_token) != 1
+            or sum(content.count(args.expect_token) for content in files.values()) != 1
+            or any(args.expect_token in path for path in files)):
+        raise ri.Blocked("snapshot_token_not_unique_in_target")
+    return config
+
+
 def _prepare(args, stack, evidence, result, raw, deadline, received):
     if not args.allow_provider_probe:
         raise ri.Blocked("explicit_allow_provider_probe_required")
@@ -99,6 +118,7 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
         and 1 <= args.max_tokens <= 512
     ):
         raise ri.Blocked("profile_out_of_range")
+    snapshot = _snapshot_options(args)
     assets = result.setdefault("assets", {})
     pins = {}
     for role in TARGETS:
@@ -196,6 +216,8 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
     }
     if bridge:
         config["mcp_bridge"] = True
+    if snapshot is not None:
+        config["snapshot"] = snapshot
     argv = harness._command(
         config,
         opencode,
@@ -306,12 +328,14 @@ def _check_wire(requests, responses, raw):
             raise Failed(f"http_response_evidence_mismatch:{label}")
 
 
-def _mcp_facts(raw, result):
+def _mcp_facts(raw, result, snapshot=None):
     facts = {
         "initialize": "BLOCKED", "tools_list": "BLOCKED", "tools": [],
         "tool_call": "BLOCKED", "calls": [], "processes": [],
         "reason": "mcp_bridge_not_observed",
     }
+    files = snapshot["files"] if snapshot is not None else mcp.FIXTURE
+    list_ok = read_ok = False
     sid = result.get("session", {}).get("session_id")
     opcode_pid = next((row["pid"] for row in result.get("events", {}).get("process", [])
                        if row["role"] == "opencode"), None)
@@ -375,16 +399,32 @@ def _mcp_facts(raw, result):
                         "arguments": params["arguments"], "call_receipt": call.to_dict(),
                         "reply_receipt": reply.to_dict(), "result": payload, "error": frame.get("error"),
                     })
-                    expected = {"tool": "list_files", "path": ".", "files": sorted(mcp.FIXTURE),
-                                "count": len(mcp.FIXTURE)}
+                    expected = {"tool": "list_files", "path": ".", "files": sorted(files),
+                                "count": len(files)}
                     if (params["name"] == "list_files" and payload.get("isError") is False
                             and payload.get("structuredContent") == expected
                             and json.loads(payload["content"][0]["text"]) == expected):
-                        facts["tool_call"] = "PASS"
+                        list_ok = True
+                    if snapshot is not None and params["name"] == "read_file":
+                        path = snapshot["target"]
+                        content = files[path]
+                        data = content.encode("utf-8")
+                        expected_read = {"tool": "read_file", "path": path, "content": content,
+                                         "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                        if (params["arguments"].get("path") == path
+                                and payload.get("isError") is False
+                                and payload.get("structuredContent") == expected_read
+                                and json.loads(payload["content"][0]["text"]) == expected_read):
+                            read_ok = True
         except (ValueError, TypeError, KeyError, IndexError, AttributeError,
                 tool_receiver.ReceiverError) as exc:
             facts.update(tool_call="BLOCKED", reason=f"mcp_trace_invalid:{exc}")
             return facts
+    if list_ok and (snapshot is None or read_ok):
+        facts["tool_call"] = "PASS"
+    if snapshot is not None:
+        facts["snapshot_list_verified"] = list_ok
+        facts["snapshot_read_verified"] = read_ok
     facts["reason"] = (
         None if facts["tool_call"] == "PASS" else
         "mcp_tool_call_or_expected_reply_not_observed" if facts["tools_list"] == "PASS" else
@@ -394,9 +434,9 @@ def _mcp_facts(raw, result):
     return facts
 
 
-def _assess(config, raw, result, issue):
+def _assess(config, raw, result, issue, *, expect_token=None):
     if config.get("mcp_bridge"):
-        result["mcp"] = _mcp_facts(raw, result)
+        result["mcp"] = _mcp_facts(raw, result, config.get("snapshot"))
     _check_cleanup(result, raw)
     if issue is not None:
         raise ri.Blocked(str(issue))
@@ -440,6 +480,10 @@ def _assess(config, raw, result, issue):
         raise Failed("assistant_evidence_missing_or_invalid")
     if config.get("mcp_bridge") and result["mcp"]["tool_call"] != "PASS":
         raise ri.Blocked(result["mcp"]["reason"])
+    if config.get("snapshot") is not None and (
+        not expect_token or expect_token not in result["assistant"]["output"]
+    ):
+        raise Failed("snapshot_assistant_token_missing")
 
 
 def _run(args, stack, evidence, result, raw, received, started):
@@ -473,7 +517,7 @@ def _run(args, stack, evidence, result, raw, received, started):
     for role, (fd, identity) in pins.items():
         if ri._identity(os.fstat(fd)) != identity:
             raise Failed(f"{role}_changed_during_run")
-    _assess(config, raw, result, issue)
+    _assess(config, raw, result, issue, expect_token=args.expect_token)
     ri._remaining(started + args.deadline_seconds, received)
 
 
@@ -481,6 +525,9 @@ def _parser():
     parser = ri.Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--allow-provider-probe", action="store_true")
     parser.add_argument("--mcp-bridge", action="store_true", help="Enable the read-only MCP diagnostic")
+    parser.add_argument("--snapshot-dir")
+    parser.add_argument("--snapshot-file", help="Relative file to read from the exported tree")
+    parser.add_argument("--expect-token", help="Host-side assertion only")
     for role in TARGETS:
         parser.add_argument(f"--{role}", required=True)
         parser.add_argument(f"--{role}-sha256")
