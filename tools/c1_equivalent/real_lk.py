@@ -1,4 +1,4 @@
-"""Observe a dropped local commit receipt in one synthetic OpenCode diagnostic."""
+"""Observe a dropped local commit receipt in one synthetic OpenCode or Codex diagnostic."""
 
 from __future__ import annotations
 

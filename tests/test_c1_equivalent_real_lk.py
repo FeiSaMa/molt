@@ -244,7 +244,7 @@ def test_real_lk_entry_requires_grant_and_pins(tmp_path, monkeypatch):
         argv.extend((f"--{role}", f"/{role}", f"--{role}-sha256", "a" * 64))
     args = real_r._parser(lk=True).parse_args(argv)
     real_r._validate(args, lk=True)
-    for change, reason in (({"harness": "codex"}, "lk_requires_opencode_only"),
+    for change, reason in (({"empty_base_instructions": True}, "codex_options_require_codex_harness"),
                            ({"server_sha256": "invalid"}, "server_sha256_required"),
                            ({"opencode": "relative"}, "opencode_absolute_path_required"),
                            ({"probe_deadline": 121}, "provider_profile_out_of_range")):
@@ -254,6 +254,43 @@ def test_real_lk_entry_requires_grant_and_pins(tmp_path, monkeypatch):
                                  proposal=PROPOSAL, lk=True, channel_dir=tmp_path / "channel")
     assert pc.LK_OPTION in command and "--expect-token" in command and pc.W_OPTION not in command
     assert json.loads(command[command.index("--w-proposal-json") + 1]) == PROPOSAL
+
+
+def test_real_codex_lk_options_and_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setattr(real_r.os, "geteuid", lambda: 1000)
+    argv = ["--allow-real-lk", "--evidence-dir", str(tmp_path / "codex"), "--harness", "codex",
+            "--empty-base-instructions", "--probe-deadline", "240", "--max-tokens", "1536"]
+    for role in ("kernel", "cli", "server", "model", "codex"):
+        argv.extend((f"--{role}", f"/{role}", f"--{role}-sha256", "a" * 64))
+    args = real_r._parser(lk=True).parse_args(argv)
+    real_r._validate(args, lk=True)
+    for change, reason in (
+        ({"empty_base_instructions": False}, "codex_lk_requires_empty_base_instructions"),
+        ({"probe_deadline": 241}, "provider_profile_out_of_range"),
+        ({"ctx_size": 8191}, "provider_profile_out_of_range"),
+        ({"max_tokens": 1537}, "provider_profile_out_of_range"),
+        ({"codex_sha256": None}, "codex_sha256_required"),
+    ):
+        with pytest.raises(ri.Blocked, match=reason):
+            real_r._validate(SimpleNamespace(**(vars(args) | change)), lk=True)
+    command = real_r._probe_args(args, SimpleNamespace(path=tmp_path), tmp_path / "tree", "secret-token",
+                                 proposal=PROPOSAL, lk=True, channel_dir=tmp_path / "channel")
+    assert command[3] == "tools.c1_equivalent.real_codex_provider_probe"
+    assert {pc.LK_OPTION, "--empty-base-instructions", "--mcp-bridge", "--w-channel-dir"} <= set(command)
+    assert not {"--expect-token", "secret-token", pc.W_OPTION, pc.E3_OPTION}.intersection(command)
+    assert json.loads(command[command.index("--w-proposal-json") + 1]) == PROPOSAL
+
+    def fail_after_setup(args, evidence, result, root, received, deadline, **mode):
+        assert args.harness == "codex" and mode["lk"] is True
+        assert 290 < deadline - time.monotonic() <= 300
+        (root / "synthetic").touch()
+        raise ri.Blocked("test_provider_unavailable")
+
+    monkeypatch.setattr(real_r, "_run", fail_after_setup)
+    assert real_lk.main(argv) == EXIT["BLOCKED"]
+    result = json.loads((tmp_path / "codex" / "RESULT.json").read_bytes())
+    assert result["reason"] == "test_provider_unavailable"
+    assert result["temporary_workspace_removed"] is True and not os.path.lexists(result["temporary_workspace"])
 
 
 def test_real_lk_verdict_requires_both_independent_commit_and_native_unknown():

@@ -186,7 +186,7 @@ def _w_options(args, snapshot):
         packet = w_channel.envelope(proposal, w_channel.read_result(snapshot["files"][w_channel.TARGET]))
         if len(w_channel.encode(packet)) > w_channel.LIMIT // 2:
             raise ValueError("w_proposal_too_large")
-        if args.expect_token in w_channel.encode(proposal).decode("ascii"):
+        if args.expect_token is not None and args.expect_token in w_channel.encode(proposal).decode("ascii"):
             raise ValueError("w_proposal_contains_read_token")
         return proposal
     except (ValueError, bridge_args.BridgeError) as exc:

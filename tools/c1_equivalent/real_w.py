@@ -53,8 +53,11 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
     # Avoid disclosing the live B token in the model prompt. Replace that file
     # explicitly as part of the complete new tree.
     w_files[real_r.TARGET] = "Synthetic W verification content.\n"
+    request_id = "lk-" + secrets.token_hex(4) if lk and args.harness == "codex" else (
+        "w-proposal-" + secrets.token_hex(12)
+    )
     proposal = w_channel.proposal_args({
-        "request_id": "w-proposal-" + secrets.token_hex(12), "branch": "main",
+        "request_id": request_id, "branch": "main",
         "expect_generation": 2, "expect_head": b_head,
         "files": [{"path": name, "content": data} for name, data in sorted(w_files.items())],
     })
@@ -143,6 +146,11 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
                               host_channel_mounted=(probe or {}).get("host_channel_mounted"),
                               submit_calls=((probe or {}).get("mcp") or {}).get("submit_calls"),
                               assistant_unknown_verified=(probe or {}).get("assistant_unknown_verified"))
+                if args.harness == "codex":
+                    result["mcp"] = dict((probe or {}).get("mcp") or {},
+                                         authorization_count=caller.authorizations,
+                                         provider_proposal_count=caller.attempts,
+                                         cli_dispatch_count=result["cli_dispatch_count"])
             real_r._record(evidence, "w-host.json", {"proposal": proposal, "host_receipt": caller.receipt,
                                                    "authorization_count": caller.authorizations})
             result["export_unchanged"] = snapshot_input.capture(tree) == original
