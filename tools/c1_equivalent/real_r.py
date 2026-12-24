@@ -50,7 +50,8 @@ def _parser(*, e2=False, w=False):
     parser.add_argument("--ctx-size", type=int, default=8192)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=512)
-    parser.add_argument("--harness", choices=("opencode",) if w else ("opencode", "codex"), default="opencode")
+    parser.add_argument("--harness", choices=("opencode", "codex"), default="opencode")
+    parser.add_argument("--empty-base-instructions", action="store_true")
     return parser
 
 
@@ -70,10 +71,13 @@ def _validate(args, *, e2=False, w=False):
             raise ri.Blocked(f"{role}_sha256_required")
         if not isinstance(path, str) or not Path(path).is_absolute():
             raise ri.Blocked(f"{role}_absolute_path_required")
-    limit = 150 if harness_name == "codex" else 120
+    limit = (240 if (w and harness_name == "codex") else 150) if harness_name == "codex" else 120
     min_ctx = 8192 if harness_name == "codex" else 128
+    max_tokens = 1536 if (w and harness_name == "codex") else 512
+    if w and harness_name == "codex" and not args.empty_base_instructions:
+        raise ri.Blocked("codex_w_requires_empty_base_instructions")
     if not (4 < args.probe_deadline <= limit and min_ctx <= args.ctx_size <= 32768
-            and 1 <= args.threads <= 64 and 1 <= args.max_tokens <= 512):
+            and 1 <= args.threads <= 64 and 1 <= args.max_tokens <= max_tokens):
         raise ri.Blocked("provider_profile_out_of_range")
 
 
@@ -143,7 +147,7 @@ def _edit(directory, token):
     return contents
 
 
-def _probe_args(args, evidence, tree, token, *, proposal=None):
+def _probe_args(args, evidence, tree, token, *, proposal=None, w=False, channel_dir=None):
     module = real_codex_provider_probe if args.harness == "codex" else real_provider_probe
     target_roles = module.TARGETS
     command = [
@@ -152,7 +156,10 @@ def _probe_args(args, evidence, tree, token, *, proposal=None):
         "--mcp-bridge", "--snapshot-dir", str(tree),
         "--snapshot-file", TARGET,
     ]
-    if proposal is None:
+    if w:
+        command.extend(("--w-submit", "--w-channel-dir", str(channel_dir),
+                        "--w-proposal-json", json.dumps(proposal, sort_keys=True)))
+    elif proposal is None:
         command.extend(("--expect-token", token))
     else:
         command.extend(("--e2-submit-denial", "--proposal-json", json.dumps(proposal, sort_keys=True)))
@@ -367,7 +374,12 @@ def main(argv=None, *, e2=False, w=False):
         evidence = None
         try:
             args = _parser(e2=e2, w=w).parse_args(argv)
-            budget = (CODEX_E2_MAX_SECONDS if args.harness == "codex" else E2_MAX_SECONDS) if e2 else MAX_SECONDS
+            if w:
+                budget = 300 if args.harness == "codex" else MAX_SECONDS
+            elif e2:
+                budget = CODEX_E2_MAX_SECONDS if args.harness == "codex" else E2_MAX_SECONDS
+            else:
+                budget = MAX_SECONDS
             deadline = started + budget
             evidence = Evidence(args.evidence_dir, stack)
             result["requested_arguments"] = vars(args)

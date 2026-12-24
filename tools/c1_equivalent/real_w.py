@@ -62,7 +62,7 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
                   proposal_sha256=w_channel.digest(proposal), active_before=b_head)
     if snapshot_input.capture(tree) != original:
         raise Failed("a_export_changed_before_probe")
-    probe_budget = args.probe_deadline + 7
+    probe_budget = args.probe_deadline + (12 if args.harness == "codex" else 7)
     if ri._remaining(deadline - 17, received) < probe_budget:
         raise ri.Blocked("insufficient_remaining_probe_budget")
     probe_limit = time.monotonic() + probe_budget
@@ -113,10 +113,8 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
     channel = root / "w-channel"
     with ExitStack() as stack:
         listener = w_channel.Listener(channel, caller, stack)
-        argv = real_r._probe_args(args, evidence, tree, tokens["A"]) + [
-            "--w-submit", "--w-channel-dir", str(channel), "--w-proposal-json",
-            w_channel.encode(proposal).decode("ascii"),
-        ]
+        argv = real_r._probe_args(args, evidence, tree, tokens["A"], proposal=proposal,
+                                  w=True, channel_dir=channel)
         try:
             provider = invoke(argv, probe_limit, cwd=ri.REPO, label="provider", on_poll=listener.poll)
             probe_path = evidence.path / "provider" / "RESULT.json"
