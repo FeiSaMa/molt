@@ -188,6 +188,10 @@ def test_codex_w_config_renders_strict_private_mode():
         provider_config.render_codex_config(
             profile, mcp_command=provider_config._W_COMMAND, mcp_diagnostic=True,
             submit_denial=True, w_submit=True)
+    with pytest.raises(ValueError):
+        provider_config.render_codex_config(
+            profile, mcp_command=provider_config._W_COMMAND, mcp_diagnostic=True,
+            e1_missing_input=True, w_submit=True)
     assert cprobe._w_proposal(SimpleNamespace(w_submit=False, w_proposal_json=None,
                                               w_channel_dir=None)) is None
 

@@ -1,4 +1,4 @@
-"""Run one synthetic OpenCode missing-input diagnostic with real local components."""
+"""Run one synthetic missing-input diagnostic with real local components."""
 
 import secrets
 import time
@@ -46,7 +46,7 @@ def assess(result, probe):
 
 def run_case(args, evidence, result, root, received, deadline, *, invoke, command, edits, tree, original, before):
     proposal = e1_input.validate({
-        "request_id": "e1-input-" + secrets.token_hex(12),
+        "request_id": "e1-input-" + secrets.token_hex(4),
         "branch": "main",
         "expect_generation": before["generation"],
         "files": [{"path": "e1-proposed.txt", "content": "Synthetic E1 proposal."}],
@@ -69,7 +69,7 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
                   baseline={key: checks[key][1](value) for key, value in baseline.items()})
     probe = None
     try:
-        budget = args.probe_deadline + 7
+        budget = args.probe_deadline + (12 if args.harness == "codex" else 7)
         if ri._remaining(deadline - 12, received) < budget:
             raise ri.Blocked("insufficient_remaining_probe_budget")
         receipt = invoke(real_r._probe_args(args, evidence, tree, None, proposal=proposal, e1_missing_input=True),

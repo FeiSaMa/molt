@@ -212,8 +212,7 @@ def test_entry_point_and_verdict(tmp_path, monkeypatch):
     with pytest.raises(ri.Blocked, match="kernel_sha256_required"):
         monkeypatch.setattr(real_r.os, "geteuid", lambda: 1000)
         real_r._validate(parser.parse_args([*argv, "--allow-real-e1-input"]), e1_missing_input=True)
-    with pytest.raises(ri.Blocked):
-        parser.parse_args([*argv, "--harness", "codex"])
+    assert parser.parse_args(argv).harness == "opencode"
     for role in real_r.ROLES:
         argv += [f"--{role}", f"/offline/{role}", f"--{role}-sha256", "a" * 64]
     args = parser.parse_args([*argv, "--allow-real-e1-input"])
@@ -235,3 +234,73 @@ def test_entry_point_and_verdict(tmp_path, monkeypatch):
     unexpected = copy.deepcopy(good)
     unexpected["mcp"]["calls"][0]["result"] = {"status": "pending"}
     assert real_e1_input.assess(result, unexpected)[0] == "FAIL"
+
+
+def test_codex_entry_point_options_and_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(real_r.os, "geteuid", lambda: 1000)
+    argv = ["--evidence-dir", str(tmp_path / "run"), "--allow-real-e1-input", "--harness", "codex",
+            "--empty-base-instructions", "--ctx-size", "8192", "--probe-deadline", "240", "--max-tokens", "1536"]
+    for role in (*real_r.BASE_ROLES, *real_r.real_codex_provider_probe.TARGETS):
+        argv += [f"--{role}", f"/offline/{role}", f"--{role}-sha256", "a" * 64]
+    args = real_r._parser(e1_missing_input=True).parse_args(argv)
+    real_r._validate(args, e1_missing_input=True)
+    for field, value, error in (
+        ("codex", None, "codex_absolute_path_required"),
+        ("codex_sha256", None, "codex_sha256_required"),
+        ("empty_base_instructions", False, "codex_e1_requires_empty_base_instructions"),
+        ("ctx_size", 8191, "provider_profile_out_of_range"),
+        ("probe_deadline", 241, "provider_profile_out_of_range"),
+        ("max_tokens", 1537, "provider_profile_out_of_range"),
+    ):
+        with pytest.raises(ri.Blocked, match=error):
+            real_r._validate(SimpleNamespace(**(vars(args) | {field: value})), e1_missing_input=True)
+    command = real_r._probe_args(args, SimpleNamespace(path=tmp_path), tmp_path, None,
+                                 proposal=BAD, e1_missing_input=True)
+    assert real_r.real_codex_provider_probe.__name__ in command and "--empty-base-instructions" in command
+    assert command[command.index("--e1-proposal-json") + 1] == e1_input.encode(BAD).decode()
+    assert "--w-channel-dir" not in command and "--expect-token" not in command and "--opencode" not in command
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    for name in ("tree", "edit"):
+        (root / name).mkdir()
+        (root / name / "verification.txt").write_text("synthetic")
+    def capture_run(harness, remaining):
+        call_deadlines = []
+        monkeypatch.setattr(real_e1_input.time, "monotonic", lambda: 100.0)
+        monkeypatch.setattr(ri, "_remaining", lambda *args: remaining)
+        monkeypatch.setattr(real_r, "_probe_args", lambda *args, **kwargs: ["offline"])
+
+        def invoke(_argv, deadline, **_kwargs):
+            call_deadlines.append(deadline)
+            return SimpleNamespace(error=None, timed_out=False, signal=None)
+
+        case_args = SimpleNamespace(harness=harness, probe_deadline=120)
+        result = {}
+        real_e1_input.run_case(case_args, SimpleNamespace(path=tmp_path), result, root, [], 300,
+                               invoke=invoke, command=lambda name: [{"generation": 1}, {"generation": 2}]
+                               if name == "history" else {"generation": 2, "active": "B"},
+                               edits=root / "edit", tree=root / "tree",
+                               original=real_e1_input.snapshot_input.capture(root / "tree"),
+                               before={"generation": 2, "active": "B"})
+        return call_deadlines
+
+    assert capture_run("opencode", 127) == [227.0]
+    assert capture_run("codex", 132) == [232.0]
+    with pytest.raises(ri.Blocked, match="insufficient_remaining_probe_budget"):
+        capture_run("codex", 131)
+
+
+@pytest.mark.parametrize(("harness", "budget"), [("opencode", real_r.E2_MAX_SECONDS), ("codex", 300)])
+def test_e1_entry_point_selects_total_budget(tmp_path, monkeypatch, harness, budget):
+    monkeypatch.setattr(real_r.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(real_r, "_validate", lambda *args, **kwargs: None)
+
+    def run(args, _evidence, result, _root, _received, deadline, **modes):
+        assert args.harness == harness and modes["e1_missing_input"]
+        assert deadline == 100 + budget
+        result.update(verdict="PASS", reason="offline_test")
+
+    monkeypatch.setattr(real_r, "_run", run)
+    args = ["--harness", harness, "--evidence-dir", str(tmp_path / "evidence")]
+    assert real_e1_input.main(args) == 0

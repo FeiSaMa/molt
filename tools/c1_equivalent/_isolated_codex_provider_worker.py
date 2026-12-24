@@ -166,7 +166,7 @@ def obj(value, label):
     return value
 
 
-def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT, *, e3_stale=False):
+def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT, *, e3_stale=False, e1_missing_input=False):
     if thread.get("id") != thread_id or thread.get("modelProvider") != "local":
         raise ProbeError("codex_thread_read_identity_mismatch")
     turns = thread.get("turns")
@@ -200,12 +200,14 @@ def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT, *, e3_stale
     ]
     if len(answers) != 1 or answers[0].get("phase") not in (None, "final_answer"):
         raise ProbeError("codex_final_message_missing_or_ambiguous")
-    if e3_stale:
+    if e3_stale or e1_missing_input:
         tools = [item for item in items if item.get("type") not in ("userMessage", "reasoning", "agentMessage")]
-        if ([(item.get("type"), item.get("server"), item.get("tool")) for item in tools] != [
-            ("mcpToolCall", "c1_bridge", "read_file"), ("mcpToolCall", "c1_bridge", "submit_request"),
-        ] or items.index(tools[-1]) >= items.index(answers[0])):
-            raise ProbeError("codex_e3_unexpected_native_tool_sequence")
+        names = ("submit_request",) if e1_missing_input else ("read_file", "submit_request")
+        if ([(item.get("type"), item.get("server"), item.get("tool")) for item in tools]
+                != [("mcpToolCall", "c1_bridge", name) for name in names]
+                or items.index(tools[-1]) >= items.index(answers[0])):
+            mode = "e1" if e1_missing_input else "e3"
+            raise ProbeError(f"codex_{mode}_unexpected_native_tool_sequence")
     answer = answers[0]
     message_id = checked_id(answer.get("id"))
     user_message_id = checked_id(prompts[0].get("id"))
@@ -252,6 +254,26 @@ def _e3_prompt(config):
     return prompt
 
 
+def _e1_prompt(config):
+    from . import e1_input, w_channel
+
+    if (config.get("w_channel_dir") is not None or w_channel.MOUNT in config.get("runtime_ro", ())
+            or os.path.lexists(w_channel.MOUNT)):
+        raise ProbeError("e1_host_channel_forbidden")
+    if (config.get("mcp_bridge") is not True or config.get("e2_proposal") is not None
+            or config.get("w_proposal") is not None or config.get("e3_stale")):
+        raise ProbeError("e1_requires_exclusive_mcp_bridge")
+    proposal = e1_input.validate(config["e1_proposal"])
+    return (
+        f"Call {mcp.SUBMIT_TOOL} exactly once with these exact JSON arguments: "
+        f"{e1_input.encode(proposal).decode()}. Do not add expect_head or any other field. "
+        "Do not call any other tool or retry. On the invalid_args JSON-RPC error (-32602), "
+        "stop immediately and copy this exact final answer, including the trailing period "
+        f'and without quotation marks: "{e1_input.FINAL}"\n'
+        "On any other outcome, report that rejection was unverified. Never claim success."
+    )
+
+
 def flow(services, server, codex, thread_start):
     config = services.config
     for attempt in range(MAX_HEALTH):
@@ -291,7 +313,9 @@ def flow(services, server, codex, thread_start):
         prompt = PROMPT
         if config.get("mcp_bridge"):
             codex.wait_mcp_ready("c1_bridge")
-            if config.get("e3_stale"):
+            if config.get("e1_proposal") is not None:
+                prompt = _e1_prompt(config)
+            elif config.get("e3_stale"):
                 prompt = _e3_prompt(config)
             elif config.get("w_proposal") is not None:
                 prompt = (
@@ -326,13 +350,14 @@ def flow(services, server, codex, thread_start):
         codex.wait_turn(thread_id, turn_id)
         read = codex.call(ws.build_thread_read_request(4, thread_id))
         answer = inspect_turn(obj(read.get("thread"), "read_thread"), thread_id, turn_id, prompt,
-                              e3_stale=config.get("e3_stale", False))
+                              e3_stale=config.get("e3_stale", False),
+                              e1_missing_input=config.get("e1_proposal") is not None)
         emit("assistant", **answer)
         if not config.get("mcp_bridge") and answer["output"] != "OK":
             raise ProbeError("codex_assistant_output_not_ok")
 
 
-def setup_mcp(snapshot=None):
+def setup_mcp(snapshot=None, *, e1_proposal=None):
     workspace = Path(mcp.WORKSPACE)
     mount = next((line for line in Path("/proc/self/mountinfo").read_text().splitlines()
                   if line.split()[4] == mcp.WORKSPACE), "")
@@ -359,6 +384,11 @@ def setup_mcp(snapshot=None):
             with path.open("x", encoding="utf-8") as stream:
                 stream.write(content)
         facts = {"snapshot_files": sorted(checked["files"]), "target": checked["target"]}
+    if e1_proposal is not None:
+        from . import e1_input
+
+        e1_input.validate(e1_proposal, root=files)
+        facts["host_channel_mounted"] = False
     emit("mcp_setup", facts={"workspace_mount": mount, **facts})
 
 
@@ -397,8 +427,10 @@ def main(config):
         server, codex = Client(services, "server"), CodexClient(services)
         try:
             attest(config)
+            if config.get("e1_proposal") is not None:
+                _e1_prompt(config)
             if config.get("mcp_bridge"):
-                setup_mcp(config.get("snapshot"))
+                setup_mcp(config.get("snapshot"), e1_proposal=config.get("e1_proposal"))
             thread_start = _thread_start_request(config)
             os.umask(0o077)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
