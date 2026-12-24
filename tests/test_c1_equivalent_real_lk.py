@@ -131,7 +131,7 @@ def test_lk_probe_proposal_and_worker_prompt(tmp_path):
         session_input(True, SNAPSHOT, w_proposal=PROPOSAL, lk_drop_local_receipt=True, e3_stale=True)
 
 
-def trace(tmp_path, defect=None, *, u1=False):
+def trace(tmp_path, defect=None, *, u1=False, u2=False):
     for name, content in FILES.items():
         (tmp_path / name).write_text(content)
 
@@ -155,13 +155,19 @@ def trace(tmp_path, defect=None, *, u1=False):
     if defect == "before-read":
         rows[3], rows[4] = rows[4], rows[3]
     channel = caller(lambda _: COMMIT)
-    payload = w_channel.UNKNOWN
+    payload = w_channel.U2_PENDING if u2 else w_channel.UNKNOWN
     if defect == "committed":
         # Capture a real success-shaped reply from the W branch.
         w = w_channel.Caller(PROPOSAL, READ, lambda _: COMMIT, deadline=time.monotonic() + 3)
         payload = w.handle(channel.expected)
     if defect == "pending":
         payload = {**payload, "status": "pending"}
+    if defect == "rejected":
+        payload = w_channel.rejection("rejected")
+    if defect == "unknown":
+        payload = w_channel.UNKNOWN
+    if defect == "receipt-id":
+        payload = {**payload, "receipt_id": "unexpected"}
     output = io.BytesIO()
     assert mcp_server.serve(io.BytesIO(b"".join(rows)), output, tmp_path, lambda *_: payload,
                             config=mcp_server.McpConfig(read_only_diagnostic=True, w_diagnostic=True)) == 0
@@ -192,7 +198,8 @@ def trace(tmp_path, defect=None, *, u1=False):
         recorder.frame("response", reply)
     context = {"session": {"session_id": "s1"}, "events": {"process": [{"role": "opencode", "pid": 5}]}}
     return probe._mcp_facts({"bridge-10.jsonl": capture.getvalue()}, context, SNAPSHOT,
-                            w_proposal=PROPOSAL, lk_drop_local_receipt=not u1, unknown_drop_reply=u1)
+                            w_proposal=PROPOSAL, lk_drop_local_receipt=not (u1 or u2),
+                            unknown_drop_reply=u1, pending_drop_result=u2)
 
 
 @pytest.mark.parametrize("defect", [None, "committed", "pending", "success-bit", "success-text", "missing",

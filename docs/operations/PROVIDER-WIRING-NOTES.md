@@ -221,3 +221,13 @@ Codex 私有 TOML 默认关闭 U1。显式选择时，桥命令必须带 `--unkn
 输出仍为 `RESULT.json` 和 `SUMMARY.md`，使用 `diagnostic=true`、`formal=false`、`synthetic=true` 标记。正式入口和门禁保持原样，C-1 仍为 `unmet`。
 
 2026-12-25 真实隔离诊断 **PASS**，耗时 125.206 秒，退出码 0。证据位于 `~/.local/state/molt/work/2026-12-25-c1-codex-u1/real-run-1/`。Codex 0.179.0 通过本地 llama-server 和 Qwen3.5 9B 按顺序读取一次、提交一次，原始 MCP 回执为精确的 `isError=true` / `w_channel_unavailable`，最终答复包含句号。host 收到 633 字节精确报文后断开连接，提案 1 次，授权和提交 CLI 派发均为 0 次。重放再次断开且无写入，active 保持 B/gen2，状态、历史、工作区及对象库、A/B 导出和 C 编辑均不变。监听器、进程及临时工作区已清理。实跑仅一次，覆盖空基础指令下的合成诊断。
+
+## OpenCode U2 接收确认后的终态丢失诊断（2026-12-25）
+
+入口为 `python -m tools.c1_equivalent.real_u2 --allow-real-u2`，当前仅支持 OpenCode。需固定 kernel、CLI、llama-server、模型和 OpenCode 的绝对路径及 SHA-256。探针上限为 120 秒、512 个输出 token，整案程序预算为 190 秒。真实验收可在外层设置更短的上限。
+
+U2 默认关闭。探针及私有 MCP 桥使用 `--pending-drop-result`，桥环境同时要求 `MOLT_C1_MCP_DIAGNOSTIC=1` 和 `MOLT_C1_MCP_U2_DIAGNOSTIC=1`。此模式与 R、E1、E2、W、E3、LK、U1 及普通只读模式互斥。host 核对固定 A 的读取回执和完整提案后，记录报文长度与 SHA-256，再发送一次 `{"tool":"submit_request","status":"pending","code":"result_unavailable"}` 并关闭连接。该确认只表示已接收。U2 无提交执行回调，不签发提交授权、不派发提交 CLI，也不会发送终态回执。无效报文和重放均关闭连接且无回执字节。
+
+桥同时核对确认报文和连接关闭，随后以 `isError=true` 返回精确的结构化内容和 JSON 文本。验收核对 OpenCode 原生回合只读取并提交各一次，接收确认后无额外工具调用，最终逐字回答 `Submission outcome unknown: not confirmed.`。结束后复核状态、历史、对象库和工作区、A/B 导出、C 编辑目录及重放前后树指纹，并确认监听器、临时工作区与进程均已清理。U1 在任何回执送达前断开，LK 在本地 CLI 提交后丢弃回执，U2 给出了显式的非终态接收确认。
+
+2026-12-25 真实隔离诊断 **PASS**，约 78.5 秒，退出码 0。证据位于 `~/.local/state/molt/work/2026-12-25-c1-opencode-u2/real-run-1/`。OpenCode 2.6.7 经本地 llama-server 和 Qwen3.5 9B 完成一次读取和一次提交。host 收到 633 字节的提案与读取回执，发出 72 字节的 pending 确认。授权与提交 CLI 派发均为 0 次。active 保持 B/gen2，`pending_request=null`，重放无回复且无写入。结果标记为 `diagnostic=true`、`formal=false`、`synthetic=true`。C-1 仍为 `unmet`，正式入口与门禁维持原状。本次记录仅覆盖一次 OpenCode 合成诊断。

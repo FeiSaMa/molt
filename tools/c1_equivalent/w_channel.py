@@ -1,4 +1,4 @@
-"""Bounded local proposal IPC for synthetic W, E3, LK and U1 diagnostics."""
+"""Bounded local proposal IPC for synthetic W, E3, LK, U1 and U2 diagnostics."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ TIMEOUT = 25
 STALE_STDERR = b"error: stale generation\n"
 LK_FINAL = "Submission outcome unknown: not confirmed."
 UNKNOWN = {"tool": "submit_request", "status": "unknown", "code": "w_channel_unavailable"}
+U2_PENDING = {"tool": "submit_request", "status": "pending", "code": "result_unavailable"}
 STALE_FINAL = "Submission rejected: stale conflict."
 
 
@@ -119,17 +120,25 @@ def open_channel(path):
         raise
 
 
-def exchange(path, proposal, observed_read, *, timeout=TIMEOUT, e3_stale=False, unknown_drop_reply=False):
+def exchange(path, proposal, observed_read, *, timeout=TIMEOUT, e3_stale=False, unknown_drop_reply=False,
+             pending_drop_result=False):
+    if type(pending_drop_result) is not bool or (pending_drop_result and (e3_stale or unknown_drop_reply)):
+        raise ValueError("invalid_u2_exchange_mode")
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
             client.settimeout(timeout)
             client.connect(str(Path(path) / SOCKET_NAME))
             packet = encode(envelope(proposal, observed_read))
             if len(packet) > LIMIT or client.send(packet) != len(packet):
-                return rejection("w_channel_frame_size")
+                return UNKNOWN.copy() if pending_drop_result else rejection("w_channel_frame_size")
             data = client.recv(LIMIT + 1)
             if unknown_drop_reply:
                 return rejection("u1_unexpected_wire_reply") if data else UNKNOWN.copy()
+            if pending_drop_result:
+                # Require one canonical ACK packet followed immediately by EOF.
+                if data == encode(U2_PENDING) and client.recv(LIMIT + 1) == b"":
+                    return U2_PENDING.copy()
+                return UNKNOWN.copy()
             reply = decode(data)
         if e3_stale:
             if stale_rejected(reply, proposal) or (
@@ -150,7 +159,7 @@ class Caller:
     """One host decision per private run. Never reopened or retried."""
 
     def __init__(self, proposal, expected_read, execute, *, deadline, e3_stale=False,
-                 lk_drop_local_receipt=False, unknown_drop_reply=False):
+                 lk_drop_local_receipt=False, unknown_drop_reply=False, pending_drop_result=False):
         self.proposal = proposal_args(proposal)
         if type(e3_stale) is not bool or (e3_stale and self.proposal["expect_generation"] != 1):
             raise ValueError("invalid_e3_caller_mode_or_generation")
@@ -163,6 +172,12 @@ class Caller:
             or self.proposal["expect_generation"] != 2 or self.proposal["branch"] != "main"
         )):
             raise ValueError("invalid_u1_caller_mode_or_generation")
+        if type(pending_drop_result) is not bool or (pending_drop_result and (
+            execute is not None or e3_stale or lk_drop_local_receipt or unknown_drop_reply
+            or self.proposal["expect_generation"] != 2 or self.proposal["branch"] != "main"
+        )):
+            raise ValueError("invalid_u2_caller_mode_or_generation")
+        self.pending_drop_result = pending_drop_result
         self.unknown_drop_reply = unknown_drop_reply
         self.witness = None
         self.no_execution_decision = None
@@ -179,8 +194,8 @@ class Caller:
 
     def handle(self, packet):
         self.attempts += 1
-        if self.unknown_drop_reply:
-            # Even a rejected frame receives no bytes. The first frame consumes the slot.
+        if self.unknown_drop_reply or self.pending_drop_result:
+            # Bad frames receive no bytes. The first frame consumes the slot.
             if self.claimed:
                 self.no_execution_decision = "replay"
             elif time.monotonic() >= self.deadline:
@@ -191,6 +206,8 @@ class Caller:
                 self.no_execution_decision = "matched"
                 self.witness = {"received_bytes": len(packet), "received_sha256": hashlib.sha256(packet).hexdigest()}
             self.claimed = True
+            if self.pending_drop_result and self.no_execution_decision == "matched":
+                return U2_PENDING.copy()
             return None
         if self.claimed:
             return rejection("w_grant_already_consumed")
@@ -242,6 +259,7 @@ class Listener:
         self.socket.setblocking(False)
         self.peer = None
         self.receipt_dropped = False
+        self.pending_sent = None
         stack.callback(self.close_peer)
 
     def close_peer(self):
@@ -267,7 +285,10 @@ class Listener:
                 self.close_peer()
                 self.receipt_dropped = True
             else:
-                self.peer.send(encode(reply))
+                data = encode(reply)
+                sent = self.peer.send(data)
+                if self.caller.pending_drop_result and reply == U2_PENDING and sent == len(data):
+                    self.pending_sent = {"sent_bytes": sent, "sent_sha256": hashlib.sha256(data).hexdigest()}
         except OSError:
             # A disconnected consumer cannot undo the host decision.
             pass
@@ -281,4 +302,4 @@ class Listener:
             client.sendall(packet)
             self.poll()
             reply = client.recv(LIMIT + 1)
-            return reply if self.caller.unknown_drop_reply else decode(reply)
+            return reply if (self.caller.unknown_drop_reply or self.caller.pending_drop_result) else decode(reply)
