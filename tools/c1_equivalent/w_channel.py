@@ -1,0 +1,205 @@
+"""Bounded local proposal IPC for the synthetic W diagnostic only."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import socket
+import stat
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+from adapters.c1_equivalent import bridge
+
+MOUNT = "/c1-w-channel"
+SOCKET_NAME = "proposal.sock"
+TARGET = "verification.txt"
+LIMIT = 16 * 1024
+TIMEOUT = 25
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
+def decode(data):
+    if not data or len(data) > LIMIT:
+        raise ValueError("w_channel_frame_size")
+    value = json.loads(data)
+    if encode(value) != data or not isinstance(value, dict):
+        raise ValueError("w_channel_noncanonical_frame")
+    return value
+
+
+def digest(value):
+    return hashlib.sha256(encode(value)).hexdigest()
+
+
+def proposal_args(value, *, root=None):
+    args = bridge.validate_args("submit_request", value, root=root)
+    if encode(args) != encode(value) or not args["files"] or args.get("deletes"):
+        raise ValueError("w_requires_canonical_nonempty_full_tree")
+    return args
+
+
+def read_result(content):
+    data = content.encode("utf-8")
+    return {"tool": "read_file", "path": TARGET, "content": content, "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def envelope(proposal, observed_read):
+    return {"proposal": proposal, "proposal_sha256": digest(proposal), "read": observed_read}
+
+
+def rejection(code):
+    return {"tool": "submit_request", "status": "rejected", "code": code,
+            "authorization_issued": False, "cli_invoked": False, "state_written": False}
+
+
+def success(value, proposal):
+    if not isinstance(value, dict) or not isinstance(proposal, dict):
+        return False
+    snapshot = value.get("snapshot")
+    receipt_id = value.get("receipt_id")
+    return (
+        isinstance(snapshot, str) and re.fullmatch(r"[a-f0-9]{64}", snapshot) is not None
+        and snapshot != proposal["expect_head"]
+        and isinstance(receipt_id, str) and re.fullmatch(r"w-[a-f0-9]{32}", receipt_id) is not None
+        and encode(value) == encode({
+            "tool": "submit_request", "status": "committed", "receipt_id": receipt_id,
+            "request_id": proposal["request_id"], "proposal_sha256": digest(proposal),
+            "authorization_issued": True, "cli_invoked": True, "state_written": True,
+            "cli_exit": 0, "generation": proposal["expect_generation"] + 1,
+            "snapshot": snapshot, "active": snapshot,
+        })
+    )
+
+
+def open_channel(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        sock = os.stat(SOCKET_NAME, dir_fd=fd, follow_symlinks=False)
+        if (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
+                or sock.st_uid != os.geteuid() or stat.S_IMODE(sock.st_mode) != 0o600
+                or not stat.S_ISSOCK(sock.st_mode) or os.listdir(fd) != [SOCKET_NAME]):
+            raise ValueError("w_channel_not_private")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def exchange(path, proposal, observed_read, *, timeout=TIMEOUT):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+            client.settimeout(timeout)
+            client.connect(str(Path(path) / SOCKET_NAME))
+            packet = encode(envelope(proposal, observed_read))
+            if len(packet) > LIMIT or client.send(packet) != len(packet):
+                return rejection("w_channel_frame_size")
+            reply = decode(client.recv(LIMIT + 1))
+        if success(reply, proposal) or (reply.get("status") in ("rejected", "unknown")):
+            return reply
+        return rejection("w_channel_invalid_reply")
+    except (OSError, ValueError):
+        # The caller may already have invoked the CLI. Transport failure is unknown.
+        return {"tool": "submit_request", "status": "unknown", "code": "w_channel_unavailable"}
+
+
+class Caller:
+    """One host-owned grant per private run. Never reopened or retried."""
+
+    def __init__(self, proposal, expected_read, execute, *, deadline):
+        self.proposal = proposal_args(proposal)
+        self.expected = encode(envelope(self.proposal, expected_read))
+        self.execute = execute
+        self.deadline = deadline
+        self.claimed = False
+        self.authorizations = 0
+        self.attempts = 0
+        self.receipt = None
+
+    def handle(self, packet):
+        self.attempts += 1
+        if self.claimed:
+            return rejection("w_grant_already_consumed")
+        self.claimed = True
+        if time.monotonic() >= self.deadline:
+            return rejection("w_grant_expired")
+        if packet != self.expected:
+            return rejection("w_proposal_mismatch")
+        self.authorizations += 1
+        try:
+            # Only host-owned, byte-matched arguments are passed to the CLI adapter.
+            observed = self.execute(decode(self.expected)["proposal"])
+            reply = observed | {"tool": "submit_request", "status": "committed",
+                                "receipt_id": "w-" + secrets.token_hex(16),
+                                "request_id": self.proposal["request_id"],
+                                "proposal_sha256": digest(self.proposal),
+                                "authorization_issued": True}
+            if not success(reply, self.proposal):
+                raise ValueError("w_cli_observation_invalid")
+        except (ValueError, OSError) as exc:
+            self.receipt = {"tool": "submit_request", "status": "unknown",
+                            "code": "w_cli_outcome_unverified", "authorization_issued": True}
+            self.error = str(exc)
+        else:
+            self.receipt = reply
+        return self.receipt
+
+
+class Listener:
+    """Polled on the host process loop. The mount contains only this socket."""
+
+    def __init__(self, path, caller, stack: ExitStack):
+        self.caller = caller
+        self.endpoint = Path(path) / SOCKET_NAME
+        Path(path).mkdir(mode=0o700)
+        self.socket = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
+        self.socket.bind(str(self.endpoint))
+        self.endpoint.chmod(0o600)
+        self.socket.listen(1)
+        self.socket.setblocking(False)
+        self.peer = None
+        stack.callback(self.close_peer)
+
+    def close_peer(self):
+        if self.peer is not None:
+            self.peer.close()
+            self.peer = None
+
+    def poll(self):
+        try:
+            if self.peer is None:
+                self.peer, _ = self.socket.accept()
+                self.peer.setblocking(False)
+            packet = self.peer.recv(LIMIT + 1)
+        except BlockingIOError:
+            return
+        except OSError:
+            self.close_peer()
+            self.caller.claimed = True
+            return
+        try:
+            reply = self.caller.handle(packet)
+            self.peer.send(encode(reply))
+        except OSError:
+            # A disconnected consumer cannot undo the host decision.
+            pass
+        finally:
+            self.close_peer()
+
+    def replay(self, packet):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+            client.settimeout(0.5)
+            client.connect(str(self.endpoint))
+            client.sendall(packet)
+            self.poll()
+            return decode(client.recv(LIMIT + 1))

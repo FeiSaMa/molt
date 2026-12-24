@@ -601,7 +601,7 @@ class _Processes:
         return child.cleanup
 
     def invoke(
-        self, argv: list[str], cwd: Path, deadline: float, kernel: _Child | None
+        self, argv: list[str], cwd: Path, deadline: float, kernel: _Child | None, *, on_poll=None
     ) -> tuple[CliReceipt, dict[str, Any]]:
         child = self.spawn(argv, cwd, _CLI_ENV)
         timed_out = False
@@ -618,6 +618,8 @@ class _Processes:
                 if remaining <= 0:
                     timed_out = True
                     break
+                if on_poll is not None and not child.exited():
+                    on_poll()
                 self.pump(min(0.02, remaining))
         except DiagnosticError as exc:
             error = str(exc)

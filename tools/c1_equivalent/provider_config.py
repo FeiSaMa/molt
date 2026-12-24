@@ -15,10 +15,14 @@ _ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _PATH_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
 _BASE_URL = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1")
 _PATH_OPTIONS = {"--workspace", "--socket", "--state-dir"}
+W_OPTION = "--w-submit"
+W_AUTH_ENV = "MOLT_C1_MCP_W_DIAGNOSTIC"
 E2_OPTION = "--e2-submit-denial"
 E2_AUTH_ENV = "MOLT_C1_MCP_SUBMIT_DENIAL_DIAGNOSTIC"
 _E2_COMMAND = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",
                "--state-dir", "/workspace/mcp-state", E2_OPTION]
+
+_W_COMMAND = [*_E2_COMMAND[:-1], W_OPTION]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -64,7 +68,7 @@ def _role_path(value: str, root: str, *, allow_root: bool = False) -> str:
 
 
 def _mcp_argv(
-    command: Sequence[str] | None, workspace: str | None = None, *, submit_denial: bool = False,
+    command: Sequence[str] | None, workspace: str | None = None, *, submit_denial: bool = False, w_submit: bool = False,
 ) -> list[str] | None:
     if workspace is not None:
         _role_path(workspace, "/workspace", allow_root=True)
@@ -84,7 +88,7 @@ def _mcp_argv(
             raise ValueError("invalid or repeated MCP option")
         seen.add(option)
         index += 1
-        if option == "--stdio" or (submit_denial and option == E2_OPTION):
+        if option == "--stdio" or (submit_denial and option == E2_OPTION) or (w_submit and option == W_OPTION):
             continue
         if option not in _PATH_OPTIONS or index >= len(argv):
             raise ValueError("MCP arguments must use the approved options")
@@ -105,12 +109,17 @@ def render_opencode_config(
     workspace: str | None = None,
     tool_call: bool = False,
     submit_denial: bool = False,
+    w_submit: bool = False,
 ) -> dict:
     """Build OpenCode JSON data. The launcher owns the harness cwd and mounts."""
     _require_profile(profile)
     if type(submit_denial) is not bool:
         raise ValueError("submit_denial must be boolean")
-    argv = _mcp_argv(mcp_command, workspace, submit_denial=submit_denial)
+    if type(w_submit) is not bool or (w_submit and submit_denial):
+        raise ValueError("invalid W diagnostic mode")
+    argv = _mcp_argv(mcp_command, workspace, submit_denial=submit_denial, w_submit=w_submit)
+    if w_submit and (not tool_call or workspace != "/workspace" or argv != _W_COMMAND):
+        raise ValueError("W requires the dedicated private MCP command")
     if type(tool_call) is not bool or (tool_call and argv is None):
         raise ValueError("tool_call requires a private MCP command")
     if submit_denial and (not tool_call or workspace != "/workspace" or argv != _E2_COMMAND):
@@ -251,10 +260,11 @@ def _validated_data(config: dict | str) -> dict:
             profile = _profile(options["baseURL"], alias, options.get("apiKey"))
             server = config["mcp"][_BRIDGE] if "mcp" in config else {}
             data = config
+            command = server.get("command") or ()
             expected = render_opencode_config(
                 profile, mcp_command=server.get("command"), workspace=server.get("cwd"),
                 tool_call=config["provider"]["local"]["models"][alias].get("tool_call", False),
-                submit_denial=E2_OPTION in (server.get("command") or ()),
+                submit_denial=E2_OPTION in command, w_submit=W_OPTION in command,
             )
         elif type(config) is str:
             data = tomllib.loads(config)

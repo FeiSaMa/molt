@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 # The launcher mounts the allowlisted module archive read-only.
@@ -79,7 +80,15 @@ class Output:
         self.trace.frame("response", frame)
 
 
-def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=False) -> int:
+def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=False, w_submit=False) -> int:
+    submit_channel = None
+    if w_submit:
+        from tools.c1_equivalent import w_channel
+
+        os.close(w_channel.open_channel(w_channel.MOUNT))
+        if not os.statvfs(w_channel.MOUNT).f_flag & os.ST_RDONLY:
+            raise ValueError("w_channel_mount_must_be_readonly")
+        submit_channel = partial(w_channel.exchange, w_channel.MOUNT)
     dir_fd = _private_dir(state)
     try:
         pid = os.getpid()
@@ -98,9 +107,11 @@ def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=Fa
             Input(stdin, trace),
             Output(stdout, trace),
             workspace / "files",
+            submit_channel,
             config=mcp_server.McpConfig(
                 read_only_diagnostic=True,
                 submit_denial_diagnostic=submit_denial,
+                w_diagnostic=w_submit,
                 max_frame_bytes=MAX_FRAME - 1,
                 max_read_bytes=1024,
                 max_total_read_bytes=4096,
@@ -116,6 +127,7 @@ def main(argv=None) -> int:
     parser.add_argument("--state-dir")
     parser.add_argument("--socket")
     parser.add_argument(provider_config.E2_OPTION, action="store_true")
+    parser.add_argument(provider_config.W_OPTION, action="store_true")
     args = parser.parse_args(argv)
     try:
         if not args.stdio or os.environ.get(AUTH_ENV) != "1":
@@ -124,10 +136,17 @@ def main(argv=None) -> int:
             raise ValueError("mcp_socket_and_writes_disabled")
         if os.environ.get(provider_config.E2_AUTH_ENV) != ("1" if args.e2_submit_denial else None):
             raise ValueError("mcp_submit_denial_authorization_mismatch")
+        if (args.w_submit and args.e2_submit_denial or
+                os.environ.get(provider_config.W_AUTH_ENV) != ("1" if args.w_submit else None)):
+            raise ValueError("mcp_w_authorization_mismatch")
         workspace = provider_config._role_path(args.workspace, WORKSPACE, allow_root=True)
         state = provider_config._role_path(args.state_dir or f"{workspace}/mcp-state", workspace)
         if state != f"{workspace}/mcp-state":
             raise ValueError("mcp_private_state_directory_required")
+        if args.w_submit:
+            if workspace != WORKSPACE or state != STATE:
+                raise ValueError("mcp_w_requires_private_workspace")
+            return serve_stdio(sys.stdin.buffer, sys.stdout.buffer, Path(workspace), Path(state), w_submit=True)
         if args.e2_submit_denial:
             if workspace != WORKSPACE or state != STATE:
                 raise ValueError("mcp_submit_denial_requires_private_workspace")

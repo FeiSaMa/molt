@@ -81,6 +81,7 @@ class McpConfig:
     max_list_files: int = 1024
     read_only_diagnostic: bool = False
     submit_denial_diagnostic: bool = False
+    w_diagnostic: bool = False
 
     def validate(self) -> None:
         for label, value in (
@@ -100,6 +101,10 @@ class McpConfig:
             self.submit_denial_diagnostic and not self.read_only_diagnostic
         ):
             raise McpConfigError("submit denial requires read-only diagnostic mode")
+        if type(self.w_diagnostic) is not bool or (self.w_diagnostic and (
+            not self.read_only_diagnostic or self.submit_denial_diagnostic
+        )):
+            raise McpConfigError("W requires exclusive read-only bridge mode")
         for label, value in (
             ("max_frame_bytes", self.max_frame_bytes),
             ("max_read_bytes", self.max_read_bytes),
@@ -116,6 +121,8 @@ class _Session:
         self.config = config
         self.state = "new"
         self.total_read_bytes = 0
+        self.w_read = None
+        self.w_submit_seen = False
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -511,6 +518,15 @@ def _submit_request(
     args: dict[str, Any],
     channel: Callable[[dict[str, Any]], Any] | None,
 ) -> dict[str, Any]:
+    if session.config.w_diagnostic:
+        from . import w_channel
+
+        if session.w_submit_seen or session.w_read is None or channel is None:
+            session.w_submit_seen = True
+            return _tool_result(w_channel.rejection("w_submit_sequence_invalid"), is_error=True)
+        session.w_submit_seen = True
+        reply = channel(args, session.w_read)
+        return _tool_result(reply, is_error=not w_channel.success(reply, args))
     if session.config.submit_denial_diagnostic:
         return _tool_result(submit_denial_payload(args["request_id"]), is_error=True)
     if not session.config.allow_submit or channel is None:
@@ -619,14 +635,34 @@ def _dispatch_tool(
     if not isinstance(arguments, dict):
         raise ToolRejected("invalid_params", "arguments must be an object")
     try:
-        args = bridge.validate_args(name, arguments, root=root)
+        if session.config.w_diagnostic and name == "list_files":
+            raise ValueError("W allows only a pinned read and one proposal")
+        if session.config.w_diagnostic and name == "submit_request":
+            from . import w_channel
+
+            args = w_channel.proposal_args(arguments, root=root)
+        else:
+            args = bridge.validate_args(name, arguments, root=root)
     except bridge.BridgeError as exc:
+        if session.config.w_diagnostic:
+            session.w_submit_seen = True
         raise ToolRejected(exc.code, exc.message) from exc
+    except ValueError as exc:
+        session.w_submit_seen = True
+        raise ToolRejected("w_proposal_invalid", str(exc)) from exc
     try:
         if name == "list_files":
             payload = _list_files(session, args["path"])
         elif name == "read_file":
+            if session.config.w_diagnostic:
+                from . import w_channel
+
+                if args["path"] != w_channel.TARGET or session.w_read is not None or session.w_submit_seen:
+                    session.w_submit_seen = True
+                    raise ToolRejected("w_read_sequence_invalid", "expected one pinned target read")
             payload = _read_file(session, args)
+            if session.config.w_diagnostic:
+                session.w_read = payload
         else:
             return _submit_request(session, args, channel)
     except bridge.BridgeError as exc:
@@ -645,6 +681,7 @@ def _handle_request(
     params = message.get("params", {})
     diagnostic = session.config.read_only_diagnostic
     submit_denial = session.config.submit_denial_diagnostic
+    w_mode = session.config.w_diagnostic
     if diagnostic and "_meta" in params:
         if not isinstance(params["_meta"], dict):
             return _json_error(message_id, INVALID_PARAMS, "invalid request metadata")
@@ -695,11 +732,15 @@ def _handle_request(
             return _json_error(
                 message_id, INVALID_PARAMS, "tools/list takes no params"
             )
-        tools = _tool_definitions(submit_denial=submit_denial)
+        tools = _tool_definitions(submit_denial=submit_denial or w_mode)
+        if w_mode:
+            tools = tools[1:]
+            tools[-1]["description"] = "Request an authorized synthetic snapshot commit from the host caller."
+            tools[-1]["annotations"] = {"readOnlyHint": False}
         return {
             "jsonrpc": JSONRPC_VERSION,
             "id": message_id,
-            "result": {"tools": tools[:2] if diagnostic and not submit_denial else tools},
+            "result": {"tools": tools[:2] if diagnostic and not (submit_denial or w_mode) else tools},
         }
     if method == "tools/call":
         if session.state != "ready":
@@ -713,7 +754,7 @@ def _handle_request(
             return _json_error(
                 message_id, INVALID_PARAMS, "tools/call params must be name/arguments"
             )
-        if diagnostic and not submit_denial and params["name"] == "submit_request":
+        if diagnostic and not (submit_denial or w_mode) and params["name"] == "submit_request":
             return _json_error(
                 message_id, INVALID_PARAMS, "submissions disabled", {"code": "submit_disabled"}
             )
