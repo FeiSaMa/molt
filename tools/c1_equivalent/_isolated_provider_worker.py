@@ -78,11 +78,14 @@ class Services:
                 continue
             fds = set()
             directory = Path(f"/proc/{service.proc.pid}/fd")
-            for entry in directory.iterdir():
-                try:
-                    fds.add(os.readlink(entry))
-                except FileNotFoundError:
-                    continue
+            try:
+                for entry in directory.iterdir():
+                    try:
+                        fds.add(os.readlink(entry))
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                pass
             owned[self.config["ports"][name]] = fds
         ready = set()
         for row in _listeners():
