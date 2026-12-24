@@ -97,3 +97,16 @@ OpenCode 配置实际生效、两服务接线和模型生成仍未确认。该�
 - `real-run-3`：**PASS**，reason `exported_a_read_while_b_active_and_c_uncommitted`；`active_before == active_after == snapshot_b`，`export_unchanged=true`，provider `PASS / isolated_mcp_tool_reply_observed`，MCP `tool_call=PASS`（`snapshot_list_verified=true`、`snapshot_read_verified=true`），最终回答含 A token；临时目录/进程清理确认。
 
 限制：仅 OpenCode 2.6.7 单次真跑与合成 R 数据；尚未接入正式矩阵/故障注入/独立复跑，也不是 Codex R；`run.py` 保持固定 BLOCKED，C-1 仍 unmet。
+
+## Codex 真实 R 固定快照读取诊断（2026-12-24）
+
+`real_codex_provider_probe` 接入与 OpenCode 同语义的默认关闭快照模式：`--snapshot-dir DIR --snapshot-file REL --expect-token TOKEN`（必须配 `--mcp-bridge`），复用 `snapshot_input.py`（并把该模块加入 MCP worker bundle）。worker 在私有 `/workspace/files` 写入精确快照，prompt 指示 Codex 调 MCP `c1_bridge_read_file` 读取目标并报告 token（只强制 read_file 成功回执，避免 150s deadline 下多一轮 list 的额外推理；list_files 已由既有 marker 模式验证）。探针校验原始 MCP trace 的 read_file 参数与 structuredContent、每个 token 只出现一次、最终回答含 token；无快照时原行为不变。
+
+`real_r.py` 增加 `--harness codex`（默认仍 opencode）：Codex 模式要求显式 `--codex`/`--codex-sha256`，`--ctx-size >= 8192`（Codex 内置 namespace 工具 + MCP 会使 prompt 超过 4096），`--probe-deadline <= 150`，并自动传 `--empty-base-instructions`。Codex 真实 MCP/R 诊断必须使用支持 Responses namespace 的模型服务器：本机使用上游 PR #35213 分支静态构建 `llama-server`（sha256 `8fa023fcf9aa94f64feb7df6954839fec48f7775434da6b2308c01967bc96697`）；stock b13146 仍会跳过 namespace 工具而 BLOCKED。
+
+真实诊断记录（`~/.local/state/molt/work/2026-12-24-c1-codex-real-r/`）：
+
+- `real-run-1`：BLOCKED `provider_probe:sandbox_setup_or_worker_failed`（`snapshot_input` 未加入 Codex MCP worker bundle，worker 内 `ImportError`）；补入 bundle 后重跑。
+- `real-run-2`：**PASS**，reason `exported_a_read_while_b_active_and_c_uncommitted`；真实 kernel/CLI 创建/导出 A、提交激活 B、写入未提交 C；`active_before == active_after == snapshot_b (7e2353ee27b4a5ab273822edf71c8138c3f09e800f2d3f94928f5b02afd3bd8c)`，`export_unchanged=true`；隔离 Codex 0.179.0 通过 patched llama-server 调 MCP `read_file({"path":"verification.txt"})` 成功，`snapshot_read_verified=true`，最终回答含 A token；`server_skipped_tool_types={"web_search":2}`；临时目录移除、无残留进程。
+
+限制：全部仍是合成业务状态与单次真跑，`diagnostic=true, formal=false, synthetic=true`，不是正式 C-1 证据；Codex 侧同样依赖未合并上游服务器补丁；未验证正式矩阵/故障注入/独立复跑；`run.py` 保持固定 BLOCKED。

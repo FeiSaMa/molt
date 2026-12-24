@@ -13,12 +13,13 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import pins, real_e1, real_provider_probe, snapshot_input
+from . import pins, real_codex_provider_probe, real_e1, real_provider_probe, snapshot_input
 from . import real_inference as ri
 from .gate import EXIT
 from .real_harness_isolated import Evidence, Failed
 
-ROLES = ("kernel", "cli", *real_provider_probe.TARGETS)
+BASE_ROLES = ("kernel", "cli")
+ROLES = (*BASE_ROLES, *real_provider_probe.TARGETS)
 TARGET = "verification.txt"
 INDEX = "index.txt"
 MAX_SECONDS = 190
@@ -27,14 +28,17 @@ MAX_SECONDS = 190
 def _parser():
     parser = ri.Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--allow-real-r", action="store_true")
-    for role in ROLES:
-        parser.add_argument(f"--{role}", required=True)
-        parser.add_argument(f"--{role}-sha256", required=True)
+    for role in (*BASE_ROLES, *real_provider_probe.TARGETS):
+        parser.add_argument(f"--{role}")
+        parser.add_argument(f"--{role}-sha256")
+    parser.add_argument("--codex")
+    parser.add_argument("--codex-sha256")
     parser.add_argument("--evidence-dir", required=True)
     parser.add_argument("--probe-deadline", type=int, default=120)
     parser.add_argument("--ctx-size", type=int, default=8192)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=512)
+    parser.add_argument("--harness", choices=("opencode", "codex"), default="opencode")
     return parser
 
 
@@ -43,12 +47,25 @@ def _validate(args):
         raise ri.Blocked("explicit_allow_real_r_required")
     if os.geteuid() == 0:
         raise ri.Blocked("unprivileged_host_user_required")
-    for role in ROLES:
-        if not re.fullmatch(r"[0-9a-f]{64}", getattr(args, role + "_sha256")):
+    harness_name = getattr(args, "harness", "opencode")
+    roles = (*BASE_ROLES, *(real_codex_provider_probe.TARGETS if harness_name == "codex"
+                            else real_provider_probe.TARGETS))
+    for role in roles:
+        digest = getattr(args, role + "_sha256")
+        path = getattr(args, role)
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ri.Blocked(f"{role}_sha256_required")
-        if not Path(getattr(args, role)).is_absolute():
+        if not isinstance(path, str) or not Path(path).is_absolute():
             raise ri.Blocked(f"{role}_absolute_path_required")
-    if not (4 < args.probe_deadline <= 120 and 128 <= args.ctx_size <= 32768
+    if harness_name == "codex":
+        if (not args.codex or not args.codex_sha256
+                or not re.fullmatch(r"[0-9a-f]{64}", args.codex_sha256)):
+            raise ri.Blocked("codex_path_and_sha256_required")
+        if not Path(args.codex).is_absolute():
+            raise ri.Blocked("codex_absolute_path_required")
+    limit = 150 if harness_name == "codex" else 120
+    min_ctx = 8192 if harness_name == "codex" else 128
+    if not (4 < args.probe_deadline <= limit and min_ctx <= args.ctx_size <= 32768
             and 1 <= args.threads <= 64 and 1 <= args.max_tokens <= 512):
         raise ri.Blocked("provider_profile_out_of_range")
 
@@ -89,15 +106,20 @@ def _edit(directory, token):
 
 
 def _probe_args(args, evidence, tree, token):
+    module = real_codex_provider_probe if args.harness == "codex" else real_provider_probe
+    target_roles = module.TARGETS
     command = [
-        sys.executable, "-B", "-m", real_provider_probe.__name__,
-        "--allow-provider-probe", "--mcp-bridge", "--snapshot-dir", str(tree),
+        sys.executable, "-B", "-m", module.__name__,
+        "--allow-codex-provider-probe" if args.harness == "codex" else "--allow-provider-probe",
+        "--mcp-bridge", "--snapshot-dir", str(tree),
         "--snapshot-file", TARGET, "--expect-token", token,
         "--evidence-dir", str(evidence.path / "provider"),
         "--deadline-seconds", str(args.probe_deadline), "--ctx-size", str(args.ctx_size),
         "--threads", str(args.threads), "--max-tokens", str(args.max_tokens),
     ]
-    for role in real_provider_probe.TARGETS:
+    if args.harness == "codex":
+        command.append("--empty-base-instructions")
+    for role in target_roles:
         command.extend((f"--{role}", getattr(args, role), f"--{role}-sha256",
                         getattr(args, role + "_sha256")))
     return command
@@ -199,7 +221,7 @@ def _run(args, evidence, result, root, received, deadline):
         try:
             if snapshot_input.capture(tree) != original:
                 raise Failed("a_export_changed_before_probe")
-            probe_budget = args.probe_deadline + 7
+            probe_budget = args.probe_deadline + (7 if args.harness == "opencode" else 12)
             if ri._remaining(deadline - 12, received) < probe_budget:
                 raise ri.Blocked("insufficient_remaining_probe_budget")
             # The probe imports this checkout. Its children still use the sandbox's own env and cwd.
