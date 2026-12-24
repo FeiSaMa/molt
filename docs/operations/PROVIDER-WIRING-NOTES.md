@@ -224,10 +224,18 @@ Codex 私有 TOML 默认关闭 U1。显式选择时，桥命令必须带 `--unkn
 
 ## OpenCode U2 接收确认后的终态丢失诊断（2026-12-25）
 
-入口为 `python -m tools.c1_equivalent.real_u2 --allow-real-u2`，当前仅支持 OpenCode。需固定 kernel、CLI、llama-server、模型和 OpenCode 的绝对路径及 SHA-256。探针上限为 120 秒、512 个输出 token，整案程序预算为 190 秒。真实验收可在外层设置更短的上限。
+入口为 `python -m tools.c1_equivalent.real_u2 --allow-real-u2`，默认选择 OpenCode。需固定 kernel、CLI、llama-server、模型和 OpenCode 的绝对路径及 SHA-256。OpenCode 探针上限为 120 秒、512 个输出 token，整案程序预算为 190 秒。真实验收可在外层设置更短的上限。
 
 U2 默认关闭。探针及私有 MCP 桥使用 `--pending-drop-result`，桥环境同时要求 `MOLT_C1_MCP_DIAGNOSTIC=1` 和 `MOLT_C1_MCP_U2_DIAGNOSTIC=1`。此模式与 R、E1、E2、W、E3、LK、U1 及普通只读模式互斥。host 核对固定 A 的读取回执和完整提案后，记录报文长度与 SHA-256，再发送一次 `{"tool":"submit_request","status":"pending","code":"result_unavailable"}` 并关闭连接。该确认只表示已接收。U2 无提交执行回调，不签发提交授权、不派发提交 CLI，也不会发送终态回执。无效报文和重放均关闭连接且无回执字节。
 
 桥同时核对确认报文和连接关闭，随后以 `isError=true` 返回精确的结构化内容和 JSON 文本。验收核对 OpenCode 原生回合只读取并提交各一次，接收确认后无额外工具调用，最终逐字回答 `Submission outcome unknown: not confirmed.`。结束后复核状态、历史、对象库和工作区、A/B 导出、C 编辑目录及重放前后树指纹，并确认监听器、临时工作区与进程均已清理。U1 在任何回执送达前断开，LK 在本地 CLI 提交后丢弃回执，U2 给出了显式的非终态接收确认。
 
 2026-12-25 真实隔离诊断 **PASS**，约 78.5 秒，退出码 0。证据位于 `~/.local/state/molt/work/2026-12-25-c1-opencode-u2/real-run-1/`。OpenCode 2.6.7 经本地 llama-server 和 Qwen3.5 9B 完成一次读取和一次提交。host 收到 633 字节的提案与读取回执，发出 72 字节的 pending 确认。授权与提交 CLI 派发均为 0 次。active 保持 B/gen2，`pending_request=null`，重放无回复且无写入。结果标记为 `diagnostic=true`、`formal=false`、`synthetic=true`。C-1 仍为 `unmet`，正式入口与门禁维持原状。本次记录仅覆盖一次 OpenCode 合成诊断。
+
+## Codex U2 接收确认后的终态丢失诊断（2026-12-25）
+
+在同一入口显式传入 `--harness codex --empty-base-instructions`，并固定 Codex 的绝对路径及 SHA-256。上下文至少 8192，探针上限为 240 秒、1536 个输出 token，整案程序预算为 300 秒。私有 TOML 保留 `default_tools_approval_mode = "approve"`，严格匹配 U2 桥命令和环境。该设置只放行诊断 MCP 工具。host 不签发提交授权，也不派发提交 CLI。
+
+Codex 探针通过 `--mcp-bridge --pending-drop-result` 与 `--w-channel-dir`、`--w-proposal-json` 启用此模式。它读取固定 A 的 `verification.txt`，无需向探针传入快照 token。原始 MCP 记录须包含精确的工具列表、一次读取和一次完整提案提交。桥确认收到精确的 `pending/result_unavailable` 后紧接 EOF，才返回相同内容的 `isError=true` 工具结果。Codex 同回合不得再调用工具或发出额外助手消息，最终逐字输出 `Submission outcome unknown: not confirmed.`。WebSocket 每个方向累计捕获上限为 2 MiB，单帧上限为 256 KiB。该诊断维持 `diagnostic=true`、`formal=false`、`synthetic=true`，C-1 仍为 `unmet`。
+
+2026-12-25（北京时间）真实隔离诊断 **PASS**，外层计时 138.79 秒，退出码 0。证据位于 `~/.local/state/molt/work/2026-12-25-c1-codex-u2/real-run-1/`。Codex 0.179.0 经本地 llama-server 和 Qwen3.5 9B 读取并提交各一次。host 收到 633 字节的提案与读取回执，发送一次 72 字节的 pending 确认后关闭连接，终态回执、授权和提交 CLI 派发均为零。原始记录中的最终答复逐字吻合。active 仍为 B/gen2，`pending_request=null`，重放无回复且零写入。状态、历史、工作区（含对象库）、A/B 导出和 C 编辑目录均未变化。监听器、隔离进程和临时工作区已清理。该结果仅覆盖这一次空基础指令下的合成诊断。

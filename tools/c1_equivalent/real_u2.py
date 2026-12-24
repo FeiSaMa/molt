@@ -1,4 +1,4 @@
-"""Observe one synthetic OpenCode pending acknowledgment with no terminal result."""
+"""Observe one synthetic harness pending acknowledgment with no terminal result."""
 
 from functools import partial
 

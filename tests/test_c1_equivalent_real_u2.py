@@ -1,4 +1,4 @@
-"""Offline verification of the OpenCode pending acknowledgment diagnostic."""
+"""Offline verification of the harness pending acknowledgment diagnostic."""
 
 import hashlib
 import io
@@ -25,6 +25,7 @@ from tools.c1_equivalent import (
     w_channel,
 )
 from tools.c1_equivalent import provider_config as pc
+from tools.c1_equivalent import real_codex_provider_probe as codex_probe
 from tools.c1_equivalent import real_inference as ri
 from tools.c1_equivalent import real_provider_probe as probe
 from tools.c1_equivalent._isolated_provider_worker import ProbeError, session_input
@@ -245,7 +246,10 @@ def test_native_turn(tmp_path, defect):
 
 
 @pytest.mark.parametrize("mode", ["ok", "object_write", "bad_final"])
-def test_run_case_acknowledges_exact_proposal_and_verifies_integrity(tmp_path, mode):
+@pytest.mark.parametrize("harness_name", ["opencode", "codex"])
+def test_run_case_acknowledges_exact_proposal_and_verifies_integrity(tmp_path, mode, harness_name):
+    codex = harness_name == "codex"
+    provider = codex_probe if codex else probe
     root = tmp_path / "root"
     exports, edits, objects = root / "exports", root / "edits", root / "objects"
     a_tree, b_tree = exports / "a", exports / "b"
@@ -269,12 +273,14 @@ def test_run_case_acknowledges_exact_proposal_and_verifies_integrity(tmp_path, m
 
     def invoke(argv, probe_limit, *, cwd, label, on_poll):
         assert cwd == ri.REPO and label == "provider" and probe_limit > time.monotonic()
-        assert argv[3] == probe.__name__
-        args = probe._parser().parse_args(argv[4:])
-        assert args.pending_drop_result and args.expect_token == tokens["A"]
-        snapshot = probe._snapshot_options(args)
+        assert argv[3] == provider.__name__
+        args = provider._parser().parse_args(argv[4:])
+        assert args.pending_drop_result and args.expect_token == (None if codex else tokens["A"])
+        if codex:
+            assert args.empty_base_instructions
+        snapshot = provider._snapshot_options(args)
         assert snapshot["files"] == original[0]
-        proposal = probe._w_options(args, snapshot)
+        proposal = (provider._w_proposal if codex else provider._w_options)(args, snapshot)
         assert proposal == result["proposal"] and proposal["expect_head"] == b_head
         read = w_channel.read_result(snapshot["files"][w_channel.TARGET])
         packet = w_channel.encode(w_channel.envelope(proposal, read))
@@ -300,9 +306,9 @@ def test_run_case_acknowledges_exact_proposal_and_verifies_integrity(tmp_path, m
         (evidence_dir / "provider" / "RESULT.json").write_bytes(ri._json(probe_result))
         return SimpleNamespace(error=None, timed_out=False, signal=None, exit_code=0)
 
-    roles = {name: value for role in probe.TARGETS
+    roles = {name: value for role in provider.TARGETS
              for name, value in ((role, f"/mock/{role}"), (role + "_sha256", "a" * 64))}
-    args = SimpleNamespace(**roles, harness="opencode", probe_deadline=8, ctx_size=8192, threads=12, max_tokens=512)
+    args = SimpleNamespace(**roles, harness=harness_name, probe_deadline=8, ctx_size=8192, threads=12, max_tokens=512)
     evidence = SimpleNamespace(path=evidence_dir, publish=lambda *a, **kw: None)
     real_u2.run_case(args, evidence, result, root, [], time.monotonic() + 60, invoke=invoke, command=command,
                      edits=edits, exports=exports, tree=a_tree, original=original, tokens=tokens,
@@ -316,27 +322,38 @@ def test_run_case_acknowledges_exact_proposal_and_verifies_integrity(tmp_path, m
     assert result["mcp"]["authorization_count"] == result["mcp"]["cli_dispatch_count"] == 0
 
 
-def test_real_entry_requires_opt_in_and_cleans_up_on_failure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("harness_name", ["opencode", "codex"])
+def test_real_entry_requires_opt_in_and_cleans_up_on_failure(tmp_path, monkeypatch, harness_name):
+    codex = harness_name == "codex"
     argv = ["--allow-real-u2", "--evidence-dir", str(tmp_path / "evidence")]
-    for role in ("kernel", "cli", "server", "model", "opencode"):
+    if codex:
+        argv.extend(("--harness", "codex", "--empty-base-instructions", "--probe-deadline", "240",
+                     "--max-tokens", "1536"))
+    for role in ("kernel", "cli", "server", "model", harness_name):
         argv.extend((f"--{role}", f"/{role}", f"--{role}-sha256", "a" * 64))
     args = real_r._parser(u2=True).parse_args(argv)
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     real_r._validate(args, u2=True)
-    assert (args.probe_deadline, args.ctx_size, args.max_tokens) == (120, 8192, 512)
+    assert (args.probe_deadline, args.ctx_size, args.max_tokens) == (
+        (240, 8192, 1536) if codex else (120, 8192, 512)
+    )
+    that_harness = (({"empty_base_instructions": False}, "codex_u2_requires_empty_base_instructions"),
+                    ({"ctx_size": 8191}, "provider_profile_out_of_range")) if codex else (
+        ({"codex": "/codex"}, "codex_options_require_codex_harness"),
+    )
     for change, reason in (
         ({"allow_real_u2": False}, "explicit_allow_real_u2"),
-        ({"probe_deadline": 121}, "provider_profile_out_of_range"),
-        ({"max_tokens": 513}, "provider_profile_out_of_range"),
-        ({"harness": "codex"}, "u2_requires_opencode_only"),
-        ({"codex": "/codex"}, "u2_requires_opencode_only"),
+        ({"probe_deadline": args.probe_deadline + 1}, "provider_profile_out_of_range"),
+        ({"max_tokens": args.max_tokens + 1}, "provider_profile_out_of_range"),
+        *that_harness,
         ({"server_sha256": None}, "server_sha256_required"),
     ):
         with pytest.raises(ri.Blocked, match=reason):
             real_r._validate(SimpleNamespace(**(vars(args) | change)), u2=True)
 
     def fail(args, evidence, result, root, received, deadline, **mode):
-        assert mode["u2"] and not mode["u1"] and 185 < deadline - time.monotonic() <= 190
+        budget = 300 if codex else 190
+        assert mode["u2"] and not mode["u1"] and budget - 5 < deadline - time.monotonic() <= budget
         (root / "synthetic.txt").touch()
         raise ri.Blocked("offline_simulated_failure")
 

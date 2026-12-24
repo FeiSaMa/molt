@@ -19,6 +19,8 @@ _RENDERERS = (pc.render_opencode_config, pc.render_codex_config)
 @pytest.mark.parametrize(("mode", "option", "auth_env", "other_mode"), [
     ("lk_drop_local_receipt", pc.LK_OPTION, pc.LK_AUTH_ENV, "unknown_drop_reply"),
     ("unknown_drop_reply", pc.U1_OPTION, pc.U1_AUTH_ENV, "lk_drop_local_receipt"),
+    ("pending_drop_result", pc.U2_OPTION, pc.U2_AUTH_ENV, "unknown_drop_reply"),
+    ("pending_drop_result", pc.U2_OPTION, pc.U2_AUTH_ENV, "lk_drop_local_receipt"),
 ])
 def test_codex_unknown_requires_exact_private_opt_in(mode, option, auth_env, other_mode):
     profile = pc.LocalProviderProfile(**_FIELDS)
