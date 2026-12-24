@@ -200,7 +200,7 @@ Codex 私有 TOML 默认关闭 LK。显式选择时，桥命令附加 `--lk-drop
 
 ## OpenCode U1 未授权提交的传输断开诊断（2026-12-25）
 
-入口为 `python -m tools.c1_equivalent.real_u1 --allow-real-u1`。只支持 OpenCode，需提供 kernel、CLI、llama-server、模型及 OpenCode 的绝对路径和 SHA-256。探针上限 120 秒、512 个输出 token，整案程序预算 190 秒，可在外层设置更短的验收时限。
+入口为 `python -m tools.c1_equivalent.real_u1 --allow-real-u1`。默认使用 OpenCode，需提供 kernel、CLI、llama-server、模型及 OpenCode 的绝对路径和 SHA-256。探针上限 120 秒、512 个输出 token，整案程序预算 190 秒，可在外层设置更短的验收时限。
 
 默认关闭。私有 MCP 命令必须带 `--unknown-drop-reply`，且桥环境必须带 `MOLT_C1_MCP_DIAGNOSTIC=1` 和 `MOLT_C1_MCP_UNKNOWN_DIAGNOSTIC=1`。U1 与 R、E1、E2、W、E3、LK 和普通只读模式互斥。host 从私有只读挂载的 Unix socket 接收一次完整提案，并逐字节比对提案及固定 A 快照的读取回执。匹配后记录见证报文长度和 SHA-256，关闭连接且不返回任何字节。host 没有提交执行回调，不签发授权或调用提交 CLI。坏报文和重放也收不到回执。
 
@@ -208,4 +208,16 @@ Codex 私有 TOML 默认关闭 LK。显式选择时，桥命令附加 `--lk-drop
 
 U1 输出 `RESULT.json` 和 `SUMMARY.md`，标记为 `diagnostic=true`、`formal=false`、`synthetic=true`。C-1 保持 `unmet`，正式入口及门禁不变。
 
-真实记录（工作目录 `~/.local/state/molt/work/2026-12-25-c1-opencode-u1/`）：`real-run-1/` **PASS**（约 79.1s）：host 收到 633 字节精确报文，提案计数 1、授权 0、提交 CLI 派发 0；MCP/原生回合验证精确 unknown，重放断开且未写入，状态/树指纹一致、清理干净。实跑后收紧 MCP 响应类型校验与重放异常记录，用最终候选复跑 `real-run-2/` 再次 **PASS**：active 前后均为 `7c33083b19db4039c99a76e20b390e28981f22a0f3d6620aa5ac449d6ca8d602`（B/gen2），`history_unchanged=true`、`workspace_unchanged=true`、`export_unchanged=true`、`edits_unchanged=true`、`replay_rejected=true`、`replay_no_write=true`、`temporary_workspace_removed=true`；`provider_proposal_count=1`、`authorization_count=0`、`cli_dispatch_count=0`、`submit_calls=1`、`submit_verified=true`、`snapshot_read_verified=true`；assistant `Submission outcome unknown: not confirmed.`，无残留。结果仍为诊断口径（diagnostic=true, formal=false, synthetic=true），不是正式 U1 证据；仅 OpenCode，Codex U1 未接；未做故障注入/独立复跑。
+真实记录（工作目录 `~/.local/state/molt/work/2026-12-25-c1-opencode-u1/`）：`real-run-1/` **PASS**（约 79.1s）：host 收到 633 字节精确报文，提案计数 1、授权 0、提交 CLI 派发 0；MCP/原生回合验证精确 unknown，重放断开且未写入，状态/树指纹一致、清理干净。实跑后收紧 MCP 响应类型校验与重放异常记录，用最终候选复跑 `real-run-2/` 再次 **PASS**：active 前后均为 `7c33083b19db4039c99a76e20b390e28981f22a0f3d6620aa5ac449d6ca8d602`（B/gen2），`history_unchanged=true`、`workspace_unchanged=true`、`export_unchanged=true`、`edits_unchanged=true`、`replay_rejected=true`、`replay_no_write=true`、`temporary_workspace_removed=true`；`provider_proposal_count=1`、`authorization_count=0`、`cli_dispatch_count=0`、`submit_calls=1`、`submit_verified=true`、`snapshot_read_verified=true`；assistant `Submission outcome unknown: not confirmed.`，无残留。结果仍为诊断口径（diagnostic=true, formal=false, synthetic=true），不是正式 U1 证据；该记录仅覆盖 OpenCode；未做故障注入/独立复跑。
+
+## Codex U1 未授权提交的传输断开诊断（2026-12-25）
+
+使用 `python -m tools.c1_equivalent.real_u1 --allow-real-u1 --harness codex --empty-base-instructions`，并提供 kernel、CLI、llama-server、模型和 Codex 的绝对路径及 SHA-256。Codex 使用支持 Responses namespace 的本地服务器，最小上下文为 8192，探针上限为 240 秒和 1536 个输出 token，整案程序预算为 300 秒。OpenCode 默认选项和预算保持不变。
+
+Codex 私有 TOML 默认关闭 U1。显式选择时，桥命令必须带 `--unknown-drop-reply`，环境必须带 `MOLT_C1_MCP_DIAGNOSTIC=1` 和 `MOLT_C1_MCP_UNKNOWN_DIAGNOSTIC=1`，并保留 `default_tools_approval_mode = "approve"`。U1 与普通 marker、R、E1、E2、W、E3、LK 互斥。探针要求 `--mcp-bridge --empty-base-instructions`、固定 A 导出及只读挂载的 host 通道，无需快照 token。WebSocket 累计捕获上限为 2 MiB，单帧和单消息上限为 256 KiB。
+
+同一回合必须先读取 A 的 `verification.txt` 一次，再用原始参数提交一次。原始 MCP trace 验证工具列表、顺序、参数、读取结果，以及提交返回的 `isError=true` 和精确的结构化、文本 unknown 结果（`w_channel_unavailable`）。Codex 随即停止调用工具，只回复 `Submission outcome unknown: not confirmed.`，包含末尾句号。host 独立见证精确提案后断开连接。验收要求零授权、零提交 CLI 派发、重放断开且零写入、前后工作区及对象库、状态、历史、A/B 导出和 C 编辑一致、active 保持 B/gen2，以及进程和临时目录清理。
+
+输出仍为 `RESULT.json` 和 `SUMMARY.md`，使用 `diagnostic=true`、`formal=false`、`synthetic=true` 标记。正式入口和门禁保持原样，C-1 仍为 `unmet`。
+
+2026-12-25 真实隔离诊断 **PASS**，耗时 125.206 秒，退出码 0。证据位于 `~/.local/state/molt/work/2026-12-25-c1-codex-u1/real-run-1/`。Codex 0.179.0 通过本地 llama-server 和 Qwen3.5 9B 按顺序读取一次、提交一次，原始 MCP 回执为精确的 `isError=true` / `w_channel_unavailable`，最终答复包含句号。host 收到 633 字节精确报文后断开连接，提案 1 次，授权和提交 CLI 派发均为 0 次。重放再次断开且无写入，active 保持 B/gen2，状态、历史、工作区及对象库、A/B 导出和 C 编辑均不变。监听器、进程及临时工作区已清理。实跑仅一次，覆盖空基础指令下的合成诊断。

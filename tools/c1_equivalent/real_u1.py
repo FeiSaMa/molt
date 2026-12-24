@@ -1,4 +1,4 @@
-"""Observe one synthetic OpenCode transport disconnect without a submit grant."""
+"""Observe one synthetic local harness transport disconnect without a submit grant."""
 
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
         )],
     })
     result.update(proposal=proposal, active_before=b_head)
-    budget = args.probe_deadline + 7
+    budget = args.probe_deadline + (12 if getattr(args, "harness", "opencode") == "codex" else 7)
     if ri._remaining(deadline - 12, received) < budget:
         raise ri.Blocked("insufficient_remaining_probe_budget")
     probe_limit = time.monotonic() + budget
