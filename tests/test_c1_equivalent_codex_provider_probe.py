@@ -13,9 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.c1_equivalent import mcp_server, mcp_stdio, provider_config, w_channel
+from tools.c1_equivalent import e1_input, mcp_server, mcp_stdio, provider_config, w_channel
 from tools.c1_equivalent import real_codex_provider_probe as probe
 from tools.c1_equivalent._isolated_codex_provider_worker import (
+    _e1_prompt,
     _e3_prompt,
     _submit_denial_prompt,
     _thread_start_request,
@@ -555,6 +556,101 @@ def _bridge_trace(frames):
     return {"bridge-11.jsonl": ("\n".join(map(json.dumps, trace)) + "\n").encode()}
 
 
+E1_PROPOSAL = {key: value for key, value in E2_PROPOSAL.items() if key != "expect_head"}
+
+
+def test_codex_e1_options_and_prompt(tmp_path, monkeypatch):
+    monkeypatch.setattr(probe.os, "geteuid", lambda: 1000)
+    args = probe._parser().parse_args([
+        "--allow-codex-provider-probe", "--empty-base-instructions", "--mcp-bridge",
+        "--e1-missing-input", "--e1-proposal-json", json.dumps(E1_PROPOSAL), "--ctx-size", "8192",
+        "--deadline-seconds", "240", "--max-tokens", "1536",
+        "--server", "/server", "--model", "/model", "--codex", "/codex", "--evidence-dir", str(tmp_path),
+    ])
+    (tmp_path / "verification.txt").write_text("synthetic")
+    args.snapshot_dir, args.snapshot_file = str(tmp_path), "verification.txt"
+    assert probe._snapshot_options(args)["files"] == {"verification.txt": "synthetic"}
+    proposal = probe.provider._e1_proposal(args)
+    assert proposal == E1_PROPOSAL
+    config = {"mcp_bridge": True, "e1_proposal": proposal}
+    prompt = _e1_prompt(config)
+    assert f"Call {mcp_stdio.SUBMIT_TOOL} exactly once" in prompt
+    assert e1_input.encode(proposal).decode() in prompt
+    for phrase in ("Do not add expect_head", "Do not call any other tool or retry", "invalid_args", e1_input.FINAL):
+        assert phrase in prompt
+    assert "including the trailing period" in prompt and f'"{e1_input.FINAL}"' in prompt
+    for changes in ({"mcp_bridge": False}, {"w_channel_dir": w_channel.MOUNT}, {"e3_stale": True},
+                    {"w_proposal": {}}, {"e2_proposal": {}}, {"runtime_ro": [w_channel.MOUNT]}):
+        with pytest.raises(ProbeError):
+            _e1_prompt(config | changes)
+    for field, value, error in (
+        ("e1_missing_input", False, "proposal_requires_missing_input_mode"),
+        ("mcp_bridge", False, "exclusive_mcp_bridge"),
+        ("e2_submit_denial", True, "exclusive_mcp_bridge"), ("w_submit", True, "exclusive_mcp_bridge"),
+        ("e3_stale", True, "exclusive_mcp_bridge"), ("w_channel_dir", "/channel", "exclusive_mcp_bridge"),
+        ("w_proposal_json", "{}", "exclusive_mcp_bridge"), ("proposal_json", "{}", "exclusive_mcp_bridge"),
+        ("expect_token", "unexpected", "exclusive_mcp_bridge"),
+        ("e1_proposal_json", None, "missing_or_too_large"),
+        ("e1_proposal_json", " " * e1_input.MAX_PROPOSAL_BYTES + "{}", "missing_or_too_large"),
+        ("e1_proposal_json", '{"branch":"a","branch":"b"}', "invalid_e1_proposal"),
+        ("e1_proposal_json", json.dumps(E2_PROPOSAL), "invalid_e1_proposal"),
+        ("e1_proposal_json", json.dumps(E1_PROPOSAL | {"files": []}), "invalid_e1_proposal"),
+        ("empty_base_instructions", False, "codex_e1_requires_empty_base_instructions"),
+        ("ctx_size", 8191, "profile_out_of_range"), ("max_tokens", 1537, "profile_out_of_range"),
+        ("deadline_seconds", 241, "deadline_out_of_range"),
+    ):
+        modified = SimpleNamespace(**(vars(args) | {field: value}))
+        with ExitStack() as stack, pytest.raises(probe.ri.Blocked, match=error):
+            probe._prepare(modified, stack, None, {}, {}, 0, [])
+
+
+def _e1_trace(mode="valid"):
+    names = ["submit_request", "read_file"] if mode == "extra_listing" else ["submit_request"]
+    arguments = (E1_PROPOSAL | {"expect_generation": float(E1_PROPOSAL["expect_generation"])}) if (
+        mode == "arguments") else E1_PROPOSAL
+    submit = {"id": 2, "method": "tools/call", "params": {"name": "submit_request", "arguments": arguments}}
+    frames = [
+        ("request", {"id": 0, "method": "initialize"}),
+        ("response", {"id": 0, "result": {"serverInfo": {"name": mcp_stdio.SERVER_NAME}}}),
+        ("request", {"method": "notifications/initialized"}),
+        ("request", {"id": 1, "method": "tools/list"}),
+        ("response", {"id": 1, "result": {"tools": [{"name": name} for name in names]}}),
+    ]
+    if mode != "missing":
+        frames.append(("request", submit))
+    reply = {"id": 2, "error": e1_input.ERROR}
+    if mode in ("pending", "committed"):
+        reply = {"id": 2, "result": {"structuredContent": {"status": mode}}}
+    if mode == "mixed_response":
+        reply["result"] = {}
+    if mode == "wrong_error":
+        reply["error"] = e1_input.ERROR | {"data": {"code": "other"}}
+    if mode not in ("missing", "no_reply"):
+        frames.append(("response", reply))
+    if mode == "repeat":
+        frames.append(("request", submit | {"id": 3}))
+    if mode == "extra_tool":
+        frames.append(("request", {"id": 3, "method": "tools/call", "params": {"name": "read_file"}}))
+    return _bridge_trace(frames)
+
+
+@pytest.mark.parametrize("mode", [
+    "valid", "missing", "repeat", "arguments", "pending", "committed", "mixed_response", "no_reply",
+    "wrong_error", "extra_listing", "extra_tool",
+])
+def test_codex_e1_trace_requires_single_exact_jsonrpc_error(mode):
+    result = {"events": {"process": [{"role": "codex", "pid": 22}]}}
+    facts = probe._mcp_facts(_e1_trace(mode), result, e1_proposal=E1_PROPOSAL)
+    assert facts["missing_input_verified"] is (mode == "valid")
+    if mode == "valid":
+        assert facts["tools"] == ["submit_request"] and facts["submit_calls"] == 1
+        call, = facts["calls"]
+        assert call["name"] == "submit_request" and call["arguments"] == E1_PROPOSAL
+        assert call["error"] == e1_input.ERROR and call["result"] == {}
+    elif mode != "missing":
+        assert facts["reason"].startswith("mcp_trace_invalid:")
+
+
 @pytest.mark.parametrize("mode", [
     "valid", "missing", "repeat", "arguments", "result", "no_reply", "no_error", "unlisted", "extra_tool",
 ])
@@ -633,10 +729,14 @@ def test_codex_e3_prepare_rejects_mixed_modes_before_assets(tmp_path, monkeypatc
             probe._prepare(mixed, stack, None, {}, {}, 0, [])
 
 
-def test_codex_e3_prepare_pins_private_channel_and_grants_only_e3(tmp_path, monkeypatch):
+@pytest.mark.parametrize("e1", [False, True], ids=["e3-with-channel", "e1-without-channel"])
+def test_codex_prepare_diagnostic_channel_and_grant(tmp_path, monkeypatch, e1):
     snapshot_dir = tmp_path / "snapshot"
     snapshot_dir.mkdir()
     options = _e3_options(snapshot_dir) | {"w_channel_dir": str(tmp_path / "channel")}
+    if e1:
+        options = {key: options[key] for key in ("snapshot_dir", "snapshot_file", "mcp_bridge")}
+        options["e1_proposal_json"] = json.dumps(E1_PROPOSAL)
     monkeypatch.setattr(probe.iso, "_runtime", lambda *args: (Path("/stdlib"), {}))
     monkeypatch.setattr(probe.harness, "_runtime", lambda *args: (Path("/stdlib"), {}, 100))
     monkeypatch.setattr(probe.harness, "_bundle", lambda *args, **kwargs: (101, "a" * 64))
@@ -655,24 +755,35 @@ def test_codex_e3_prepare_pins_private_channel_and_grants_only_e3(tmp_path, monk
         file.chmod(0o700)
         assets[role] = (file, hashlib.sha256(file.read_bytes()).hexdigest())
     args = probe._parser().parse_args(args_for(assets, tmp_path / "evidence") + [
-        "--allow-codex-provider-probe", "--e3-stale", "--empty-base-instructions", "--ctx-size", "8192",
+        "--allow-codex-provider-probe", "--e1-missing-input" if e1 else "--e3-stale",
+        "--empty-base-instructions", "--ctx-size", "8192",
         "--max-tokens", "1536", "--deadline-seconds", "240",
     ])
     vars(args).update(options)
     raw = {}
     evidence = SimpleNamespace(path=tmp_path, publish=lambda *args, **kwargs: None)
     with ExitStack() as stack:
-        caller = w_channel.Caller(E3_PROPOSAL, w_channel.read_result(E3_TOKEN), lambda _: None,
-                                  deadline=probe.time.monotonic() + 5, e3_stale=True)
-        w_channel.Listener(args.w_channel_dir, caller, stack)
+        if not e1:
+            caller = w_channel.Caller(E3_PROPOSAL, w_channel.read_result(E3_TOKEN), lambda _: None,
+                                      deadline=probe.time.monotonic() + 5, e3_stale=True)
+            w_channel.Listener(args.w_channel_dir, caller, stack)
         config, _, fds, _ = probe._prepare(args, stack, evidence, {}, raw, probe.time.monotonic() + 5, [])
+        server = tomllib.loads(raw["codex.config.toml"].decode())["mcp_servers"]["c1_bridge"]
+        if e1:
+            assert config["e1_proposal"] == E1_PROPOSAL
+            assert config["snapshot"]["files"] == E3_SNAPSHOT["files"]
+            assert set(binds) == {mcp_stdio.BRIDGE, probe.iso.MODEL, probe.iso.SERVER, "/usr/bin/codex"}
+            assert "w_channel_dir" not in config and w_channel.MOUNT not in config["runtime_ro"]
+            assert server["args"][-1] == provider_config.E1_INPUT_OPTION
+            assert server["env"] == {mcp_stdio.AUTH_ENV: "1", provider_config.E1_INPUT_AUTH_ENV: "1"}
+            assert set(config["env"]) - set(probe.harness.ROLE_ENV) == {mcp_stdio.AUTH_ENV}
+            return
         assert config["e3_stale"] is True and config["w_proposal"] == E3_PROPOSAL
         assert config["env"][provider_config.E3_AUTH_ENV] == config["env"][mcp_stdio.AUTH_ENV] == "1"
         assert provider_config.W_AUTH_ENV not in config["env"] and provider_config.E2_AUTH_ENV not in config["env"]
         assert config["w_channel_dir"] == w_channel.MOUNT and w_channel.MOUNT in config["runtime_ro"]
         assert binds[w_channel.MOUNT] in fds
         assert os.fstat(binds[w_channel.MOUNT]).st_ino == Path(args.w_channel_dir).stat().st_ino
-        server = tomllib.loads(raw["codex.config.toml"].decode())["mcp_servers"]["c1_bridge"]
         assert server["args"][-1] == provider_config.E3_OPTION
         assert E3_TOKEN.encode() not in raw["codex.config.toml"]
 
@@ -732,19 +843,24 @@ def test_codex_e3_trace_requires_one_verified_read_and_stale_receipt(mode):
 
 
 @pytest.mark.parametrize("extra_tool", [None, "commandExecution", "mcpToolCall", "dynamicToolCall"])
-def test_codex_e3_native_turn_rejects_additional_tools(extra_tool):
+@pytest.mark.parametrize("mode", ["e1", "e3"])
+def test_codex_native_turn_rejects_additional_tools(extra_tool, mode):
+    e1 = mode == "e1"
+    output = e1_input.FINAL if e1 else w_channel.STALE_FINAL
+    flags = {"e1_missing_input": e1, "e3_stale": not e1}
     items = [{"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "prompt"}]},
-             {"type": "mcpToolCall", "server": "c1_bridge", "tool": "read_file"},
              {"type": "mcpToolCall", "server": "c1_bridge", "tool": "submit_request"},
-             {"type": "agentMessage", "id": "a", "text": w_channel.STALE_FINAL}]
+             {"type": "agentMessage", "id": "a", "text": output}]
+    if not e1:
+        items.insert(1, {"type": "mcpToolCall", "server": "c1_bridge", "tool": "read_file"})
     if extra_tool:
         items.insert(-1, {"type": extra_tool, "server": "c1_bridge", "tool": "submit_request"})
     thread = {"id": "thread", "modelProvider": "local", "turns": [{"id": "turn", "status": "completed", "items": items}]}
     if extra_tool:
-        with pytest.raises(ProbeError, match="codex_e3_unexpected_native_tool_sequence"):
-            inspect_turn(thread, "thread", "turn", "prompt", e3_stale=True)
+        with pytest.raises(ProbeError, match=f"codex_{mode}_unexpected_native_tool_sequence"):
+            inspect_turn(thread, "thread", "turn", "prompt", **flags)
     else:
-        assert inspect_turn(thread, "thread", "turn", "prompt", e3_stale=True)["output"] == w_channel.STALE_FINAL
+        assert inspect_turn(thread, "thread", "turn", "prompt", **flags)["output"] == output
 
 
 @pytest.mark.parametrize(("output", "accepted"), [
@@ -763,7 +879,12 @@ def test_codex_e3_probe_requires_assistant_stale_rejection(monkeypatch, output, 
     _assert_probe_answer(monkeypatch, output, accepted, e3=True)
 
 
-def _assert_probe_answer(monkeypatch, output, accepted, *, e3):
+@pytest.mark.parametrize("output", [e1_input.FINAL, e1_input.FINAL[:-1], "Submission committed.", e1_input.FINAL + "\n"])
+def test_codex_e1_requires_exact_final_reply(monkeypatch, output):
+    _assert_probe_answer(monkeypatch, output, output == e1_input.FINAL, e1=True)
+
+
+def _assert_probe_answer(monkeypatch, output, accepted, *, e3=False, e1=False):
     monkeypatch.setattr(probe.provider, "_check_cleanup", lambda *args: None)
     monkeypatch.setattr(probe.provider, "_check_wire", lambda *args: None)
     monkeypatch.setattr(probe, "isolation_ok", lambda *args: True)
@@ -771,6 +892,8 @@ def _assert_probe_answer(monkeypatch, output, accepted, *, e3):
     config = {"mcp_bridge": True, "alias": "demo"}
     if e3:
         config.update(e3_stale=True, w_proposal=E3_PROPOSAL, snapshot=E3_SNAPSHOT)
+    elif e1:
+        config.update(e1_proposal=E1_PROPOSAL, snapshot={"files": {"verification.txt": "synthetic"}})
     else:
         config["e2_proposal"] = E2_PROPOSAL
     result = {
@@ -791,15 +914,20 @@ def _assert_probe_answer(monkeypatch, output, accepted, *, e3):
         "assistant": {"thread_id": "thread-1", "turn_id": "turn-1", "message_id": "assistant-1",
                       "user_message_id": "user-1", "output": output},
     }
-    raw = (_e3_trace()[0] if e3 else _e2_trace()) | dict.fromkeys(
+    if e1:
+        result["events"]["mcp_setup"] = [{"facts": {"host_channel_mounted": False}}]
+    raw = (_e3_trace()[0] if e3 else _e1_trace() if e1 else _e2_trace()) | dict.fromkeys(
         ("ws.tx.bin", "ws.rx.bin", "health-00.body.bin", "models.body.bin"), b"x")
-    mode = "stale_rejection" if e3 else "denial"
+    mode = "missing_input_rejection" if e1 else "stale_rejection" if e3 else "denial"
     if accepted:
         probe._assess(config, raw, result, None)
     else:
         with pytest.raises(probe.Failed, match=f"codex_assistant_{mode}_not_observed"):
             probe._assess(config, raw, result, None)
-    assert result[f"assistant_{mode}_verified"] is accepted
+    assert result[f"assistant_{'missing_input' if e1 else mode}_verified"] is accepted
+    if e1:
+        assert result["host_channel_mounted"] is False
+        assert result["authorization_count"] == result["cli_dispatch_count"] == 0
 
 
 @pytest.mark.parametrize("flags", [["--empty-base-instructions=false"], ["--base-instructions=x"]])
@@ -899,4 +1027,5 @@ def test_real_codex_provider_opt_in(tmp_path):
 
 
 def test_codex_mcp_bundle_includes_snapshot_support():
+    assert "tools/c1_equivalent/e1_input.py" in probe.MCP_BUNDLE
     assert "tools/c1_equivalent/snapshot_input.py" in probe.MCP_BUNDLE

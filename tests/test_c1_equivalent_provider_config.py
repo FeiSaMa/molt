@@ -16,6 +16,37 @@ _ARGV = ("/c1-tools/bridge", "--stdio", "--socket", "/workspace/run/bridge.sock"
 _RENDERERS = (pc.render_opencode_config, pc.render_codex_config)
 
 
+def test_codex_e1_requires_exact_diagnostic_configuration():
+    profile = pc.LocalProviderProfile(**_FIELDS)
+    argv = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",
+            "--state-dir", "/workspace/mcp-state", pc.E1_INPUT_OPTION]
+    config = pc.render_codex_config(profile, mcp_command=argv, mcp_diagnostic=True, e1_missing_input=True)
+    server = tomllib.loads(config)["mcp_servers"]["c1_bridge"]
+    assert [server["command"], *server["args"]] == argv
+    assert server["env"] == {"MOLT_C1_MCP_DIAGNOSTIC": "1", pc.E1_INPUT_AUTH_ENV: "1"}
+    assert server["default_tools_approval_mode"] == "approve"
+    pc.validate_rendered_config(config)
+    for tampered in (
+        config.replace(f', "{pc.E1_INPUT_OPTION}"', ""),
+        config.replace(f'{pc.E1_INPUT_AUTH_ENV} = "1"\n', ""),
+        config.replace(f'{pc.E1_INPUT_AUTH_ENV} = "1"', f'{pc.E1_INPUT_AUTH_ENV} = "0"'),
+        config.replace('MOLT_C1_MCP_DIAGNOSTIC = "1"\n', ""),
+        config.replace('"approve"', '"prompt"'),
+        config.replace('"/workspace/mcp-state"', '"/workspace/alternate"'),
+        *(config + f'{key} = "1"\n' for key in (pc.E2_AUTH_ENV, pc.W_AUTH_ENV, pc.E3_AUTH_ENV)),
+        *(config.replace(pc.E1_INPUT_OPTION, flag) for flag in (pc.E2_OPTION, pc.W_OPTION, pc.E3_OPTION)),
+    ):
+        with pytest.raises(ValueError):
+            pc.validate_rendered_config(tampered)
+    for flags in ({}, {"e1_missing_input": "yes"}, *(
+        {"e1_missing_input": True, other: True} for other in ("submit_denial", "w_submit", "e3_stale")
+    )):
+        with pytest.raises(ValueError):
+            pc.render_codex_config(profile, mcp_command=argv, mcp_diagnostic=True, **flags)
+    with pytest.raises(ValueError):
+        pc.render_codex_config(profile, mcp_command=argv, e1_missing_input=True)
+
+
 def test_codex_e3_requires_exact_diagnostic_configuration():
     profile = pc.LocalProviderProfile(**_FIELDS)
     argv = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",

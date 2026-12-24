@@ -178,11 +178,13 @@ def render_opencode_config(
 
 _MCP_DIAGNOSTIC_ENV = {"MOLT_C1_MCP_DIAGNOSTIC": "1"}
 _MCP_E2_ENV = _MCP_DIAGNOSTIC_ENV | {E2_AUTH_ENV: "1"}
+_MCP_E1_INPUT_ENV = _MCP_DIAGNOSTIC_ENV | {E1_INPUT_AUTH_ENV: "1"}
 
 
 def _codex_data(
     profile: LocalProviderProfile, argv: list[str] | None, mcp_diagnostic: bool = False,
     *, submit_denial: bool = False, w_submit: bool = False, e3_stale: bool = False,
+    e1_missing_input: bool = False,
 ) -> dict:
     if type(mcp_diagnostic) is not bool or (mcp_diagnostic and argv is None):
         raise ValueError("mcp_diagnostic requires a private MCP command")
@@ -196,6 +198,10 @@ def _codex_data(
         not mcp_diagnostic or argv != _E2_COMMAND
     )):
         raise ValueError("submit_denial requires the exact private diagnostic MCP command")
+    if type(e1_missing_input) is not bool or (e1_missing_input and (
+        not mcp_diagnostic or argv != _E1_INPUT_COMMAND or submit_denial or w_submit or e3_stale
+    )):
+        raise ValueError("E1 requires the exact private diagnostic MCP command")
     config = {
         "model": profile.model_alias,
         "model_provider": "local",
@@ -215,6 +221,8 @@ def _codex_data(
             env[W_AUTH_ENV] = "1"
         if e3_stale:
             env[E3_AUTH_ENV] = "1"
+        if e1_missing_input:
+            env.update(_MCP_E1_INPUT_ENV)
         server = {"command": argv[0], "args": argv[1:], "env": env}
         if mcp_diagnostic:
             server["default_tools_approval_mode"] = "approve"
@@ -230,12 +238,14 @@ def render_codex_config(
     submit_denial: bool = False,
     w_submit: bool = False,
     e3_stale: bool = False,
+    e1_missing_input: bool = False,
 ) -> str:
     """Build private Codex TOML. The local server's Responses support needs a live probe."""
     _require_profile(profile)
-    argv = _mcp_argv(mcp_command, submit_denial=submit_denial, w_submit=w_submit, e3_stale=e3_stale)
+    argv = _mcp_argv(mcp_command, submit_denial=submit_denial, w_submit=w_submit, e3_stale=e3_stale,
+                    e1_missing_input=e1_missing_input)
     data = _codex_data(profile, argv, mcp_diagnostic, submit_denial=submit_denial, w_submit=w_submit,
-                       e3_stale=e3_stale)
+                       e3_stale=e3_stale, e1_missing_input=e1_missing_input)
     lines = [f"model = {json.dumps(data['model'])}", 'model_provider = "local"', ""]
     lines.append("[model_providers.local]")
     lines.extend(
@@ -309,6 +319,7 @@ def _validated_data(config: dict | str) -> dict:
             submit_denial = False
             w_submit = False
             e3_stale = False
+            e1_missing_input = False
             if "mcp_servers" in data:
                 server = data["mcp_servers"][_BRIDGE]
                 if not isinstance(server.get("env"), dict) or not isinstance(server.get("args"), list):
@@ -316,11 +327,13 @@ def _validated_data(config: dict | str) -> dict:
                 submit_denial = server["env"] == _MCP_E2_ENV
                 w_submit = server["env"] == (_MCP_DIAGNOSTIC_ENV | {W_AUTH_ENV: "1"})
                 e3_stale = server["env"] == (_MCP_DIAGNOSTIC_ENV | {E3_AUTH_ENV: "1"})
+                e1_missing_input = server["env"] == _MCP_E1_INPUT_ENV
                 argv = _mcp_argv([server["command"], *server["args"]], submit_denial=submit_denial,
-                                 w_submit=w_submit, e3_stale=e3_stale)
-                mcp_diagnostic = submit_denial or w_submit or e3_stale or server["env"] == _MCP_DIAGNOSTIC_ENV
+                                 w_submit=w_submit, e3_stale=e3_stale, e1_missing_input=e1_missing_input)
+                mcp_diagnostic = (submit_denial or w_submit or e3_stale or e1_missing_input
+                                  or server["env"] == _MCP_DIAGNOSTIC_ENV)
             expected = _codex_data(profile, argv, mcp_diagnostic, submit_denial=submit_denial,
-                                   w_submit=w_submit, e3_stale=e3_stale)
+                                   w_submit=w_submit, e3_stale=e3_stale, e1_missing_input=e1_missing_input)
         else:
             raise ValueError("expected OpenCode dict or Codex TOML text")
     except (AttributeError, KeyError, TypeError, tomllib.TOMLDecodeError):
