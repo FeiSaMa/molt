@@ -31,3 +31,13 @@ OpenCode 与 llama-server 的连接上插入代理，因此该连接的原始字
 并用离线测试覆盖该格式，未再次真跑。证据在
 `~/.local/state/molt/work/2026-12-22-c1-providerprobe/real/RESULT.json`。
 OpenCode 配置实际生效、两服务接线和模型生成仍未确认。该诊断不会改变 C-1 正式门禁。
+
+## OpenCode MCP stdio 真实接线诊断（2026-12-24）
+
+在隔离沙箱（仅 lo、无默认路由、隐藏宿主路径/凭据、`/project` 与 `/c1-tools` 只读、`/workspace` 私有 tmpfs）内，真实 OpenCode 2.6.4 + CPU llama-server（qwen3.5-9B）通过 `real_provider_probe --mcp-bridge` 完成一次最小 MCP 工具闭环诊断：
+
+- OpenCode 用 `render_opencode_config(..., mcp_command=["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace", "--state-dir", "/workspace/mcp-state"], workspace="/workspace", tool_call=True)` 渲染私有配置。实际加载器需要模型条目 `tool_call: true`（模型能力开关），以及 MCP 条目 `enabled: true`、`codemode: false`，才会把该本地 MCP 的工具暴露给模型。
+- `mcp_stdio.py` 是只读诊断桥入口，只提供 `list_files` / `read_file`（`submit_request` 返回 `submit_disabled`），要求环境变量 `MOLT_C1_MCP_DIAGNOSTIC=1`，原始 JSON-RPC 帧及 PID/PPID 记录在 `/workspace/mcp-state/bridge-<pid>.jsonl`，运行后回收为证据。
+- 2026-12-24 真实真跑（`~/.local/state/molt/work/2026-12-24-c1-mcpbridge/real-mcp2/RESULT.json`）：`PASS`，reason `isolated_mcp_tool_reply_observed`；`initialize`、`tools/list`（`list_files`、`read_file`）和 `tools/call` 全部成立。Qwen3.5 实际调用 `c1_bridge_list_files({"path": "."})`，返回的 `structuredContent` 列出预置文件 `molt-c1-marker.txt`，tool_receiver 回执与桥 trace 一致，OpenCode、llama-server 与桥进程/监听全部清理。
+- 限制：这是**诊断**（`diagnostic=true, formal=false`），只覆盖一次 `list_files` 真实工具调用；`read_file` 只有离线测试，未验证写/提交、多轮或其他模型。不改变 `run.py` 固定 `BLOCKED`、正式门禁、证据等级或 C-1 结论。
+- 首次尝试因实现中途的启动器 fd 传递缺陷得到 `sandbox_setup_or_worker_failed`（记录保留在 `real-mcp/`，不作为结论）；修正后 `real-mcp2` 通过。

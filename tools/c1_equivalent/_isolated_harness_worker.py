@@ -146,7 +146,7 @@ class Harness(WireProbe):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
-            cwd=self.config["env"]["HOME"],
+            cwd=self.config.get("cwd", self.config["env"]["HOME"]),
             env=self.config["env"],
         )
         if report:

@@ -97,10 +97,13 @@ def render_opencode_config(
     *,
     mcp_command: Sequence[str] | None = None,
     workspace: str | None = None,
+    tool_call: bool = False,
 ) -> dict:
     """Build OpenCode JSON data. The launcher owns the harness cwd and mounts."""
     _require_profile(profile)
     argv = _mcp_argv(mcp_command, workspace)
+    if type(tool_call) is not bool or (tool_call and argv is None):
+        raise ValueError("tool_call requires a private MCP command")
     alias = profile.model_alias
     options = {"baseURL": profile.base_url}
     if profile.api_key is not None:
@@ -115,14 +118,17 @@ def render_opencode_config(
                 "npm": "@ai-sdk/openai-compatible",
                 "name": "C-1 Local",
                 "options": options,
-                "models": {alias: {"name": alias}},
+                "models": {alias: {"name": alias, **({"tool_call": True} if tool_call else {})}},
             },
         },
     }
     # OpenCode's catalog and SDK loading also need launcher-level isolation.
     if argv is not None:
-        # OpenCode 2.6.4 uses a disabled field for local MCP entries.
-        server = {"type": "local", "command": argv, "disabled": False}
+        server = {"type": "local", "command": argv}
+        if tool_call:
+            server.update(enabled=True, codemode=False)
+        else:
+            server["disabled"] = False
         if workspace is not None:
             server["cwd"] = workspace
         config["mcp"] = {_BRIDGE: server}
@@ -206,7 +212,8 @@ def _validated_data(config: dict | str) -> dict:
             server = config["mcp"][_BRIDGE] if "mcp" in config else {}
             data = config
             expected = render_opencode_config(
-                profile, mcp_command=server.get("command"), workspace=server.get("cwd")
+                profile, mcp_command=server.get("command"), workspace=server.get("cwd"),
+                tool_call=config["provider"]["local"]["models"][alias].get("tool_call", False),
             )
         elif type(config) is str:
             data = tomllib.loads(config)

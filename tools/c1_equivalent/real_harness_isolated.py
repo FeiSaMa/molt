@@ -164,7 +164,8 @@ def _runtime(kind, binary_fd, deadline, received, stack):
 
 
 def _command(
-    config, binary_fd, bundle_fd, runtime, *, extra_binds=(), worker="_isolated_harness_worker"
+    config, binary_fd, bundle_fd, runtime, *, extra_binds=(), private_workspace=False,
+    worker="_isolated_harness_worker"
 ):
     stdlib, mounts, vendor_fd = runtime
     tools = iso.TOOLS
@@ -206,6 +207,9 @@ def _command(
     ]
     for path in ("/private-home", "/tmp", "/var/tmp", "/run"):
         argv += ["--size", "33554432", "--perms", "0700", "--tmpfs", path]
+    if private_workspace:
+        argv += ["--size", "4194304", "--perms", "0700", "--tmpfs", "/workspace"]
+        argv += ["--dir", "/project"]
     for target, source in sorted(mounts.items()):
         argv += ["--ro-bind", str(source), target]
     if vendor_fd is not None:

@@ -10,6 +10,7 @@ import resource
 import selectors
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -266,7 +267,7 @@ def checked_id(value):
     return value
 
 
-def terminal(rows, prompt_id, model):
+def terminal(rows, prompt_id, model, *, mcp_bridge=False):
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ProbeError("messages_invalid_data")
     user_at = next(
@@ -318,7 +319,7 @@ def terminal(rows, prompt_id, model):
         raise ProbeError("assistant_model_mismatch")
     if row.get("finish") != "stop":
         raise ProbeError("assistant_finish_not_stop")
-    if output.strip() != "OK":
+    if not mcp_bridge and output.strip() != "OK":
         raise ProbeError("assistant_output_mismatch" if output else "assistant_empty_output")
     return True
 
@@ -349,6 +350,18 @@ def flow(services, server, opencode):
     token = match.group(1)
     services.secret_token = token
     opencode.authorize(token)
+    mcp_bridge = config.get("mcp_bridge", False)
+    permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
+    prompt = PROMPT
+    if mcp_bridge:
+        from . import mcp_stdio as mcp
+
+        opencode.call("mcp-status", "GET", "/api/mcp")
+        permissions.append({"action": mcp.TOOL, "resource": "*", "effect": "allow"})
+        prompt = (
+            f"Call the {mcp.TOOL} MCP tool now with arguments {{}} to list the files in "
+            "the diagnostic workspace. Use the actual tool. Then report the filename it returned."
+        )
     model = {"providerID": "local", "id": config["alias"]}
     session = payload(
         "session",
@@ -359,7 +372,7 @@ def flow(services, server, opencode):
             {
                 "title": "C-1 provider diagnostic",
                 "model": model,
-                "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+                "permissions": permissions,
             },
         ),
         (200, 201),
@@ -374,7 +387,7 @@ def flow(services, server, opencode):
             "POST",
             base + "/prompt",
             {
-                "text": PROMPT,
+                "text": prompt,
                 "resume": True,
             },
         ),
@@ -390,10 +403,61 @@ def flow(services, server, opencode):
     for attempt in range(MAX_MESSAGES):
         label = f"messages-{attempt:02}"
         rows = payload(label, opencode.call(label, "GET", base + "/message?order=asc"))
-        if terminal(rows, prompt_id, model):
+        if terminal(rows, prompt_id, model, mcp_bridge=mcp_bridge):
             return
         services.pause(0.15)
     raise ProbeError("assistant_terminal_message_missing")
+
+
+def setup_mcp():
+    from . import mcp_stdio as mcp
+
+    workspace = Path(mcp.WORKSPACE)
+    mount = next(
+        (line for line in Path("/proc/self/mountinfo").read_text().splitlines()
+         if line.split()[4] == mcp.WORKSPACE),
+        "",
+    )
+    if (
+        not mount.partition(" - ")[2].startswith("tmpfs ")
+        or workspace.stat().st_uid != os.geteuid()
+        or stat.S_IMODE(workspace.stat().st_mode) != 0o700
+        or any(workspace.iterdir())
+        or not os.access(mcp.BRIDGE, os.X_OK)
+        or not os.access("/usr/bin/python3", os.X_OK)
+    ):
+        raise ProbeError("mcp_private_workspace_or_runtime_rejected")
+    files = workspace / "files"
+    files.mkdir(mode=0o700)
+    Path(mcp.STATE).mkdir(mode=0o700)
+    for name, content in mcp.FIXTURE.items():
+        with (files / name).open("x", encoding="utf-8") as stream:
+            stream.write(content)
+    emit("mcp_setup", facts={"workspace_mount": mount, "fixtures": mcp.FIXTURE,
+                             "python": sys.executable, "python_version": sys.version})
+
+
+def capture_mcp():
+    from . import mcp_stdio as mcp
+
+    directory = Path(mcp.STATE)
+    if not directory.exists():
+        return
+    entries = sorted(directory.iterdir())
+    if len(entries) > mcp.MAX_TRACES:
+        raise ProbeError("mcp_trace_count_exceeded")
+    for path in entries:
+        if not re.fullmatch(r"bridge-[1-9][0-9]{0,9}.jsonl", path.name):
+            raise ProbeError("mcp_trace_path_invalid")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ProbeError("mcp_trace_file_invalid")
+            data = stream.read(mcp.MAX_TRACE + 1)
+            if len(data) > mcp.MAX_TRACE:
+                raise ProbeError("mcp_trace_size_exceeded")
+            _artifact(path.name, data)
 
 
 def main(config):
@@ -414,6 +478,8 @@ def main(config):
             attest(config)
             os.umask(0o077)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            if config.get("mcp_bridge"):
+                setup_mcp()
             with Path(config["env"]["OPENCODE_CONFIG"]).open("xb") as stream:
                 stream.write(config["provider_config"].encode())
             services.version()
@@ -453,6 +519,11 @@ def main(config):
                 for client in clients:
                     for name, data in client.evidence.items():
                         _artifact(name, _redact(data))
+                if config.get("mcp_bridge"):
+                    try:
+                        capture_mcp()
+                    except (OSError, ProbeError) as exc:
+                        reason = f"{reason}; {exc}" if reason else str(exc)
     if interrupted:
         reason = f"interrupted:{signal.Signals(interrupted[0]).name}"
     if reason is not None:
