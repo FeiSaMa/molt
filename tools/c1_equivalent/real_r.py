@@ -13,7 +13,14 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import pins, real_codex_provider_probe, real_e1, real_provider_probe, snapshot_input
+from . import (
+    mcp_server,
+    pins,
+    real_codex_provider_probe,
+    real_e1,
+    real_provider_probe,
+    snapshot_input,
+)
 from . import real_inference as ri
 from .gate import EXIT
 from .real_harness_isolated import Evidence, Failed
@@ -23,31 +30,40 @@ ROLES = (*BASE_ROLES, *real_provider_probe.TARGETS)
 TARGET = "verification.txt"
 INDEX = "index.txt"
 MAX_SECONDS = 190
+E2_MAX_SECONDS = 175
 
 
-def _parser():
-    parser = ri.Parser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--allow-real-r", action="store_true")
+def _parser(*, e2=False):
+    description = "Run one synthetic OpenCode authorization-denial diagnostic." if e2 else __doc__
+    parser = ri.Parser(description=description, allow_abbrev=False)
+    parser.add_argument("--allow-real-e2" if e2 else "--allow-real-r", action="store_true")
     for role in (*BASE_ROLES, *real_provider_probe.TARGETS):
         parser.add_argument(f"--{role}")
         parser.add_argument(f"--{role}-sha256")
-    parser.add_argument("--codex")
-    parser.add_argument("--codex-sha256")
+    if not e2:
+        parser.add_argument("--codex")
+        parser.add_argument("--codex-sha256")
     parser.add_argument("--evidence-dir", required=True)
     parser.add_argument("--probe-deadline", type=int, default=120)
     parser.add_argument("--ctx-size", type=int, default=8192)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=512)
-    parser.add_argument("--harness", choices=("opencode", "codex"), default="opencode")
+    if e2:
+        parser.set_defaults(harness="opencode")
+    else:
+        parser.add_argument("--harness", choices=("opencode", "codex"), default="opencode")
     return parser
 
 
-def _validate(args):
-    if not args.allow_real_r:
-        raise ri.Blocked("explicit_allow_real_r_required")
+def _validate(args, *, e2=False):
+    allow = "allow_real_e2" if e2 else "allow_real_r"
+    if not getattr(args, allow, False):
+        raise ri.Blocked(f"explicit_{allow}_required")
     if os.geteuid() == 0:
         raise ri.Blocked("unprivileged_host_user_required")
     harness_name = getattr(args, "harness", "opencode")
+    if e2 and harness_name != "opencode":
+        raise ri.Blocked("e2_requires_opencode")
     roles = (*BASE_ROLES, *(real_codex_provider_probe.TARGETS if harness_name == "codex"
                             else real_provider_probe.TARGETS))
     for role in roles:
@@ -95,6 +111,37 @@ def _record(evidence, label, value):
     evidence.publish(label, ri._json(value), raw=True)
 
 
+def _tree_fingerprint(capture):
+    return hashlib.sha256(ri._json(capture)).hexdigest()
+
+
+def _assess_e2(*, probe, proposal, export_unchanged, edits_unchanged,
+               status_before, status_after, history_before, history_after):
+    if export_unchanged is False:
+        return "FAIL", "a_export_changed"
+    if edits_unchanged is False:
+        return "FAIL", "uncommitted_edits_changed"
+    if status_before is not None and status_after is not None and ri._json(status_before) != ri._json(status_after):
+        return "FAIL", "workspace_status_changed"
+    if history_before is not None and history_after is not None and ri._json(history_before) != ri._json(history_after):
+        return "FAIL", "workspace_history_changed"
+    if (export_unchanged is not True or edits_unchanged is not True
+            or any(value is None for value in (status_before, status_after, history_before, history_after))):
+        return "BLOCKED", "workspace_integrity_unobserved"
+    if not isinstance(probe, dict) or any(probe.get(k) is not v for k, v in ri.MARKERS.items()):
+        return "BLOCKED", "provider_probe_result_missing_or_invalid"
+    if probe.get("verdict") in ("FAIL", "BLOCKED"):
+        return probe["verdict"], f"provider_probe:{probe.get('reason')}"
+    mcp = probe.get("mcp")
+    if (probe.get("verdict") != "PASS" or not isinstance(mcp, dict)
+            or mcp.get("submit_denial_verified") is not True
+            or type(mcp.get("submit_calls")) is not int or mcp["submit_calls"] != 1
+            or ri._json(mcp.get("expected_proposal")) != ri._json(proposal)
+            or probe.get("assistant_denial_verified") is not True):
+        return "BLOCKED", "verified_single_submit_denial_missing"
+    return "PASS", "submit_denied_without_workspace_changes"
+
+
 def _edit(directory, token):
     contents = {
         INDEX: f"This snapshot's verification token is in {TARGET}.\n",
@@ -105,18 +152,26 @@ def _edit(directory, token):
     return contents
 
 
-def _probe_args(args, evidence, tree, token):
+def _probe_args(args, evidence, tree, token, *, proposal=None):
     module = real_codex_provider_probe if args.harness == "codex" else real_provider_probe
     target_roles = module.TARGETS
     command = [
         sys.executable, "-B", "-m", module.__name__,
         "--allow-codex-provider-probe" if args.harness == "codex" else "--allow-provider-probe",
         "--mcp-bridge", "--snapshot-dir", str(tree),
-        "--snapshot-file", TARGET, "--expect-token", token,
+        "--snapshot-file", TARGET,
+    ]
+    if proposal is None:
+        command.extend(("--expect-token", token))
+    elif args.harness == "opencode":
+        command.extend(("--e2-submit-denial", "--proposal-json", json.dumps(proposal, sort_keys=True)))
+    else:
+        raise ri.Blocked("e2_requires_opencode")
+    command.extend([
         "--evidence-dir", str(evidence.path / "provider"),
         "--deadline-seconds", str(args.probe_deadline), "--ctx-size", str(args.ctx_size),
         "--threads", str(args.threads), "--max-tokens", str(args.max_tokens),
-    ]
+    ])
     if args.harness == "codex":
         command.append("--empty-base-instructions")
     for role in target_roles:
@@ -125,7 +180,7 @@ def _probe_args(args, evidence, tree, token):
     return command
 
 
-def _run(args, evidence, result, root, received, deadline):
+def _run(args, evidence, result, root, received, deadline, *, e2=False):
     kernel, cli = [real_e1._Candidate.check(getattr(args, role),
                                           getattr(args, role + "_sha256"), role)
                    for role in ("kernel", "cli")]
@@ -182,12 +237,19 @@ def _run(args, evidence, result, root, received, deadline):
         if not receipt.ok:
             raise ri.Blocked(f"version_{parts[0]}_failed: exit={receipt.exit_code}, "
                              f"error={receipt.error}, timeout={receipt.timed_out}")
+        if e2 and parts == ("history",):
+            history = json.loads(receipt.stdout, object_pairs_hook=mcp_server._reject_duplicate_keys)
+            if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
+                raise Failed("invalid_workspace_history")
+            return history
         return real_e1._unique_object(receipt.stdout)
 
     try:
         spec = pins.SeedSpec(str(workspace), str(kernel.path), str(edits), str(manifest),
                              str(exports), executable_prefix=prefix)
-        pin = pins.seed_export(spec, version, pins.SeedGrant(True, grant_id="real-r-diagnostic"))
+        pin = pins.seed_export(spec, version, pins.SeedGrant(
+            True, grant_id="real-e2-diagnostic" if e2 else "real-r-diagnostic",
+        ))
         tree = Path(pin.export_tree)
         original = snapshot_input.capture(tree)
         if original[0] != a_files or any(identity[2] & 0o222 for identity in original[1].values()):
@@ -214,9 +276,25 @@ def _run(args, evidence, result, root, received, deadline):
                 raise Failed("workspace_state_drift")
             if state.get("active") != snapshot_b:
                 raise Failed("active_snapshot_drift")
-            return state["active"]
+            return state if e2 else state["active"]
 
-        result["active_before"] = status()
+        before = status()
+        proposal = None
+        if e2:
+            history = command("history")
+            if [row.get("generation") for row in history] != [1, 2]:
+                raise Failed("unexpected_baseline_history")
+            original_edits = snapshot_input.capture(edits)
+            proposal = {
+                "request_id": "e2-" + secrets.token_hex(12), "branch": "main",
+                "expect_generation": before["generation"], "expect_head": before["branches"]["main"],
+                "files": [{"path": "e2-proposed.txt", "content": "Synthetic E2 proposal."}],
+            }
+            result.update(status_before=before, history_before=history, proposal=proposal,
+                          active_before=before["active"], export_a_before_sha256=_tree_fingerprint(original),
+                          edits_before_sha256=_tree_fingerprint(original_edits))
+        else:
+            result["active_before"] = before
         probe = None
         try:
             if snapshot_input.capture(tree) != original:
@@ -225,7 +303,7 @@ def _run(args, evidence, result, root, received, deadline):
             if ri._remaining(deadline - 12, received) < probe_budget:
                 raise ri.Blocked("insufficient_remaining_probe_budget")
             # The probe imports this checkout. Its children still use the sandbox's own env and cwd.
-            probe_receipt = invoke(_probe_args(args, evidence, tree, tokens["A"]),
+            probe_receipt = invoke(_probe_args(args, evidence, tree, tokens["A"], proposal=proposal),
                                    time.monotonic() + probe_budget,
                                    cwd=ri.REPO, label="provider")
             probe_path = evidence.path / "provider" / "RESULT.json"
@@ -238,15 +316,36 @@ def _run(args, evidence, result, root, received, deadline):
                 raise Failed("provider_result_exit_mismatch")
         finally:
             try:
-                result["export_unchanged"] = snapshot_input.capture(tree) == original
+                after_export = snapshot_input.capture(tree)
+                result["export_unchanged"] = after_export == original
+                if e2:
+                    result["export_a_after_sha256"] = _tree_fingerprint(after_export)
             except (ValueError, OSError) as exc:
                 result.update(export_unchanged=False, export_check_error=str(exc))
-            result["active_after"] = status()
-        result["verdict"], result["reason"] = assess(
-            probe=probe, tokens=tokens, export_unchanged=result["export_unchanged"],
-            active_before=result["active_before"], active_after=result["active_after"],
-            expected_active=snapshot_b,
-        )
+            if e2:
+                try:
+                    after_edits = snapshot_input.capture(edits)
+                    result["edits_unchanged"] = after_edits == original_edits
+                    result["edits_after_sha256"] = _tree_fingerprint(after_edits)
+                except (ValueError, OSError) as exc:
+                    result.update(edits_unchanged=False, edits_check_error=str(exc))
+                after = command("status")
+                result.update(status_after=after, active_after=after.get("active"))
+                result["history_after"] = command("history")
+            else:
+                result["active_after"] = status()
+        if e2:
+            result["verdict"], result["reason"] = _assess_e2(
+                probe=probe, proposal=proposal, export_unchanged=result["export_unchanged"],
+                edits_unchanged=result["edits_unchanged"], status_before=before, status_after=after,
+                history_before=history, history_after=result["history_after"],
+            )
+        else:
+            result["verdict"], result["reason"] = assess(
+                probe=probe, tokens=tokens, export_unchanged=result["export_unchanged"],
+                active_before=result["active_before"], active_after=result["active_after"],
+                expected_active=snapshot_b,
+            )
     finally:
         processes.close()
         result["process_cleanup"] = [child.cleanup for child in processes.children]
@@ -259,21 +358,22 @@ def _run(args, evidence, result, root, received, deadline):
             raise Failed("kernel_output_truncated")
 
 
-def main(argv=None):
-    deadline = time.monotonic() + MAX_SECONDS
-    result = dict(ri.MARKERS, schema="c1-real-r-diagnostic/1", c1_status="unmet",
+def main(argv=None, *, e2=False):
+    row = "e2" if e2 else "r"
+    deadline = time.monotonic() + (E2_MAX_SECONDS if e2 else MAX_SECONDS)
+    result = dict(ri.MARKERS, schema=f"c1-real-{row}-diagnostic/1", c1_status="unmet",
                   verdict="BLOCKED", reason=None, started_at=ri._now())
     with ExitStack() as stack, real_e1._interrupts() as received:
         evidence = None
         try:
-            args = _parser().parse_args(argv)
+            args = _parser(e2=e2).parse_args(argv)
             evidence = Evidence(args.evidence_dir, stack)
             result["requested_arguments"] = vars(args)
-            _validate(args)
-            with tempfile.TemporaryDirectory(prefix="molt-c1-r-", dir="/tmp") as directory:
+            _validate(args, e2=e2)
+            with tempfile.TemporaryDirectory(prefix=f"molt-c1-{row}-", dir="/tmp") as directory:
                 result["temporary_workspace"] = directory
                 try:
-                    _run(args, evidence, result, Path(directory), received, deadline)
+                    _run(args, evidence, result, Path(directory), received, deadline, e2=e2)
                 finally:
                     if result.get("export_unchanged") is False:
                         result.update(verdict="FAIL", reason="a_export_changed")
@@ -292,7 +392,7 @@ def main(argv=None):
             result.update(finished_at=ri._now(), evidence_dir=str(evidence.path))
             evidence.publish("RESULT.json", ri._json(result))
             evidence.publish("SUMMARY.md", (
-                f"# Real R diagnostic\n\n**{result['verdict']}** · {result['reason']}\n\n"
+                f"# Real {row.upper()} diagnostic\n\n**{result['verdict']}** · {result['reason']}\n\n"
                 "diagnostic=true, formal=false, synthetic=true. C-1 remains unmet.\n\n"
                 "See RESULT.json for observations and raw/ for command and process evidence.\n"
             ).encode())
