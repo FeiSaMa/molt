@@ -186,7 +186,23 @@ def inspect_turn(thread, thread_id, turn_id):
     }
 
 
-def flow(services, server, codex):
+def _thread_start_request(config):
+    empty = config.get("empty_base_instructions", False)
+    if type(empty) is not bool or "baseInstructions" in config:
+        raise ProbeError("invalid_empty_base_instructions_config")
+    params = {
+        "model": config["alias"],
+        "modelProvider": "local",
+        "cwd": config["env"]["HOME"],
+        "approvalPolicy": "never",
+        "sandbox": "read-only",
+    }
+    if empty:
+        params["baseInstructions"] = ""
+    return ws.build_thread_start_request(2, params)
+
+
+def flow(services, server, codex, thread_start):
     config = services.config
     for attempt in range(MAX_HEALTH):
         reply = server.call(f"health-{attempt:02}", "GET", "/health")
@@ -207,18 +223,7 @@ def flow(services, server, codex):
             raise ProbeError("codex_initialize_user_agent_missing")
         emit("initialize", user_agent=init["userAgent"])
         codex.send_rpc(ws.build_initialized_notification())
-        started = codex.call(
-            ws.build_thread_start_request(
-                2,
-                {
-                    "model": config["alias"],
-                    "modelProvider": "local",
-                    "cwd": config["env"]["HOME"],
-                    "approvalPolicy": "never",
-                    "sandbox": "read-only",
-                },
-            )
-        )
+        started = codex.call(thread_start)
         thread = obj(started.get("thread"), "started_thread")
         thread_id = checked_id(thread.get("id"))
         emit(
@@ -264,13 +269,14 @@ def main(config):
         server, codex = Client(services, "server"), CodexClient(services)
         try:
             attest(config)
+            thread_start = _thread_start_request(config)
             os.umask(0o077)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             with (Path(config["env"]["CODEX_HOME"]) / "config.toml").open("xb") as stream:
                 stream.write(config["provider_config"].encode())
             services.start("server")
             services.ready("server")
-            flow(services, server, codex)
+            flow(services, server, codex, thread_start)
             services.check()
             if not all(services.listener(role) for role in config["ports"]):
                 raise ProbeError("service_listener_disappeared")

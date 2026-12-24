@@ -41,3 +41,16 @@ OpenCode 配置实际生效、两服务接线和模型生成仍未确认。该�
 - 2026-12-24 真实真跑（`~/.local/state/molt/work/2026-12-24-c1-mcpbridge/real-mcp2/RESULT.json`）：`PASS`，reason `isolated_mcp_tool_reply_observed`；`initialize`、`tools/list`（`list_files`、`read_file`）和 `tools/call` 全部成立。Qwen3.5 实际调用 `c1_bridge_list_files({"path": "."})`，返回的 `structuredContent` 列出预置文件 `molt-c1-marker.txt`，tool_receiver 回执与桥 trace 一致，OpenCode、llama-server 与桥进程/监听全部清理。
 - 限制：这是**诊断**（`diagnostic=true, formal=false`），只覆盖一次 `list_files` 真实工具调用；`read_file` 只有离线测试，未验证写/提交、多轮或其他模型。不改变 `run.py` 固定 `BLOCKED`、正式门禁、证据等级或 C-1 结论。
 - 首次尝试因实现中途的启动器 fd 传递缺陷得到 `sandbox_setup_or_worker_failed`（记录保留在 `real-mcp/`，不作为结论）；修正后 `real-mcp2` 通过。
+
+## Codex 空基础指令诊断
+
+`python -m tools.c1_equivalent.real_codex_provider_probe` 默认省略
+`thread/start.params.baseInstructions`，保留 Codex 默认编码指令。显式传入
+`--empty-base-instructions` 时，该字段固定为空字符串，移除默认编码指令。
+开关不接受值，探针不会自动重试或切换模式。隔离、文件摘要锁定和
+`--allow-codex-provider-probe` 授权仍然有效。
+
+`RESULT.json` 和 `SUMMARY.md` 将此模式标为 `base_instructions_mode=empty`，缺省标为
+`default`。空指令模式仅验证最小单轮连通性。llama-server 可能仍警告跳过 namespace 工具和
+`web_search`，因此不验证工具可用性或默认 Agent 工作负载。结果保持 `diagnostic=true`、
+`formal=false`，正式 C-1 仍未达标。
