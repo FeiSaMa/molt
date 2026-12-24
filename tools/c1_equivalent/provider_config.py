@@ -135,7 +135,14 @@ def render_opencode_config(
     return config
 
 
-def _codex_data(profile: LocalProviderProfile, argv: list[str] | None) -> dict:
+_MCP_DIAGNOSTIC_ENV = {"MOLT_C1_MCP_DIAGNOSTIC": "1"}
+
+
+def _codex_data(
+    profile: LocalProviderProfile, argv: list[str] | None, mcp_diagnostic: bool = False
+) -> dict:
+    if type(mcp_diagnostic) is not bool or (mcp_diagnostic and argv is None):
+        raise ValueError("mcp_diagnostic requires a private MCP command")
     config = {
         "model": profile.model_alias,
         "model_provider": "local",
@@ -148,16 +155,20 @@ def _codex_data(profile: LocalProviderProfile, argv: list[str] | None) -> dict:
         },
     }
     if argv is not None:
-        config["mcp_servers"] = {_BRIDGE: {"command": argv[0], "args": argv[1:], "env": {}}}
+        env = dict(_MCP_DIAGNOSTIC_ENV) if mcp_diagnostic else {}
+        config["mcp_servers"] = {_BRIDGE: {"command": argv[0], "args": argv[1:], "env": env}}
     return config
 
 
 def render_codex_config(
-    profile: LocalProviderProfile, *, mcp_command: Sequence[str] | None = None
+    profile: LocalProviderProfile,
+    *,
+    mcp_command: Sequence[str] | None = None,
+    mcp_diagnostic: bool = False,
 ) -> str:
     """Build private Codex TOML. The local server's Responses support needs a live probe."""
     _require_profile(profile)
-    data = _codex_data(profile, _mcp_argv(mcp_command))
+    data = _codex_data(profile, _mcp_argv(mcp_command), mcp_diagnostic)
     lines = [f"model = {json.dumps(data['model'])}", 'model_provider = "local"', ""]
     lines.append("[model_providers.local]")
     lines.extend(
@@ -167,7 +178,11 @@ def render_codex_config(
         server = data["mcp_servers"][_BRIDGE]
         lines.extend(("", f"[mcp_servers.{_BRIDGE}]"))
         lines.extend(f"{key} = {json.dumps(server[key])}" for key in ("command", "args"))
-        lines.append("env = {}")
+        if server["env"]:
+            lines.extend(("", f"[mcp_servers.{_BRIDGE}.env]"))
+            lines.extend(f"{key} = {json.dumps(value)}" for key, value in server["env"].items())
+        else:
+            lines.append("env = {}")
     rendered = "\n".join(lines) + "\n"
     validate_rendered_config(rendered)
     return rendered
@@ -219,10 +234,14 @@ def _validated_data(config: dict | str) -> dict:
             data = tomllib.loads(config)
             profile = _profile(data["model_providers"]["local"]["base_url"], data["model"])
             argv = None
+            mcp_diagnostic = False
             if "mcp_servers" in data:
                 server = data["mcp_servers"][_BRIDGE]
                 argv = _mcp_argv([server["command"], *server["args"]])
-            expected = _codex_data(profile, argv)
+                if not isinstance(server.get("env"), dict):
+                    raise ValueError("invalid private provider config structure")
+                mcp_diagnostic = server["env"] == _MCP_DIAGNOSTIC_ENV
+            expected = _codex_data(profile, argv, mcp_diagnostic)
         else:
             raise ValueError("expected OpenCode dict or Codex TOML text")
     except (AttributeError, KeyError, TypeError, tomllib.TOMLDecodeError):

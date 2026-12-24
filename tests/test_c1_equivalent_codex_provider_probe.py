@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tools.c1_equivalent import mcp_stdio, provider_config
 from tools.c1_equivalent import real_codex_provider_probe as probe
 from tools.c1_equivalent._isolated_codex_provider_worker import (
     _thread_start_request,
@@ -364,6 +365,42 @@ def test_invalid_worker_base_instructions_config(override):
     config = {"alias": "demo", "env": {"HOME": "/private-home"}, **override}
     with pytest.raises(ProbeError, match="^invalid_empty_base_instructions_config$"):
         _thread_start_request(config)
+
+
+def test_mcp_config_is_opt_in_and_role_bounded():
+    profile = provider_config.LocalProviderProfile(host="127.0.0.1", port=9000, model_alias="demo")
+    plain = tomllib.loads(provider_config.render_codex_config(profile))
+    assert "mcp_servers" not in plain
+    configured = tomllib.loads(provider_config.render_codex_config(
+        profile, mcp_command=[mcp_stdio.BRIDGE, "--stdio", "--workspace", "/workspace",
+                             "--state-dir", "/workspace/mcp-state"]
+    ))
+    bridge = configured["mcp_servers"]["c1_bridge"]
+    assert bridge == {"command": mcp_stdio.BRIDGE, "args": ["--stdio", "--workspace",
+            "/workspace", "--state-dir", "/workspace/mcp-state"], "env": {}}
+    diagnostic = tomllib.loads(provider_config.render_codex_config(
+        profile, mcp_command=[mcp_stdio.BRIDGE, "--stdio", "--workspace", "/workspace",
+                             "--state-dir", "/workspace/mcp-state"], mcp_diagnostic=True
+    ))
+    assert diagnostic["mcp_servers"]["c1_bridge"]["env"] == {mcp_stdio.AUTH_ENV: "1"}
+    with pytest.raises(ValueError):
+        provider_config.render_codex_config(profile, mcp_diagnostic=True)
+    with pytest.raises(ValueError):
+        provider_config.render_codex_config(
+            profile, mcp_command=[mcp_stdio.BRIDGE, "--stdio"], mcp_diagnostic="yes"
+        )
+    assert "--mcp-bridge" in probe._parser()._option_string_actions
+    assert probe._worker_env(False) == probe.harness.ROLE_ENV
+    assert probe._worker_env(True)[mcp_stdio.AUTH_ENV] == "1"
+    assert set(probe._worker_env(True)) - set(probe.harness.ROLE_ENV) == {mcp_stdio.AUTH_ENV}
+
+
+def test_codex_mcp_trace_negative_and_unbound_process():
+    result = {"events": {"process": [{"role": "codex", "pid": 22}]}}
+    raw = {"bridge-11.jsonl": (json.dumps({"pid": 11, "ppid": 99}) + "\n").encode()}
+    facts = probe._mcp_facts(raw, result)
+    assert facts["tool_call"] == "BLOCKED"
+    assert facts["reason"].startswith("mcp_trace_invalid:")
 
 
 @pytest.mark.parametrize("flags", [["--empty-base-instructions=false"], ["--base-instructions=x"]])

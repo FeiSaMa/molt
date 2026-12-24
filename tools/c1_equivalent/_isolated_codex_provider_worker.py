@@ -7,11 +7,13 @@ import json
 import os
 import resource
 import signal
+import stat
 import sys
 from contextlib import ExitStack
 from pathlib import Path
 
 from . import http_transport as http
+from . import mcp_stdio as mcp
 from . import ws_transport as ws
 from ._harness_wire import HOST, WireError, _strict_json
 from ._isolated_harness_worker import _artifact, attest
@@ -29,6 +31,7 @@ class CodexClient(Client):
         self.assembler = ws.MessageAssembler(max_bytes=self.wire_limit)
         self.messages = iter(())
         self.completed = []
+        self.mcp_status = {}
 
     def open(self, stack):
         self.sent, self.received = self.capture("ws")
@@ -83,6 +86,24 @@ class CodexClient(Client):
                 raise ProbeError("codex_error_notification")
         if event.method == "turn/completed":
             self.completed.append(obj(event.params, "turn_completed"))
+        if event.method == "mcpServer/startupStatus/updated":
+            params = obj(event.params, "mcp_startup_status")
+            name, status = params.get("name"), params.get("status")
+            if isinstance(name, str) and isinstance(status, str):
+                self.mcp_status[name] = params
+
+    def wait_mcp_ready(self, name):
+        while True:
+            entry = self.mcp_status.get(name)
+            if entry is not None:
+                if entry.get("status") == "ready":
+                    return entry
+                if entry.get("status") == "failed":
+                    raise ProbeError("codex_mcp_startup_failed")
+            event = self.event()
+            if event.kind != "notification":
+                raise ProbeError(f"unexpected_codex_event_while_waiting_mcp:{event.kind}")
+            self.notification(event)
 
     def call(self, request):
         self.send_rpc(request)
@@ -138,7 +159,7 @@ def obj(value, label):
     return value
 
 
-def inspect_turn(thread, thread_id, turn_id):
+def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT):
     if thread.get("id") != thread_id or thread.get("modelProvider") != "local":
         raise ProbeError("codex_thread_read_identity_mismatch")
     turns = thread.get("turns")
@@ -161,7 +182,7 @@ def inspect_turn(thread, thread_id, turn_id):
         or (
             len(content) != 1
             or obj(content[0], "user_content").get("type") != "text"
-            or content[0].get("text") != PROMPT
+            or content[0].get("text") != expected_prompt
         )
     ):
         raise ProbeError("codex_user_message_mismatch")
@@ -238,7 +259,14 @@ def flow(services, server, codex, thread_start):
             or thread.get("modelProvider") != "local"
         ):
             raise ProbeError("codex_thread_model_or_provider_mismatch")
-        request = ws.build_turn_start_request(3, thread_id, PROMPT)
+        prompt = PROMPT
+        if config.get("mcp_bridge"):
+            codex.wait_mcp_ready("c1_bridge")
+            prompt = (
+                "Call the c1_bridge_list_files MCP tool now with arguments {\"path\":\".\"}. "
+                "Use the actual tool and report the returned filename."
+            )
+        request = ws.build_turn_start_request(3, thread_id, prompt)
         request["params"]["input"][0]["text_elements"] = []
         turn = obj(codex.call(request).get("turn"), "started_turn")
         turn_id = checked_id(turn.get("id"))
@@ -247,10 +275,47 @@ def flow(services, server, codex, thread_start):
             raise ProbeError("codex_turn_start_status_invalid")
         codex.wait_turn(thread_id, turn_id)
         read = codex.call(ws.build_thread_read_request(4, thread_id))
-        answer = inspect_turn(obj(read.get("thread"), "read_thread"), thread_id, turn_id)
+        answer = inspect_turn(obj(read.get("thread"), "read_thread"), thread_id, turn_id, prompt)
         emit("assistant", **answer)
-        if answer["output"] != "OK":
+        if not config.get("mcp_bridge") and answer["output"] != "OK":
             raise ProbeError("codex_assistant_output_not_ok")
+
+
+def setup_mcp():
+    workspace = Path(mcp.WORKSPACE)
+    mount = next((line for line in Path("/proc/self/mountinfo").read_text().splitlines()
+                  if line.split()[4] == mcp.WORKSPACE), "")
+    info = workspace.stat()
+    if (not mount.partition(" - ")[2].startswith("tmpfs ")
+            or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
+            or any(workspace.iterdir()) or not os.access(mcp.BRIDGE, os.X_OK)):
+        raise ProbeError("mcp_private_workspace_or_runtime_rejected")
+    files = workspace / "files"
+    files.mkdir(mode=0o700)
+    Path(mcp.STATE).mkdir(mode=0o700)
+    for name, content in mcp.FIXTURE.items():
+        with (files / name).open("x", encoding="utf-8") as stream:
+            stream.write(content)
+    emit("mcp_setup", facts={"workspace_mount": mount, "fixtures": mcp.FIXTURE})
+
+
+def capture_mcp():
+    directory = Path(mcp.STATE)
+    if not directory.exists():
+        return
+    entries = sorted(directory.iterdir())
+    if len(entries) > mcp.MAX_TRACES:
+        raise ProbeError("mcp_trace_count_exceeded")
+    for path in entries:
+        if not path.name.startswith("bridge-") or path.suffix != ".jsonl":
+            raise ProbeError("mcp_trace_path_invalid")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            data = stream.read(mcp.MAX_TRACE + 1)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or len(data) > mcp.MAX_TRACE:
+                raise ProbeError("mcp_trace_file_invalid_or_oversized")
+            _artifact(path.name, data)
 
 
 def main(config):
@@ -269,6 +334,8 @@ def main(config):
         server, codex = Client(services, "server"), CodexClient(services)
         try:
             attest(config)
+            if config.get("mcp_bridge"):
+                setup_mcp()
             thread_start = _thread_start_request(config)
             os.umask(0o077)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -295,6 +362,11 @@ def main(config):
                 for client in (server, codex):
                     for name, data in client.evidence.items():
                         _artifact(name, data)
+                if config.get("mcp_bridge"):
+                    try:
+                        capture_mcp()
+                    except (OSError, ProbeError) as exc:
+                        reason = f"{reason}; {exc}" if reason else str(exc)
     if interrupted:
         reason = f"interrupted:{signal.Signals(interrupted[0]).name}"
     if reason is not None:
