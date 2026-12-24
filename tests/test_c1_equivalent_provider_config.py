@@ -16,6 +16,35 @@ _ARGV = ("/c1-tools/bridge", "--stdio", "--socket", "/workspace/run/bridge.sock"
 _RENDERERS = (pc.render_opencode_config, pc.render_codex_config)
 
 
+def test_codex_lk_requires_exact_private_opt_in():
+    profile = pc.LocalProviderProfile(**_FIELDS)
+    argv = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",
+            "--state-dir", "/workspace/mcp-state", pc.LK_OPTION]
+    opts = {"mcp_command": argv, "mcp_diagnostic": True, "lk_drop_local_receipt": True}
+    rendered = pc.render_codex_config(profile, **opts)
+    config = tomllib.loads(rendered)["mcp_servers"]["c1_bridge"]
+    assert config == {"command": argv[0], "args": argv[1:], "default_tools_approval_mode": "approve",
+                      "env": {"MOLT_C1_MCP_DIAGNOSTIC": "1", pc.LK_AUTH_ENV: "1"}}
+    assert pc.LK_AUTH_ENV not in pc.render_codex_config(profile)
+    for change in (
+        {"mcp_diagnostic": False}, {"lk_drop_local_receipt": False}, {"lk_drop_local_receipt": 1},
+        {"mcp_command": argv[:-1]}, {"mcp_command": ["/c1-tools/other", *argv[1:]]},
+        *({mode: True} for mode in ("w_submit", "e3_stale", "e1_missing_input", "submit_denial")),
+    ):
+        with pytest.raises(ValueError):
+            pc.render_codex_config(profile, **(opts | change))
+    for changed in (
+        rendered.replace(f'{pc.LK_AUTH_ENV} = "1"', f'{pc.LK_AUTH_ENV} = "0"'),
+        rendered.replace(f'{pc.LK_AUTH_ENV} = "1"', ''),
+        rendered + f'{pc.W_AUTH_ENV} = "1"\n',
+        rendered.replace('"approve"', '"prompt"'),
+        rendered.replace('/workspace/mcp-state', '/workspace/elsewhere'),
+        rendered.replace(pc.LK_OPTION, pc.W_OPTION),
+    ):
+        with pytest.raises(ValueError):
+            pc.validate_rendered_config(changed)
+
+
 def test_codex_e1_requires_exact_diagnostic_configuration():
     profile = pc.LocalProviderProfile(**_FIELDS)
     argv = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",

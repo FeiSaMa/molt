@@ -31,11 +31,17 @@ from ._isolated_provider_worker import (
 class CodexClient(Client):
     # One bounded capture per direction includes handshake, frames and partial reads.
     wire_limit = 256 * 1024
+    lk_wire_limit = 2 * 1024 * 1024
 
     def __init__(self, services):
         super().__init__(services, "codex")
+        self.frame_limit = self.wire_limit
+        if services.config.get("lk_drop_local_receipt") is True:
+            # LK streams reasoning and tool events over three model responses.
+            # Keep individual messages bounded by the original cap.
+            self.wire_limit = self.lk_wire_limit
         self.pending = bytearray()
-        self.assembler = ws.MessageAssembler(max_bytes=self.wire_limit)
+        self.assembler = ws.MessageAssembler(max_bytes=self.frame_limit)
         self.messages = iter(())
         self.completed = []
         self.mcp_status = {}
@@ -67,7 +73,7 @@ class CodexClient(Client):
             message = next(self.messages, None)
             if message is None:
                 try:
-                    frame = ws.parse_server_frame(self.pending, max_bytes=self.wire_limit)
+                    frame = ws.parse_server_frame(self.pending, max_bytes=self.frame_limit)
                 except ws.WsError as exc:
                     if exc.code != "truncated":
                         raise
@@ -166,7 +172,8 @@ def obj(value, label):
     return value
 
 
-def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT, *, e3_stale=False, e1_missing_input=False):
+def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT, *, e3_stale=False, e1_missing_input=False,
+                 lk_drop_local_receipt=False):
     if thread.get("id") != thread_id or thread.get("modelProvider") != "local":
         raise ProbeError("codex_thread_read_identity_mismatch")
     turns = thread.get("turns")
@@ -200,19 +207,26 @@ def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT, *, e3_stale
     ]
     if len(answers) != 1 or answers[0].get("phase") not in (None, "final_answer"):
         raise ProbeError("codex_final_message_missing_or_ambiguous")
-    if e3_stale or e1_missing_input:
+    if e3_stale or e1_missing_input or lk_drop_local_receipt:
         tools = [item for item in items if item.get("type") not in ("userMessage", "reasoning", "agentMessage")]
         names = ("submit_request",) if e1_missing_input else ("read_file", "submit_request")
         if ([(item.get("type"), item.get("server"), item.get("tool")) for item in tools]
                 != [("mcpToolCall", "c1_bridge", name) for name in names]
                 or items.index(tools[-1]) >= items.index(answers[0])):
-            mode = "e1" if e1_missing_input else "e3"
+            mode = "lk" if lk_drop_local_receipt else "e1" if e1_missing_input else "e3"
             raise ProbeError(f"codex_{mode}_unexpected_native_tool_sequence")
     answer = answers[0]
     message_id = checked_id(answer.get("id"))
     user_message_id = checked_id(prompts[0].get("id"))
     if message_id == user_message_id or not isinstance(answer.get("text"), str):
         raise ProbeError("codex_assistant_message_invalid")
+    if lk_drop_local_receipt:
+        from . import w_channel
+
+        if answer["text"] != w_channel.LK_FINAL or any(
+            item.get("type") == "agentMessage" and item is not answer for item in items[items.index(tools[-1]) + 1:]
+        ):
+            raise ProbeError("codex_lk_assistant_unknown_not_exact")
     return {
         "thread_id": thread_id,
         "turn_id": turn_id,
@@ -252,6 +266,24 @@ def _e3_prompt(config):
                               proposal=config.get("e2_proposal"), w_proposal=config.get("w_proposal"),
                               e3_stale=True)
     return prompt
+
+
+def _lk_prompt(config):
+    from . import w_channel
+
+    snapshot = config.get("snapshot")
+    if (config.get("empty_base_instructions") is not True or config.get("w_channel_dir") != w_channel.MOUNT
+            or w_channel.MOUNT not in config.get("runtime_ro", ()) or not snapshot
+            or "expect_token" in snapshot):
+        raise ProbeError("lk_requires_private_channel_and_token_free_snapshot")
+    _, prompt = session_input(config.get("mcp_bridge"), snapshot,
+                              proposal=config.get("e2_proposal"), w_proposal=config.get("w_proposal"),
+                              e3_stale=config.get("e3_stale", False), e1_proposal=config.get("e1_proposal"),
+                              lk_drop_local_receipt=True)
+    return prompt + (
+        " After submit, give only this exact final answer, including the trailing period "
+        f'and without quotation marks: "{w_channel.LK_FINAL}"'
+    )
 
 
 def _e1_prompt(config):
@@ -313,7 +345,9 @@ def flow(services, server, codex, thread_start):
         prompt = PROMPT
         if config.get("mcp_bridge"):
             codex.wait_mcp_ready("c1_bridge")
-            if config.get("e1_proposal") is not None:
+            if config.get("lk_drop_local_receipt"):
+                prompt = _lk_prompt(config)
+            elif config.get("e1_proposal") is not None:
                 prompt = _e1_prompt(config)
             elif config.get("e3_stale"):
                 prompt = _e3_prompt(config)
@@ -351,13 +385,14 @@ def flow(services, server, codex, thread_start):
         read = codex.call(ws.build_thread_read_request(4, thread_id))
         answer = inspect_turn(obj(read.get("thread"), "read_thread"), thread_id, turn_id, prompt,
                               e3_stale=config.get("e3_stale", False),
-                              e1_missing_input=config.get("e1_proposal") is not None)
+                              e1_missing_input=config.get("e1_proposal") is not None,
+                              lk_drop_local_receipt=config.get("lk_drop_local_receipt", False))
         emit("assistant", **answer)
         if not config.get("mcp_bridge") and answer["output"] != "OK":
             raise ProbeError("codex_assistant_output_not_ok")
 
 
-def setup_mcp(snapshot=None, *, e1_proposal=None):
+def setup_mcp(snapshot=None, *, e1_proposal=None, lk_drop_local_receipt=False):
     workspace = Path(mcp.WORKSPACE)
     mount = next((line for line in Path("/proc/self/mountinfo").read_text().splitlines()
                   if line.split()[4] == mcp.WORKSPACE), "")
@@ -389,6 +424,15 @@ def setup_mcp(snapshot=None, *, e1_proposal=None):
 
         e1_input.validate(e1_proposal, root=files)
         facts["host_channel_mounted"] = False
+    if lk_drop_local_receipt:
+        from . import w_channel
+
+        channel_mount = next((row.split() for row in Path("/proc/self/mountinfo").read_text().splitlines()
+                              if row.split()[4] == w_channel.MOUNT), None)
+        if not channel_mount or "ro" not in channel_mount[5].split(","):
+            raise ProbeError("lk_host_channel_not_mounted_read_only")
+        os.close(w_channel.open_channel(w_channel.MOUNT))
+        facts["host_channel_mounted"] = True
     emit("mcp_setup", facts={"workspace_mount": mount, **facts})
 
 
@@ -427,10 +471,13 @@ def main(config):
         server, codex = Client(services, "server"), CodexClient(services)
         try:
             attest(config)
+            if config.get("lk_drop_local_receipt"):
+                _lk_prompt(config)
             if config.get("e1_proposal") is not None:
                 _e1_prompt(config)
             if config.get("mcp_bridge"):
-                setup_mcp(config.get("snapshot"), e1_proposal=config.get("e1_proposal"))
+                setup_mcp(config.get("snapshot"), e1_proposal=config.get("e1_proposal"),
+                          lk_drop_local_receipt=config.get("lk_drop_local_receipt", False))
             thread_start = _thread_start_request(config)
             os.umask(0o077)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
