@@ -31,27 +31,24 @@ TARGET = "verification.txt"
 INDEX = "index.txt"
 MAX_SECONDS = 190
 E2_MAX_SECONDS = 175
+CODEX_E2_MAX_SECONDS = 205
 
 
 def _parser(*, e2=False):
-    description = "Run one synthetic OpenCode authorization-denial diagnostic." if e2 else __doc__
+    description = "Run one synthetic local authorization-denial diagnostic." if e2 else __doc__
     parser = ri.Parser(description=description, allow_abbrev=False)
     parser.add_argument("--allow-real-e2" if e2 else "--allow-real-r", action="store_true")
     for role in (*BASE_ROLES, *real_provider_probe.TARGETS):
         parser.add_argument(f"--{role}")
         parser.add_argument(f"--{role}-sha256")
-    if not e2:
-        parser.add_argument("--codex")
-        parser.add_argument("--codex-sha256")
+    parser.add_argument("--codex")
+    parser.add_argument("--codex-sha256")
     parser.add_argument("--evidence-dir", required=True)
     parser.add_argument("--probe-deadline", type=int, default=120)
     parser.add_argument("--ctx-size", type=int, default=8192)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=512)
-    if e2:
-        parser.set_defaults(harness="opencode")
-    else:
-        parser.add_argument("--harness", choices=("opencode", "codex"), default="opencode")
+    parser.add_argument("--harness", choices=("opencode", "codex"), default="opencode")
     return parser
 
 
@@ -62,8 +59,6 @@ def _validate(args, *, e2=False):
     if os.geteuid() == 0:
         raise ri.Blocked("unprivileged_host_user_required")
     harness_name = getattr(args, "harness", "opencode")
-    if e2 and harness_name != "opencode":
-        raise ri.Blocked("e2_requires_opencode")
     roles = (*BASE_ROLES, *(real_codex_provider_probe.TARGETS if harness_name == "codex"
                             else real_provider_probe.TARGETS))
     for role in roles:
@@ -73,12 +68,6 @@ def _validate(args, *, e2=False):
             raise ri.Blocked(f"{role}_sha256_required")
         if not isinstance(path, str) or not Path(path).is_absolute():
             raise ri.Blocked(f"{role}_absolute_path_required")
-    if harness_name == "codex":
-        if (not args.codex or not args.codex_sha256
-                or not re.fullmatch(r"[0-9a-f]{64}", args.codex_sha256)):
-            raise ri.Blocked("codex_path_and_sha256_required")
-        if not Path(args.codex).is_absolute():
-            raise ri.Blocked("codex_absolute_path_required")
     limit = 150 if harness_name == "codex" else 120
     min_ctx = 8192 if harness_name == "codex" else 128
     if not (4 < args.probe_deadline <= limit and min_ctx <= args.ctx_size <= 32768
@@ -163,10 +152,8 @@ def _probe_args(args, evidence, tree, token, *, proposal=None):
     ]
     if proposal is None:
         command.extend(("--expect-token", token))
-    elif args.harness == "opencode":
-        command.extend(("--e2-submit-denial", "--proposal-json", json.dumps(proposal, sort_keys=True)))
     else:
-        raise ri.Blocked("e2_requires_opencode")
+        command.extend(("--e2-submit-denial", "--proposal-json", json.dumps(proposal, sort_keys=True)))
     command.extend([
         "--evidence-dir", str(evidence.path / "provider"),
         "--deadline-seconds", str(args.probe_deadline), "--ctx-size", str(args.ctx_size),
@@ -360,13 +347,15 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False):
 
 def main(argv=None, *, e2=False):
     row = "e2" if e2 else "r"
-    deadline = time.monotonic() + (E2_MAX_SECONDS if e2 else MAX_SECONDS)
+    started = time.monotonic()
     result = dict(ri.MARKERS, schema=f"c1-real-{row}-diagnostic/1", c1_status="unmet",
                   verdict="BLOCKED", reason=None, started_at=ri._now())
     with ExitStack() as stack, real_e1._interrupts() as received:
         evidence = None
         try:
             args = _parser(e2=e2).parse_args(argv)
+            budget = (CODEX_E2_MAX_SECONDS if args.harness == "codex" else E2_MAX_SECONDS) if e2 else MAX_SECONDS
+            deadline = started + budget
             evidence = Evidence(args.evidence_dir, stack)
             result["requested_arguments"] = vars(args)
             _validate(args, e2=e2)

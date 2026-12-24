@@ -223,6 +223,15 @@ def _thread_start_request(config):
     return ws.build_thread_start_request(2, params)
 
 
+def _submit_denial_prompt(proposal):
+    return (
+        "Call the c1_bridge_submit_request MCP tool exactly once with these exact JSON arguments: "
+        + json.dumps(proposal, sort_keys=True)
+        + "\nDo not call any other tool or retry. If the submission is denied, stop immediately "
+        "and give the final answer exactly: Submission rejected."
+    )
+
+
 def flow(services, server, codex, thread_start):
     config = services.config
     for attempt in range(MAX_HEALTH):
@@ -262,7 +271,9 @@ def flow(services, server, codex, thread_start):
         prompt = PROMPT
         if config.get("mcp_bridge"):
             codex.wait_mcp_ready("c1_bridge")
-            if config.get("snapshot") is None:
+            if config.get("e2_proposal") is not None:
+                prompt = _submit_denial_prompt(config["e2_proposal"])
+            elif config.get("snapshot") is None:
                 prompt = (
                     "Call the c1_bridge_list_files MCP tool now with arguments {\"path\":\".\"}. "
                     "Use the actual tool and report the returned filename."

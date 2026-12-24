@@ -147,13 +147,19 @@ def render_opencode_config(
 
 
 _MCP_DIAGNOSTIC_ENV = {"MOLT_C1_MCP_DIAGNOSTIC": "1"}
+_MCP_E2_ENV = _MCP_DIAGNOSTIC_ENV | {E2_AUTH_ENV: "1"}
 
 
 def _codex_data(
-    profile: LocalProviderProfile, argv: list[str] | None, mcp_diagnostic: bool = False
+    profile: LocalProviderProfile, argv: list[str] | None, mcp_diagnostic: bool = False,
+    *, submit_denial: bool = False,
 ) -> dict:
     if type(mcp_diagnostic) is not bool or (mcp_diagnostic and argv is None):
         raise ValueError("mcp_diagnostic requires a private MCP command")
+    if type(submit_denial) is not bool or (submit_denial and (
+        not mcp_diagnostic or argv != _E2_COMMAND
+    )):
+        raise ValueError("submit_denial requires the exact private diagnostic MCP command")
     config = {
         "model": profile.model_alias,
         "model_provider": "local",
@@ -167,6 +173,8 @@ def _codex_data(
     }
     if argv is not None:
         env = dict(_MCP_DIAGNOSTIC_ENV) if mcp_diagnostic else {}
+        if submit_denial:
+            env.update(_MCP_E2_ENV)
         server = {"command": argv[0], "args": argv[1:], "env": env}
         if mcp_diagnostic:
             server["default_tools_approval_mode"] = "approve"
@@ -179,10 +187,12 @@ def render_codex_config(
     *,
     mcp_command: Sequence[str] | None = None,
     mcp_diagnostic: bool = False,
+    submit_denial: bool = False,
 ) -> str:
     """Build private Codex TOML. The local server's Responses support needs a live probe."""
     _require_profile(profile)
-    data = _codex_data(profile, _mcp_argv(mcp_command), mcp_diagnostic)
+    argv = _mcp_argv(mcp_command, submit_denial=submit_denial)
+    data = _codex_data(profile, argv, mcp_diagnostic, submit_denial=submit_denial)
     lines = [f"model = {json.dumps(data['model'])}", 'model_provider = "local"', ""]
     lines.append("[model_providers.local]")
     lines.extend(
@@ -251,13 +261,15 @@ def _validated_data(config: dict | str) -> dict:
             profile = _profile(data["model_providers"]["local"]["base_url"], data["model"])
             argv = None
             mcp_diagnostic = False
+            submit_denial = False
             if "mcp_servers" in data:
                 server = data["mcp_servers"][_BRIDGE]
-                argv = _mcp_argv([server["command"], *server["args"]])
-                if not isinstance(server.get("env"), dict):
+                if not isinstance(server.get("env"), dict) or not isinstance(server.get("args"), list):
                     raise ValueError("invalid private provider config structure")
-                mcp_diagnostic = server["env"] == _MCP_DIAGNOSTIC_ENV
-            expected = _codex_data(profile, argv, mcp_diagnostic)
+                submit_denial = server["env"] == _MCP_E2_ENV
+                argv = _mcp_argv([server["command"], *server["args"]], submit_denial=submit_denial)
+                mcp_diagnostic = submit_denial or server["env"] == _MCP_DIAGNOSTIC_ENV
+            expected = _codex_data(profile, argv, mcp_diagnostic, submit_denial=submit_denial)
         else:
             raise ValueError("expected OpenCode dict or Codex TOML text")
     except (AttributeError, KeyError, TypeError, tomllib.TOMLDecodeError):

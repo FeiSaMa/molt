@@ -1,4 +1,4 @@
-"""Run the synthetic OpenCode E2 diagnostic with pinned local components."""
+"""Run the synthetic OpenCode or Codex E2 diagnostic with pinned local components."""
 
 from . import real_r
 

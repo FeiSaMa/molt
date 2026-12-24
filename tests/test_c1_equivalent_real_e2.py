@@ -1,4 +1,4 @@
-"""Offline contract tests for the isolated OpenCode E2 diagnostic."""
+"""Offline contract tests for the isolated E2 diagnostic."""
 
 import io
 import json
@@ -253,3 +253,28 @@ def test_real_e2_arguments_and_assessment(monkeypatch):
     assert real_r._assess_e2(**(inputs | {"history_after": None}))[0] == "BLOCKED"
     assert real_r._assess_e2(**(inputs | {"probe": dict(observed, assistant_denial_verified=False)}))[0] == "BLOCKED"
     assert real_r._assess_e2(**(inputs | {"proposal": dict(PROPOSAL, branch="x")}))[0] == "BLOCKED"
+
+
+def test_real_e2_codex_pins_profile_and_probe_command(monkeypatch):
+    monkeypatch.setattr(real_r.os, "geteuid", lambda: 1000)
+    pinned = [arg for role in (*real_r.BASE_ROLES, "server", "model", "codex")
+              for arg in (f"--{role}", f"/{role}", f"--{role}-sha256", "a" * 64)]
+    args = real_r._parser(e2=True).parse_args([
+        "--allow-real-e2", "--harness", "codex", "--evidence-dir", "/evidence",
+        "--ctx-size", "8192", "--probe-deadline", "150", *pinned,
+    ])
+    real_r._validate(args, e2=True)
+    for key, bad, reason in [
+        ("codex", None, "codex_absolute_path_required"),
+        ("codex_sha256", None, "codex_sha256_required"),
+        ("ctx_size", 8191, "provider_profile_out_of_range"),
+        ("probe_deadline", 151, "provider_profile_out_of_range"),
+    ]:
+        with pytest.raises(ri.Blocked, match=reason):
+            real_r._validate(SimpleNamespace(**(vars(args) | {key: bad})), e2=True)
+    command = real_r._probe_args(args, SimpleNamespace(path=Path("/evidence")), Path("/A"),
+                                 "ignored", proposal=PROPOSAL)
+    assert real_r.real_codex_provider_probe.__name__ in command
+    assert {"--empty-base-instructions", "--mcp-bridge", pc.E2_OPTION} <= set(command)
+    assert "--expect-token" not in command and "--opencode" not in command
+    assert json.loads(command[command.index("--proposal-json") + 1]) == PROPOSAL

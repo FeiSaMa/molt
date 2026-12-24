@@ -118,3 +118,13 @@ OpenCode 配置实际生效、两服务接线和模型生成仍未确认。该�
 `real_r.py` 增加 E2 模式（`tools/c1_equivalent/real_e2.py` 包装，`--allow-real-e2`）：真实 kernel/CLI 走 A/B/C 暂存，真实 B 的 generation=2/head 作为 proposal 的 expect_generation/expect_head；隔离 OpenCode 真实调 MCP `submit_request` 一次，探针校验原始 trace 中恰好一次 submit_request、参数与期望一致、返回 authorization_denied、最终回答体现拒绝（不重试）；结束后核对 active/head/generation/history/edits/export A 全部与调用前一致并清理。
 
 真实记录（`~/.local/state/molt/work/2026-12-25-c1-opencode-e2/real-run-1/`）：**PASS**，reason `submit_denied_without_workspace_changes`，provider PASS `isolated_mcp_submit_denial_observed`；`submit_calls=1`、`submit_denial_verified=true`、assistant 输出 `Submission rejected.`；active_before==active_after==B `4477334e13ce23ed4bf181c780939cc17ab000d328f56fd2f2741c0f83d43f26`，snapshot_a `287cbbb78163f91ae1ef64374e0f0ecd34beb8e13fd31d720707acc32f612194`；history/status/edits/export A 哈希不变，`export_unchanged=true`、`temporary_workspace_removed=true`、无残留进程。仍为诊断口径（diagnostic=true, formal=false, synthetic=true），不是正式 E2 证据；拒绝由诊断桥内建返回，真实外部授权方拒绝路径留待 W 阶段。
+
+## Codex E2 拒绝写授权诊断（2026-12-25）
+
+`real_e2 --allow-real-e2 --harness codex` 复用 OpenCode E2 的 A/B/C 暂存、前后完整性检查和清理。Codex 需要指定二进制和 SHA-256，使用支持 Responses namespace 的本地模型服务器，本次使用上游 PR #35213 的静态构建。Codex 配置要求 `--ctx-size >= 8192` 和 `--probe-deadline <= 150`，外层诊断预算为 205 秒，并自动传入 `--empty-base-instructions`。
+
+`real_codex_provider_probe` 仅在显式传入 `--mcp-bridge --e2-submit-denial --proposal-json ...` 时启用 E2。可同时传入快照目录和目标文件，禁止传入 `--expect-token`。私有 TOML 要求固定的 bridge 命令和两个诊断环境变量，保留诊断审批设置及 MCP 只读注解。探针从原始 MCP trace 校验工具列表、单次提交、精确 proposal 及匹配的 `authorization_denied` 错误回执。出现任何额外 MCP 工具调用或最终回答未明确报告拒绝时，诊断不能通过。
+
+单次真实隔离诊断 **PASS**（110.708 秒，证据位于 `~/.local/state/molt/work/2026-12-25-c1-codex-e2/real-run-1/`）。原始 MCP trace 只有一条 `submit_request` 调用，参数与 proposal 一致，服务返回 `authorization_denied`，Codex 最终回答 `Submission rejected.`。活动版本保持为 B，generation 保持为 2，status、history、未提交的 C 和 A 导出均未变。临时工作区已移除，诊断子进程和监听均已清理。
+
+结果标记 `diagnostic=true, formal=false, synthetic=true`。拒绝由隔离诊断桥返回，真实外部授权方拒绝路径尚未验证。正式 C-1 门禁和 `run.py` 的固定 `BLOCKED` 保持不变。
