@@ -1,4 +1,4 @@
-"""Offline checks for the unexecuted OpenCode U1 diagnostic."""
+"""Offline checks for the unexecuted OpenCode and Codex U1 diagnostic."""
 
 import hashlib
 import io
@@ -205,28 +205,44 @@ def test_native_turn(tmp_path, defect):
     assert probe._u1_final_reply(raw, result) is (defect is None)
 
 
-def test_real_entry_flags_budget_and_failure_cleanup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("harness", ["opencode", "codex"])
+def test_real_entry_flags_budget_and_failure_cleanup(tmp_path, monkeypatch, harness):
     monkeypatch.setattr(real_r.os, "geteuid", lambda: 1000)
     evidence = tmp_path / "blocked"
     assert real_u1.main(["--evidence-dir", str(evidence)]) == EXIT["BLOCKED"]
     assert json.loads((evidence / "RESULT.json").read_bytes())["reason"] == "explicit_allow_real_u1_required"
     argv = ["--allow-real-u1", "--evidence-dir", str(tmp_path / "mock")]
-    for role in ("kernel", "cli", "server", "model", "opencode"):
+    codex = harness == "codex"
+    if codex:
+        argv.extend(("--harness", "codex", "--empty-base-instructions", "--probe-deadline", "240",
+                     "--ctx-size", "8192", "--max-tokens", "1536"))
+    for role in ("kernel", "cli", "server", "model", harness):
         argv.extend((f"--{role}", f"/{role}", f"--{role}-sha256", "a" * 64))
     args = real_r._parser(u1=True).parse_args(argv)
     real_r._validate(args, u1=True)
-    for change, error in (({"harness": "codex"}, "u1_requires_opencode_only"),
-                          ({"probe_deadline": 121}, "provider_profile_out_of_range"),
-                          ({"server_sha256": None}, "server_sha256_required")):
+    assert args.harness == harness
+    for change, error in (
+        ({"probe_deadline": 241 if codex else 121}, "provider_profile_out_of_range"),
+        ({"ctx_size": 8191 if codex else 127}, "provider_profile_out_of_range"),
+        ({"max_tokens": 1537 if codex else 513}, "provider_profile_out_of_range"),
+        ({"empty_base_instructions": not codex}, "codex_u1_requires_empty_base_instructions" if codex
+         else "codex_options_require_codex_harness"),
+        ({"server_sha256": None}, "server_sha256_required"),
+    ):
         with pytest.raises(ri.Blocked, match=error):
             real_r._validate(SimpleNamespace(**(vars(args) | change)), u1=True)
     cmd = real_r._probe_args(args, SimpleNamespace(path=tmp_path), tmp_path / "tree", "token", proposal=PROPOSAL,
                              u1=True, channel_dir=tmp_path / "ipc")
-    assert {pc.U1_OPTION, "--expect-token", "--mcp-bridge"} <= set(cmd)
+    assert {pc.U1_OPTION, "--mcp-bridge", "--w-channel-dir", "--w-proposal-json"} <= set(cmd)
+    assert json.loads(cmd[cmd.index("--w-proposal-json") + 1]) == PROPOSAL
+    assert ("--expect-token" in cmd) is not codex
+    assert ("--empty-base-instructions" in cmd) is codex
+    assert cmd[3].endswith(".real_codex_provider_probe" if codex else ".real_provider_probe")
     assert not {pc.W_OPTION, pc.LK_OPTION, pc.E3_OPTION}.intersection(cmd)
 
     def fail(args, evidence, result, root, received, deadline, **mode):
-        assert mode["u1"] is True and 185 < deadline - time.monotonic() <= 190
+        budget = 300 if codex else 190
+        assert mode["u1"] is True and budget - 5 < deadline - time.monotonic() <= budget
         (root / "synthetic.txt").touch()
         raise ri.Blocked("offline_simulated_failure")
 
@@ -249,7 +265,82 @@ def test_assess_requires_exact_host_and_native_facts(tmp_path):
     assert real_u1.assess(result, output)[0] == "PASS"
     for key, value in (("authorization_count", 1), ("cli_dispatch_count", 1), ("provider_proposal_count", 2),
                        ("host_receipt", w_channel.UNKNOWN), ("workspace_unchanged", False), ("witness", {}),
-                       ("listener_closed", False), ("replay_eof", False)):
+                       ("listener_closed", False), ("replay_eof", False), ("receipt_dropped", False)):
         assert real_u1.assess(result | {key: value}, output)[0] == "FAIL"
     assert real_u1.assess(result, output | {"assistant_unknown_verified": False})[0] == "FAIL"
     assert real_u1.assess(result, None)[0] == "BLOCKED"
+
+
+@pytest.mark.parametrize("mode", ["ok", "object_write", "bad_final"])
+def test_codex_run_case_drops_exact_proposal_and_replay(tmp_path, mode):
+    import socket
+
+    from tools.c1_equivalent import real_codex_provider_probe as codex_probe
+    from tools.c1_equivalent import snapshot_input
+
+    root = tmp_path / "root"
+    exports, edits, objects = root / "exports", root / "edits", root / "objects"
+    a_tree, b_tree = exports / "a", exports / "b"
+    evidence_dir = tmp_path / "evidence"
+    for directory in (a_tree, b_tree, edits, objects, evidence_dir / "provider"):
+        directory.mkdir(parents=True)
+    (objects / "a").write_bytes(b"object A")
+    tokens = {label: f"verification_{label}" for label in "ABC"}
+    real_r._edit(a_tree, tokens["A"])
+    b_files = real_r._edit(b_tree, tokens["B"])
+    real_r._edit(edits, tokens["C"])
+    original = snapshot_input.capture(a_tree)
+    a_head, b_head = "a" * 64, "b" * 64
+    before = {"active": b_head, "generation": 2, "branches": {"main": b_head}, "pending_request": None}
+    history = [{"generation": 1, "to": a_head}, {"generation": 2, "to": b_head}]
+    result = {"snapshot_a": a_head, "snapshot_b": b_head}
+
+    def command(*parts):
+        return {("status",): before, ("history",): history,
+                ("export", "--into", str(exports), "--", b_head): {"snapshot": b_head, "tree": str(b_tree)}}[parts]
+
+    def invoke(argv, probe_limit, *, cwd, label, on_poll):
+        assert cwd == ri.REPO and label == "provider" and probe_limit > time.monotonic()
+        assert argv[3] == codex_probe.__name__
+        args = codex_probe._parser().parse_args(argv[4:])
+        assert args.unknown_drop_reply and args.expect_token is None
+        snapshot = codex_probe._snapshot_options(args)
+        assert snapshot["files"] == original[0]
+        proposal = codex_probe._w_proposal(args, snapshot)
+        assert proposal == result["proposal"] and proposal["expect_head"] == b_head
+        read = w_channel.read_result(snapshot["files"][w_channel.TARGET])
+        packet = w_channel.encode(w_channel.envelope(proposal, read))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+            sock.settimeout(1)
+            sock.connect(str(Path(args.w_channel_dir) / w_channel.SOCKET_NAME))
+            sock.sendall(packet)
+            on_poll()
+            assert sock.recv(w_channel.LIMIT + 1) == b""
+        if mode == "object_write":
+            (objects / "a").write_bytes(b"object changed")
+        output = w_channel.LK_FINAL[:-1] if mode == "bad_final" else w_channel.LK_FINAL
+        facts = {"submit_calls": 1, "submit_verified": True, "snapshot_read_verified": True,
+                 "submit_receipt": w_channel.UNKNOWN, "calls": [
+                     {"name": "read_file", "arguments": {"path": w_channel.TARGET},
+                      "result": mcp_server._tool_result(read)},
+                     {"name": "submit_request", "arguments": proposal,
+                      "result": mcp_server._tool_result(w_channel.UNKNOWN, is_error=True)},
+                 ]}
+        probe_result = {**ri.MARKERS, "verdict": "PASS", "mcp": facts, "host_channel_mounted": True,
+                        "assistant_unknown_verified": True, "assistant": {"output": output}}
+        (evidence_dir / "provider" / "RESULT.json").write_bytes(ri._json(probe_result))
+        return SimpleNamespace(error=None, timed_out=False, signal=None, exit_code=0)
+
+    roles = {name: value for role in codex_probe.TARGETS
+             for name, value in ((role, f"/mock/{role}"), (role + "_sha256", "a" * 64))}
+    args = SimpleNamespace(**roles, harness="codex", probe_deadline=8, ctx_size=8192, threads=12, max_tokens=1024)
+    evidence = SimpleNamespace(path=evidence_dir, publish=lambda *a, **kw: None)
+    real_u1.run_case(args, evidence, result, root, [], time.monotonic() + 60, invoke=invoke, command=command,
+                     edits=edits, exports=exports, tree=a_tree, original=original, tokens=tokens,
+                     before=before, b_files=b_files)
+    assert result["verdict"] == ("PASS" if mode == "ok" else "FAIL")
+    assert result["workspace_unchanged"] is (mode != "object_write")
+    assert result["active_before"] == result["active_after"] == b_head
+    assert result["listener_closed"] and result["replay_no_write"] and result["replay_eof"]
+    assert result["mcp"]["provider_proposal_count"] == result["mcp"]["submit_calls"] == 1
+    assert result["mcp"]["authorization_count"] == result["mcp"]["cli_dispatch_count"] == 0

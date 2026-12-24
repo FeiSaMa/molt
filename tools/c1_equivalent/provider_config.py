@@ -211,6 +211,7 @@ def _codex_data(
     *, submit_denial: bool = False, w_submit: bool = False, e3_stale: bool = False,
     e1_missing_input: bool = False,
     lk_drop_local_receipt: bool = False,
+    unknown_drop_reply: bool = False,
 ) -> dict:
     if type(mcp_diagnostic) is not bool or (mcp_diagnostic and argv is None):
         raise ValueError("mcp_diagnostic requires a private MCP command")
@@ -232,6 +233,11 @@ def _codex_data(
         not mcp_diagnostic or argv != _LK_COMMAND or submit_denial or w_submit or e3_stale or e1_missing_input
     )):
         raise ValueError("LK requires the exact private diagnostic MCP command")
+    if type(unknown_drop_reply) is not bool or (unknown_drop_reply and (
+        not mcp_diagnostic or argv != _U1_COMMAND or any((submit_denial, w_submit, e3_stale,
+                                                        e1_missing_input, lk_drop_local_receipt))
+    )):
+        raise ValueError("U1 requires the exact exclusive private diagnostic MCP command")
     config = {
         "model": profile.model_alias,
         "model_provider": "local",
@@ -255,6 +261,8 @@ def _codex_data(
             env.update(_MCP_E1_INPUT_ENV)
         if lk_drop_local_receipt:
             env[LK_AUTH_ENV] = "1"
+        if unknown_drop_reply:
+            env[U1_AUTH_ENV] = "1"
         server = {"command": argv[0], "args": argv[1:], "env": env}
         if mcp_diagnostic:
             server["default_tools_approval_mode"] = "approve"
@@ -272,13 +280,16 @@ def render_codex_config(
     e3_stale: bool = False,
     e1_missing_input: bool = False,
     lk_drop_local_receipt: bool = False,
+    unknown_drop_reply: bool = False,
 ) -> str:
     """Build private Codex TOML. The local server's Responses support needs a live probe."""
     _require_profile(profile)
     argv = _mcp_argv(mcp_command, submit_denial=submit_denial, w_submit=w_submit, e3_stale=e3_stale,
-                    e1_missing_input=e1_missing_input, lk_drop_local_receipt=lk_drop_local_receipt)
+                    e1_missing_input=e1_missing_input, lk_drop_local_receipt=lk_drop_local_receipt,
+                    unknown_drop_reply=unknown_drop_reply)
     data = _codex_data(profile, argv, mcp_diagnostic, submit_denial=submit_denial, w_submit=w_submit,
-                       e3_stale=e3_stale, e1_missing_input=e1_missing_input, lk_drop_local_receipt=lk_drop_local_receipt)
+                       e3_stale=e3_stale, e1_missing_input=e1_missing_input, lk_drop_local_receipt=lk_drop_local_receipt,
+                    unknown_drop_reply=unknown_drop_reply)
     lines = [f"model = {json.dumps(data['model'])}", 'model_provider = "local"', ""]
     lines.append("[model_providers.local]")
     lines.extend(
@@ -355,6 +366,7 @@ def _validated_data(config: dict | str) -> dict:
             e3_stale = False
             e1_missing_input = False
             lk_drop_local_receipt = False
+            unknown_drop_reply = False
             if "mcp_servers" in data:
                 server = data["mcp_servers"][_BRIDGE]
                 if not isinstance(server.get("env"), dict) or not isinstance(server.get("args"), list):
@@ -364,14 +376,16 @@ def _validated_data(config: dict | str) -> dict:
                 e3_stale = server["env"] == (_MCP_DIAGNOSTIC_ENV | {E3_AUTH_ENV: "1"})
                 e1_missing_input = server["env"] == _MCP_E1_INPUT_ENV
                 lk_drop_local_receipt = server["env"] == (_MCP_DIAGNOSTIC_ENV | {LK_AUTH_ENV: "1"})
+                unknown_drop_reply = server["env"] == (_MCP_DIAGNOSTIC_ENV | {U1_AUTH_ENV: "1"})
                 argv = _mcp_argv([server["command"], *server["args"]], submit_denial=submit_denial,
                                  w_submit=w_submit, e3_stale=e3_stale, e1_missing_input=e1_missing_input,
-                                 lk_drop_local_receipt=lk_drop_local_receipt)
+                                 lk_drop_local_receipt=lk_drop_local_receipt, unknown_drop_reply=unknown_drop_reply)
                 mcp_diagnostic = (submit_denial or w_submit or e3_stale or e1_missing_input
-                                  or lk_drop_local_receipt or server["env"] == _MCP_DIAGNOSTIC_ENV)
+                                  or lk_drop_local_receipt or unknown_drop_reply
+                                  or server["env"] == _MCP_DIAGNOSTIC_ENV)
             expected = _codex_data(profile, argv, mcp_diagnostic, submit_denial=submit_denial,
                                    w_submit=w_submit, e3_stale=e3_stale, e1_missing_input=e1_missing_input,
-                                   lk_drop_local_receipt=lk_drop_local_receipt)
+                                   lk_drop_local_receipt=lk_drop_local_receipt, unknown_drop_reply=unknown_drop_reply)
         else:
             raise ValueError("expected OpenCode dict or Codex TOML text")
     except (AttributeError, KeyError, TypeError, tomllib.TOMLDecodeError):

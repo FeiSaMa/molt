@@ -70,9 +70,10 @@ def _validate(args, *, e2=False, w=False, e3=False, e1_missing_input=False, lk=F
     if os.geteuid() == 0:
         raise ri.Blocked("unprivileged_host_user_required")
     harness_name = getattr(args, "harness", "opencode")
-    if u1 and (harness_name != "opencode" or args.codex is not None or args.codex_sha256 is not None
-               or args.empty_base_instructions):
-        raise ri.Blocked("u1_requires_opencode_only")
+    if u1 and harness_name == "opencode" and (
+        args.codex is not None or args.codex_sha256 is not None or args.empty_base_instructions
+    ):
+        raise ri.Blocked("codex_options_require_codex_harness")
     if lk and harness_name == "opencode" and (
         args.codex is not None or args.codex_sha256 is not None or args.empty_base_instructions
     ):
@@ -93,12 +94,12 @@ def _validate(args, *, e2=False, w=False, e3=False, e1_missing_input=False, lk=F
             raise ri.Blocked(f"{role}_sha256_required")
         if not isinstance(path, str) or not Path(path).is_absolute():
             raise ri.Blocked(f"{role}_absolute_path_required")
-    codex_extended_diagnostic = (w or e3 or e1_missing_input or lk) and harness_name == "codex"
+    codex_extended_diagnostic = (w or e3 or e1_missing_input or lk or u1) and harness_name == "codex"
     limit = (240 if codex_extended_diagnostic else 150) if harness_name == "codex" else 120
     min_ctx = 8192 if harness_name == "codex" else 128
     max_tokens = 1536 if codex_extended_diagnostic else 512
     if codex_extended_diagnostic and not args.empty_base_instructions:
-        mode = "lk" if lk else "e1" if e1_missing_input else "e3" if e3 else "w"
+        mode = "u1" if u1 else "lk" if lk else "e1" if e1_missing_input else "e3" if e3 else "w"
         raise ri.Blocked(f"codex_{mode}_requires_empty_base_instructions")
     if not (4 < args.probe_deadline <= limit and min_ctx <= args.ctx_size <= 32768
             and 1 <= args.threads <= 64 and 1 <= args.max_tokens <= max_tokens):
@@ -195,7 +196,7 @@ def _probe_args(args, evidence, tree, token, *, proposal=None, w=False, e3=False
                   provider_config.E3_OPTION if e3 else provider_config.W_OPTION)
         command.extend((option, "--w-channel-dir", str(channel_dir),
                         "--w-proposal-json", json.dumps(proposal, sort_keys=True)))
-        if e3 or u1 or (lk and args.harness == "opencode"):
+        if e3 or ((lk or u1) and args.harness == "opencode"):
             command.extend(("--expect-token", token))
     elif proposal is None:
         command.extend(("--expect-token", token))
