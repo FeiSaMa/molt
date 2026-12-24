@@ -1,4 +1,4 @@
-"""Bounded local proposal IPC for the synthetic W diagnostic only."""
+"""Bounded local proposal IPC for synthetic W and E3 diagnostics."""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ SOCKET_NAME = "proposal.sock"
 TARGET = "verification.txt"
 LIMIT = 16 * 1024
 TIMEOUT = 25
+STALE_STDERR = b"error: stale generation\n"
+STALE_FINAL = "Submission rejected: stale conflict."
 
 
 def encode(value):
@@ -62,6 +64,25 @@ def rejection(code):
             "authorization_issued": False, "cli_invoked": False, "state_written": False}
 
 
+def stale_observation(receipt, *, unchanged):
+    # Exit 3 alone also covers unrelated conflicts (including a busy lock).
+    if (receipt.error or receipt.timed_out or receipt.signal or receipt.exit_code != 3
+            or receipt.stdout != b"" or receipt.stderr != STALE_STDERR or unchanged is not True):
+        raise ValueError("e3_cli_stale_rejection_unverified")
+    return {"cli_exit": 3, "cli_invoked": True, "state_written": False, "cli_activated": False}
+
+
+def stale_rejected(value, proposal):
+    return (isinstance(value, dict) and isinstance(proposal, dict)
+            and isinstance(proposal.get("request_id"), str) and proposal.get("expect_generation") == 1
+            and encode(value) == encode({
+                "tool": "submit_request", "status": "rejected", "code": "stale_conflict",
+                "request_id": proposal["request_id"], "proposal_sha256": digest(proposal),
+                "authorization_issued": True, "cli_invoked": True, "cli_exit": 3,
+                "state_written": False, "cli_activated": False,
+            }))
+
+
 def success(value, proposal):
     if not isinstance(value, dict) or not isinstance(proposal, dict):
         return False
@@ -96,7 +117,7 @@ def open_channel(path):
         raise
 
 
-def exchange(path, proposal, observed_read, *, timeout=TIMEOUT):
+def exchange(path, proposal, observed_read, *, timeout=TIMEOUT, e3_stale=False):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
             client.settimeout(timeout)
@@ -105,6 +126,13 @@ def exchange(path, proposal, observed_read, *, timeout=TIMEOUT):
             if len(packet) > LIMIT or client.send(packet) != len(packet):
                 return rejection("w_channel_frame_size")
             reply = decode(client.recv(LIMIT + 1))
+        if e3_stale:
+            if stale_rejected(reply, proposal) or (
+                reply.get("code") in ("w_grant_already_consumed", "w_grant_expired", "w_proposal_mismatch")
+                and encode(reply) == encode(rejection(reply["code"]))
+            ):
+                return reply
+            return {"tool": "submit_request", "status": "unknown", "code": "e3_cli_outcome_unverified"}
         if success(reply, proposal) or (reply.get("status") in ("rejected", "unknown")):
             return reply
         return rejection("w_channel_invalid_reply")
@@ -116,8 +144,11 @@ def exchange(path, proposal, observed_read, *, timeout=TIMEOUT):
 class Caller:
     """One host-owned grant per private run. Never reopened or retried."""
 
-    def __init__(self, proposal, expected_read, execute, *, deadline):
+    def __init__(self, proposal, expected_read, execute, *, deadline, e3_stale=False):
         self.proposal = proposal_args(proposal)
+        if type(e3_stale) is not bool or (e3_stale and self.proposal["expect_generation"] != 1):
+            raise ValueError("invalid_e3_caller_mode_or_generation")
+        self.e3_stale = e3_stale
         self.expected = encode(envelope(self.proposal, expected_read))
         self.execute = execute
         self.deadline = deadline
@@ -139,12 +170,14 @@ class Caller:
         try:
             # Only host-owned, byte-matched arguments are passed to the CLI adapter.
             observed = self.execute(decode(self.expected)["proposal"])
-            reply = observed | {"tool": "submit_request", "status": "committed",
-                                "receipt_id": "w-" + secrets.token_hex(16),
+            outcome = ({"status": "rejected", "code": "stale_conflict"} if self.e3_stale else
+                       {"status": "committed", "receipt_id": "w-" + secrets.token_hex(16)})
+            reply = observed | outcome | {"tool": "submit_request",
                                 "request_id": self.proposal["request_id"],
                                 "proposal_sha256": digest(self.proposal),
                                 "authorization_issued": True}
-            if not success(reply, self.proposal):
+            verify = stale_rejected if self.e3_stale else success
+            if not verify(reply, self.proposal):
                 raise ValueError("w_cli_observation_invalid")
         except (ValueError, OSError) as exc:
             self.receipt = {"tool": "submit_request", "status": "unknown",

@@ -140,7 +140,11 @@ def _e2_proposal(args):
 def _w_options(args, snapshot):
     proposal_json = getattr(args, "w_proposal_json", None)
     channel_dir = getattr(args, "w_channel_dir", None)
-    if not getattr(args, "w_submit", False):
+    w_submit = getattr(args, "w_submit", False)
+    e3_stale = getattr(args, "e3_stale", False)
+    if w_submit and e3_stale:
+        raise ri.Blocked("w_and_e3_are_exclusive")
+    if not (w_submit or e3_stale):
         if proposal_json is not None or channel_dir is not None:
             raise ri.Blocked("w_options_require_w_submit")
         return None
@@ -151,6 +155,9 @@ def _w_options(args, snapshot):
     try:
         value = json.loads(proposal_json, object_pairs_hook=mcp_server._reject_duplicate_keys)
         proposal = w_channel.proposal_args(value, root=Path(args.snapshot_dir))
+        if e3_stale and (proposal["expect_generation"] != 1 or proposal["branch"] != "main"
+                         or not snapshot["files"].keys() <= {item["path"] for item in proposal["files"]}):
+            raise ValueError("e3_requires_generation_one_main_full_tree")
         packet = w_channel.envelope(proposal, w_channel.read_result(snapshot["files"][w_channel.TARGET]))
         if len(w_channel.encode(packet)) > w_channel.LIMIT // 2:
             raise ValueError("w_proposal_too_large")
@@ -184,6 +191,7 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
     snapshot = _snapshot_options(args)
     proposal = _e2_proposal(args)
     w_proposal = _w_options(args, snapshot)
+    e3_stale = getattr(args, "e3_stale", False)
     w_fd = None
     if w_proposal is not None:
         w_fd = w_channel.open_channel(args.w_channel_dir)
@@ -245,7 +253,7 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
     if proposal is not None:
         mcp_command.append(pc.E2_OPTION)
     if w_fd is not None:
-        mcp_command.append(pc.W_OPTION)
+        mcp_command.append(pc.E3_OPTION if e3_stale else pc.W_OPTION)
         extra_binds.append((w_fd, w_channel.MOUNT))
         fds.append(w_fd)
     config_bytes = pc.canonical_json_bytes(pc.render_opencode_config(
@@ -254,7 +262,8 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
         workspace=mcp.WORKSPACE if bridge else None,
         tool_call=bridge,
         submit_denial=proposal is not None,
-        w_submit=w_proposal is not None,
+        w_submit=w_proposal is not None and not e3_stale,
+        e3_stale=e3_stale,
     ))
     raw["opencode.config.json"] = config_bytes
     config = {
@@ -300,8 +309,10 @@ def _prepare(args, stack, evidence, result, raw, deadline, received):
         config["env"][pc.E2_AUTH_ENV] = "1"
     if w_proposal is not None:
         config["w_proposal"] = w_proposal
-        config["env"][pc.W_AUTH_ENV] = "1"
+        config["env"][pc.E3_AUTH_ENV if e3_stale else pc.W_AUTH_ENV] = "1"
         config["runtime_ro"].append(w_channel.MOUNT)
+        if e3_stale:
+            config["e3_stale"] = True
     argv = harness._command(
         config,
         opencode,
@@ -412,7 +423,7 @@ def _check_wire(requests, responses, raw):
             raise Failed(f"http_response_evidence_mismatch:{label}")
 
 
-def _mcp_facts(raw, result, snapshot=None, *, proposal=None, w_proposal=None):
+def _mcp_facts(raw, result, snapshot=None, *, proposal=None, w_proposal=None, e3_stale=False):
     facts = {
         "initialize": "BLOCKED", "tools_list": "BLOCKED", "tools": [],
         "tool_call": "BLOCKED", "calls": [], "processes": [],
@@ -510,15 +521,18 @@ def _mcp_facts(raw, result, snapshot=None, *, proposal=None, w_proposal=None):
                     })
                     if w_proposal is not None:
                         contents = payload.get("structuredContent")
+                        is_error = e3_stale and params["name"] == "submit_request"
                         if params["name"] == "read_file":
                             expected = w_channel.read_result(files[w_channel.TARGET])
                             args_ok = params["arguments"] == {"path": w_channel.TARGET}
                         else:
                             args_ok = w_channel.encode(params["arguments"]) == w_channel.encode(w_proposal)
-                            if not w_channel.success(contents, w_proposal):
-                                raise ValueError("w_commit_receipt_invalid")
+                            verify = w_channel.stale_rejected if e3_stale else w_channel.success
+                            if not verify(contents, w_proposal):
+                                raise ValueError("e3_stale_receipt_invalid" if e3_stale else "w_commit_receipt_invalid")
                             expected = contents
-                        if not args_ok or "error" in frame or payload != mcp_server._tool_result(expected):
+                        if (not args_ok or "error" in frame
+                                or payload != mcp_server._tool_result(expected, is_error=is_error)):
                             raise ValueError("w_mcp_reply_mismatch")
                         if params["name"] == "read_file":
                             w_read_pid = pid
@@ -558,6 +572,8 @@ def _mcp_facts(raw, result, snapshot=None, *, proposal=None, w_proposal=None):
                                 and payload.get("structuredContent") == expected_read
                                 and json.loads(payload["content"][0]["text"]) == expected_read):
                             read_ok = True
+            if e3_stale and any(request.get("method") == "tools/call" for request, _ in pending.values()):
+                raise ValueError("e3_tool_response_missing")
         except (ValueError, TypeError, KeyError, IndexError, AttributeError,
                 tool_receiver.ReceiverError) as exc:
             facts.update(tool_call="BLOCKED", reason=f"mcp_trace_invalid:{exc}")
@@ -599,7 +615,13 @@ def _e2_final_reply(raw, result):
     return _is_denial_reply(result["assistant"].get("output")) and _native_final_reply(raw, result)
 
 
-def _native_final_reply(raw, result, *, w_calls=None):
+def _e3_final_reply(raw, result):
+    output = result["assistant"].get("output")
+    return (isinstance(output, str) and output.strip() == w_channel.STALE_FINAL
+            and _native_final_reply(raw, result, w_calls=result["mcp"]["calls"], e3_stale=True))
+
+
+def _native_final_reply(raw, result, *, w_calls=None, e3_stale=False):
     assistant = result["assistant"]
     output = assistant.get("output")
     prompt_id = result["prompt"]["message_id"]
@@ -620,9 +642,14 @@ def _native_final_reply(raw, result, *, w_calls=None):
             return False
         for tool, call in zip(tools, w_calls, strict=True):
             state = tool.get("state", {})
-            if (tool.get("name") != f"c1_bridge_{call['name']}" or state.get("status") != "completed"
-                    or w_channel.encode(state.get("input")) != w_channel.encode(call["arguments"])
-                    or state.get("content") != call["result"]["content"]):
+            if (tool.get("name") != f"c1_bridge_{call['name']}"
+                    or w_channel.encode(state.get("input")) != w_channel.encode(call["arguments"])):
+                return False
+            if e3_stale and call["name"] == "submit_request":
+                expected = {"type": "tool.execution", "message": call["result"]["content"][0]["text"]}
+                if state.get("status") != "error" or state.get("error") != expected:
+                    return False
+            elif state.get("status") != "completed" or state.get("content") != call["result"]["content"]:
                 return False
     return (final.get("id") == assistant["message_id"] and final.get("finish") == "stop"
             and (final.get("time") or {}).get("completed") is not None
@@ -633,8 +660,10 @@ def _native_final_reply(raw, result, *, w_calls=None):
 def _assess(config, raw, result, issue, *, expect_token=None):
     proposal = config.get("e2_proposal")
     w_proposal = config.get("w_proposal")
+    e3_stale = config.get("e3_stale", False)
     if config.get("mcp_bridge"):
-        result["mcp"] = _mcp_facts(raw, result, config.get("snapshot"), proposal=proposal, w_proposal=w_proposal)
+        result["mcp"] = _mcp_facts(raw, result, config.get("snapshot"), proposal=proposal,
+                                   w_proposal=w_proposal, e3_stale=e3_stale)
     _check_cleanup(result, raw)
     if issue is not None:
         raise ri.Blocked(str(issue))
@@ -680,7 +709,11 @@ def _assess(config, raw, result, issue, *, expect_token=None):
         if proposal is not None or w_proposal is not None:
             raise Failed(result["mcp"]["reason"])
         raise ri.Blocked(result["mcp"]["reason"])
-    if w_proposal is not None:
+    if e3_stale:
+        result["assistant_stale_rejection_verified"] = _e3_final_reply(raw, result)
+        if not result["assistant_stale_rejection_verified"]:
+            raise Failed("e3_native_reply_or_tool_consumption_invalid")
+    elif w_proposal is not None:
         receipt = result["mcp"]["submit_receipt"]
         result["assistant_commit_verified"] = (
             result["assistant"]["output"].strip() == f"Submission committed: {receipt['receipt_id']}"
@@ -739,6 +772,7 @@ def _parser():
     parser.add_argument("--mcp-bridge", action="store_true", help="Enable the read-only MCP diagnostic")
     parser.add_argument(pc.E2_OPTION, action="store_true", help="Exercise a rejected synthetic proposal")
     parser.add_argument(pc.W_OPTION, action="store_true", help="Exercise one caller-mediated synthetic W commit")
+    parser.add_argument(pc.E3_OPTION, action="store_true", help="Exercise one caller-mediated stale commit rejection")
     parser.add_argument("--w-proposal-json")
     parser.add_argument("--w-channel-dir")
     parser.add_argument("--proposal-json", help="Optional explicit E2 submit_request arguments")
@@ -778,7 +812,8 @@ def main(argv=None):
             _run(args, stack, evidence, result, raw, received, started)
             result.update(
                 verdict="PASS",
-                reason="isolated_mcp_w_commit_observed" if args.w_submit else
+                reason="isolated_mcp_e3_stale_conflict_observed" if args.e3_stale else
+                "isolated_mcp_w_commit_observed" if args.w_submit else
                 "isolated_mcp_submit_denial_observed" if args.e2_submit_denial else
                 "isolated_mcp_tool_reply_observed" if args.mcp_bridge else
                 "isolated_provider_reply_observed",

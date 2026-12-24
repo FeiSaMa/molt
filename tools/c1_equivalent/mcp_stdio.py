@@ -80,15 +80,20 @@ class Output:
         self.trace.frame("response", frame)
 
 
-def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=False, w_submit=False) -> int:
+def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=False,
+                w_submit=False, e3_stale=False) -> int:
+    if any(type(mode) is not bool for mode in (submit_denial, w_submit, e3_stale)) or sum(
+        (submit_denial, w_submit, e3_stale)
+    ) > 1:
+        raise ValueError("mcp_diagnostic_modes_are_exclusive")
     submit_channel = None
-    if w_submit:
+    if w_submit or e3_stale:
         from tools.c1_equivalent import w_channel
 
         os.close(w_channel.open_channel(w_channel.MOUNT))
         if not os.statvfs(w_channel.MOUNT).f_flag & os.ST_RDONLY:
             raise ValueError("w_channel_mount_must_be_readonly")
-        submit_channel = partial(w_channel.exchange, w_channel.MOUNT)
+        submit_channel = partial(w_channel.exchange, w_channel.MOUNT, e3_stale=e3_stale)
     dir_fd = _private_dir(state)
     try:
         pid = os.getpid()
@@ -111,7 +116,7 @@ def serve_stdio(stdin, stdout, workspace: Path, state: Path, *, submit_denial=Fa
             config=mcp_server.McpConfig(
                 read_only_diagnostic=True,
                 submit_denial_diagnostic=submit_denial,
-                w_diagnostic=w_submit,
+                w_diagnostic=w_submit or e3_stale,
                 max_frame_bytes=MAX_FRAME - 1,
                 max_read_bytes=1024,
                 max_total_read_bytes=4096,
@@ -128,6 +133,7 @@ def main(argv=None) -> int:
     parser.add_argument("--socket")
     parser.add_argument(provider_config.E2_OPTION, action="store_true")
     parser.add_argument(provider_config.W_OPTION, action="store_true")
+    parser.add_argument(provider_config.E3_OPTION, action="store_true")
     args = parser.parse_args(argv)
     try:
         if not args.stdio or os.environ.get(AUTH_ENV) != "1":
@@ -139,10 +145,17 @@ def main(argv=None) -> int:
         if (args.w_submit and args.e2_submit_denial or
                 os.environ.get(provider_config.W_AUTH_ENV) != ("1" if args.w_submit else None)):
             raise ValueError("mcp_w_authorization_mismatch")
+        if (args.e3_stale and (args.w_submit or args.e2_submit_denial) or
+                os.environ.get(provider_config.E3_AUTH_ENV) != ("1" if args.e3_stale else None)):
+            raise ValueError("mcp_e3_authorization_mismatch")
         workspace = provider_config._role_path(args.workspace, WORKSPACE, allow_root=True)
         state = provider_config._role_path(args.state_dir or f"{workspace}/mcp-state", workspace)
         if state != f"{workspace}/mcp-state":
             raise ValueError("mcp_private_state_directory_required")
+        if args.e3_stale:
+            if workspace != WORKSPACE or state != STATE or args.state_dir != STATE:
+                raise ValueError("mcp_e3_requires_private_workspace")
+            return serve_stdio(sys.stdin.buffer, sys.stdout.buffer, Path(workspace), Path(state), e3_stale=True)
         if args.w_submit:
             if workspace != WORKSPACE or state != STATE:
                 raise ValueError("mcp_w_requires_private_workspace")
