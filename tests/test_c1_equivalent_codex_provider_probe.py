@@ -378,11 +378,19 @@ def test_mcp_config_is_opt_in_and_role_bounded():
     bridge = configured["mcp_servers"]["c1_bridge"]
     assert bridge == {"command": mcp_stdio.BRIDGE, "args": ["--stdio", "--workspace",
             "/workspace", "--state-dir", "/workspace/mcp-state"], "env": {}}
-    diagnostic = tomllib.loads(provider_config.render_codex_config(
+    diagnostic_text = provider_config.render_codex_config(
         profile, mcp_command=[mcp_stdio.BRIDGE, "--stdio", "--workspace", "/workspace",
                              "--state-dir", "/workspace/mcp-state"], mcp_diagnostic=True
-    ))
+    )
+    diagnostic = tomllib.loads(diagnostic_text)
     assert diagnostic["mcp_servers"]["c1_bridge"]["env"] == {mcp_stdio.AUTH_ENV: "1"}
+    assert diagnostic["mcp_servers"]["c1_bridge"]["default_tools_approval_mode"] == "approve"
+    assert "default_tools_approval_mode" not in bridge
+    tampered = diagnostic_text.replace(
+        'default_tools_approval_mode = "approve"', 'default_tools_approval_mode = "prompt"'
+    )
+    with pytest.raises(ValueError):
+        provider_config.validate_rendered_config(tampered)
     with pytest.raises(ValueError):
         provider_config.render_codex_config(profile, mcp_diagnostic=True)
     with pytest.raises(ValueError):

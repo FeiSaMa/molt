@@ -156,7 +156,10 @@ def _codex_data(
     }
     if argv is not None:
         env = dict(_MCP_DIAGNOSTIC_ENV) if mcp_diagnostic else {}
-        config["mcp_servers"] = {_BRIDGE: {"command": argv[0], "args": argv[1:], "env": env}}
+        server = {"command": argv[0], "args": argv[1:], "env": env}
+        if mcp_diagnostic:
+            server["default_tools_approval_mode"] = "approve"
+        config["mcp_servers"] = {_BRIDGE: server}
     return config
 
 
@@ -177,7 +180,8 @@ def render_codex_config(
     if "mcp_servers" in data:
         server = data["mcp_servers"][_BRIDGE]
         lines.extend(("", f"[mcp_servers.{_BRIDGE}]"))
-        lines.extend(f"{key} = {json.dumps(server[key])}" for key in ("command", "args"))
+        keys = ("command", "args", "default_tools_approval_mode")
+        lines.extend(f"{key} = {json.dumps(server[key])}" for key in keys if key in server)
         if server["env"]:
             lines.extend(("", f"[mcp_servers.{_BRIDGE}.env]"))
             lines.extend(f"{key} = {json.dumps(value)}" for key, value in server["env"].items())

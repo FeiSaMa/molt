@@ -66,3 +66,16 @@ OpenCode 配置实际生效、两服务接线和模型生成仍未确认。该�
 - 结论：Codex 0.179.0 把 MCP 工具暴露为 Responses 请求中的 `namespace` 类型工具，而本机 llama-server b13146 的 `/v1/responses` 尚不支持该工具类型并静默跳过；模型因此看不到 `c1_bridge` 工具，无法发起 `tools/call`。探针结果 `BLOCKED`、reason `mcp_tool_call_or_expected_reply_not_observed`，`mcp.server_skipped_tool_types={"namespace":4,"web_search":1}`。
 - 这是协议/服务器能力阻塞，不能靠探针配置绕过；需维护者决定后续路线（例如升级/修改 llama-server 支持 Responses namespace 工具，或引入/评审 Responses→Chat 转接层，或换用兼容 Responses 工具类型的模型服务器）。
 - 该路径仍是诊断，结果标记 `diagnostic=true`、`formal=false`，不影响 `run.py` 的固定 BLOCKED 或 C-1 正式结论。协议不兼容、没有实际工具调用或隔离条件不成立时，结果保留原始证据并报告 BLOCKED/FAIL，不进行自动重试或降级。离线单测只能验证本地逻辑，不能替代真实 Codex 与 llama-server 的校准。
+
+### 上游 Responses namespace 支持的本地验证（2026-12-24）
+
+上述阻塞与 llama.cpp issue #23229（`tools[].type = "namespace"` 被静默丢弃，Codex CLI 的 MCP 工具无法到达模型）一致。截至本日上游尚未合并修复，存在开放 PR #35213（分支 `fxpw/llama.cpp:responses-mcp-namespaces-master`，提交 `a0874f6`），在 Responses JSON/SSE 路径保留 MCP tool namespace 并为 SSE 事件补 `sequence_number`。
+
+为验证探针接线本身，当日基于该上游提交在 ThinkPad 本地静态构建了隔离用 `llama-server`（Vulkan，`-DBUILD_SHARED_LIBS=OFF`，使用本地 `~/dev/Vulkan-Headers`；二进制 sha256 `8fa023fcf9aa94f64feb7df6954839fec48f7775434da6b2308c01967bc96697`，未安装到系统）。真实诊断按 `--ctx-size 8192`、`--max-tokens 512` 运行，原因与修复：
+
+- stock llama-server b13146 仍复现 BLOCKED；换用该构建后 `unsupported Responses tool type 'namespace' skipped` 消失（仅剩 `web_search`），模型实际选择 `ns_mcp__c1_bridge___list_files` 并传入 `{"path":"."}`，Codex 将其路由到 `c1_bridge/list_files`。
+- 首次 patched 运行被 Codex 拒绝：`MCP tool call requires approval, but approval policy is never`。此前 `mcp_server.py` 的只读工具定义缺少 `annotations.readOnlyHint`，且诊断配置没有审批模式。
+- 修复：`mcp_server.py` 给 `list_files`/`read_file` 增加 `annotations: {"readOnlyHint": true}`；`render_codex_config(..., mcp_diagnostic=True)` 只在诊断 MCP server 配置中写入 `default_tools_approval_mode = "approve"`（该模式只启用只读工具，`submit_request` 仍禁用；非诊断配置不变并受严格结构校验）。
+- 最终真实隔离运行（`~/.local/state/molt/work/2026-12-24-c1-codex-mcpbridge/real-run-patched3/RESULT.json`）：**PASS**，reason `isolated_codex_mcp_tool_reply_observed`；MCP `initialize`/`tools/list`/`tools/call` 均 PASS，`calls=[list_files({"path":"."})]`，`structuredContent={"count":1,"files":["molt-c1-marker.txt"],"path":".","tool":"list_files"}`，最终回答 `The current directory "." contains one file: **molt-c1-marker.txt**.`；`mcp.server_skipped_tool_types={"web_search":2}`，清理完成、无残留进程。
+
+这说明 Codex 隔离 MCP 接线在模型服务器支持 Responses namespace 工具时可端到端完成真实只读工具调用与回执。由于上游 PR #35213 尚未合并、库存 b13146 构建仍为 BLOCKED，该 PASS 依赖本地构建的上游分支二进制，证据保持 `diagnostic=true`、`formal=false`，不改变 `run.py` 固定 BLOCKED 或 C-1 结论；是否采用/固定 patched server 或等待上游合并由维护者决定。
