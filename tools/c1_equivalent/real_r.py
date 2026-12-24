@@ -34,10 +34,12 @@ E2_MAX_SECONDS = 175
 CODEX_E2_MAX_SECONDS = 205
 
 
-def _parser(*, e2=False):
-    description = "Run one synthetic local authorization-denial diagnostic." if e2 else __doc__
+def _parser(*, e2=False, w=False):
+    description = ("Run one synthetic local W diagnostic." if w else
+                   "Run one synthetic local authorization-denial diagnostic." if e2 else __doc__)
     parser = ri.Parser(description=description, allow_abbrev=False)
-    parser.add_argument("--allow-real-e2" if e2 else "--allow-real-r", action="store_true")
+    parser.add_argument("--allow-real-w" if w else "--allow-real-e2" if e2 else "--allow-real-r",
+                        action="store_true")
     for role in (*BASE_ROLES, *real_provider_probe.TARGETS):
         parser.add_argument(f"--{role}")
         parser.add_argument(f"--{role}-sha256")
@@ -48,12 +50,12 @@ def _parser(*, e2=False):
     parser.add_argument("--ctx-size", type=int, default=8192)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=512)
-    parser.add_argument("--harness", choices=("opencode", "codex"), default="opencode")
+    parser.add_argument("--harness", choices=("opencode",) if w else ("opencode", "codex"), default="opencode")
     return parser
 
 
-def _validate(args, *, e2=False):
-    allow = "allow_real_e2" if e2 else "allow_real_r"
+def _validate(args, *, e2=False, w=False):
+    allow = "allow_real_w" if w else "allow_real_e2" if e2 else "allow_real_r"
     if not getattr(args, allow, False):
         raise ri.Blocked(f"explicit_{allow}_required")
     if os.geteuid() == 0:
@@ -167,7 +169,7 @@ def _probe_args(args, evidence, tree, token, *, proposal=None):
     return command
 
 
-def _run(args, evidence, result, root, received, deadline, *, e2=False):
+def _run(args, evidence, result, root, received, deadline, *, e2=False, w=False):
     kernel, cli = [real_e1._Candidate.check(getattr(args, role),
                                           getattr(args, role + "_sha256"), role)
                    for role in ("kernel", "cli")]
@@ -186,11 +188,14 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False):
     service = None
     ordinal = 0
 
-    def invoke(argv, limit, cwd=root, *, label):
+    def invoke(argv, limit, cwd=root, *, label, on_poll=None):
         nonlocal ordinal
         ordinal += 1
-        receipt, cleanup = processes.invoke(argv, cwd, limit, service)
         name = f"{ordinal:02d}-{label}"
+        if on_poll is None:
+            receipt, cleanup = processes.invoke(argv, cwd, limit, service)
+        else:
+            receipt, cleanup = processes.invoke(argv, cwd, limit, service, on_poll=on_poll)
         evidence.publish(f"{name}.stdout.bin", receipt.stdout, raw=True)
         evidence.publish(f"{name}.stderr.bin", receipt.stderr, raw=True)
         _record(evidence, f"{name}.json", receipt.to_evidence() | {"cleanup": cleanup})
@@ -224,7 +229,7 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False):
         if not receipt.ok:
             raise ri.Blocked(f"version_{parts[0]}_failed: exit={receipt.exit_code}, "
                              f"error={receipt.error}, timeout={receipt.timed_out}")
-        if e2 and parts == ("history",):
+        if (e2 or w) and parts == ("history",):
             history = json.loads(receipt.stdout, object_pairs_hook=mcp_server._reject_duplicate_keys)
             if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
                 raise Failed("invalid_workspace_history")
@@ -235,7 +240,7 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False):
         spec = pins.SeedSpec(str(workspace), str(kernel.path), str(edits), str(manifest),
                              str(exports), executable_prefix=prefix)
         pin = pins.seed_export(spec, version, pins.SeedGrant(
-            True, grant_id="real-e2-diagnostic" if e2 else "real-r-diagnostic",
+            True, grant_id="real-w-diagnostic" if w else "real-e2-diagnostic" if e2 else "real-r-diagnostic",
         ))
         tree = Path(pin.export_tree)
         original = snapshot_input.capture(tree)
@@ -244,7 +249,7 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False):
         result.update(snapshot_a=pin.snapshot_id, export_a=str(tree),
                       export_a_files={name: hashlib.sha256(value.encode()).hexdigest()
                                       for name, value in original[0].items()})
-        _edit(edits, tokens["B"])
+        b_files = _edit(edits, tokens["B"])
         b = command("commit-files", "--root", str(edits), "--manifest", str(manifest),
                     "--expect-generation", "1", "--expect-head", pin.snapshot_id, "--activate",
                     "--include-request-id")
@@ -263,9 +268,17 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False):
                 raise Failed("workspace_state_drift")
             if state.get("active") != snapshot_b:
                 raise Failed("active_snapshot_drift")
-            return state if e2 else state["active"]
+            return state if e2 or w else state["active"]
 
         before = status()
+        if w:
+            from . import real_w
+
+            real_w.run_case(args, evidence, result, root, received, deadline, invoke=invoke,
+                            command=command, version=version, prefix=prefix, workspace=workspace,
+                            edits=edits, exports=exports, tree=tree, original=original, tokens=tokens,
+                            before=before, b_files=b_files)
+            return
         proposal = None
         if e2:
             history = command("history")
@@ -345,24 +358,24 @@ def _run(args, evidence, result, root, received, deadline, *, e2=False):
             raise Failed("kernel_output_truncated")
 
 
-def main(argv=None, *, e2=False):
-    row = "e2" if e2 else "r"
+def main(argv=None, *, e2=False, w=False):
+    row = "w" if w else "e2" if e2 else "r"
     started = time.monotonic()
     result = dict(ri.MARKERS, schema=f"c1-real-{row}-diagnostic/1", c1_status="unmet",
                   verdict="BLOCKED", reason=None, started_at=ri._now())
     with ExitStack() as stack, real_e1._interrupts() as received:
         evidence = None
         try:
-            args = _parser(e2=e2).parse_args(argv)
+            args = _parser(e2=e2, w=w).parse_args(argv)
             budget = (CODEX_E2_MAX_SECONDS if args.harness == "codex" else E2_MAX_SECONDS) if e2 else MAX_SECONDS
             deadline = started + budget
             evidence = Evidence(args.evidence_dir, stack)
             result["requested_arguments"] = vars(args)
-            _validate(args, e2=e2)
+            _validate(args, e2=e2, w=w)
             with tempfile.TemporaryDirectory(prefix=f"molt-c1-{row}-", dir="/tmp") as directory:
                 result["temporary_workspace"] = directory
                 try:
-                    _run(args, evidence, result, Path(directory), received, deadline, e2=e2)
+                    _run(args, evidence, result, Path(directory), received, deadline, e2=e2, w=w)
                 finally:
                     if result.get("export_unchanged") is False:
                         result.update(verdict="FAIL", reason="a_export_changed")
