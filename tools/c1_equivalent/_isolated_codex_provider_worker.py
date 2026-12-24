@@ -37,8 +37,9 @@ class CodexClient(Client):
         super().__init__(services, "codex")
         self.frame_limit = self.wire_limit
         if (services.config.get("lk_drop_local_receipt") is True
-                or services.config.get("unknown_drop_reply") is True):
-            # LK streams reasoning and tool events over three model responses.
+                or services.config.get("unknown_drop_reply") is True
+                or services.config.get("pending_drop_result") is True):
+            # Two-tool diagnostics stream reasoning and tool events over three model responses.
             # Keep individual messages bounded by the original cap.
             self.wire_limit = self.two_tool_wire_limit
         self.pending = bytearray()
@@ -174,7 +175,7 @@ def obj(value, label):
 
 
 def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT, *, e3_stale=False, e1_missing_input=False,
-                 lk_drop_local_receipt=False, unknown_drop_reply=False):
+                 lk_drop_local_receipt=False, unknown_drop_reply=False, pending_drop_result=False):
     if thread.get("id") != thread_id or thread.get("modelProvider") != "local":
         raise ProbeError("codex_thread_read_identity_mismatch")
     turns = thread.get("turns")
@@ -208,26 +209,30 @@ def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT, *, e3_stale
     ]
     if len(answers) != 1 or answers[0].get("phase") not in (None, "final_answer"):
         raise ProbeError("codex_final_message_missing_or_ambiguous")
-    if e3_stale or e1_missing_input or lk_drop_local_receipt or unknown_drop_reply:
+    if e3_stale or e1_missing_input or lk_drop_local_receipt or unknown_drop_reply or pending_drop_result:
         tools = [item for item in items if item.get("type") not in ("userMessage", "reasoning", "agentMessage")]
         names = ("submit_request",) if e1_missing_input else ("read_file", "submit_request")
         if ([(item.get("type"), item.get("server"), item.get("tool")) for item in tools]
                 != [("mcpToolCall", "c1_bridge", name) for name in names]
                 or items.index(tools[-1]) >= items.index(answers[0])):
-            mode = "u1" if unknown_drop_reply else "lk" if lk_drop_local_receipt else "e1" if e1_missing_input else "e3"
+            mode = "u2" if pending_drop_result else "u1" if unknown_drop_reply else "lk" if lk_drop_local_receipt else "e1" if e1_missing_input else "e3"
             raise ProbeError(f"codex_{mode}_unexpected_native_tool_sequence")
     answer = answers[0]
     message_id = checked_id(answer.get("id"))
     user_message_id = checked_id(prompts[0].get("id"))
     if message_id == user_message_id or not isinstance(answer.get("text"), str):
         raise ProbeError("codex_assistant_message_invalid")
-    if lk_drop_local_receipt or unknown_drop_reply:
+    if lk_drop_local_receipt or unknown_drop_reply or pending_drop_result:
         from . import w_channel
 
+        if pending_drop_result and [item for item in items if item.get("type") != "reasoning"] != [
+            prompts[0], *tools, answer,
+        ]:
+            raise ProbeError("codex_u2_unexpected_native_tool_sequence")
         if answer["text"] != w_channel.LK_FINAL or any(
             item.get("type") == "agentMessage" and item is not answer for item in items[items.index(tools[-1]) + 1:]
         ):
-            mode = "u1" if unknown_drop_reply else "lk"
+            mode = "u2" if pending_drop_result else "u1" if unknown_drop_reply else "lk"
             raise ProbeError(f"codex_{mode}_assistant_unknown_not_exact")
     return {
         "thread_id": thread_id,
@@ -307,6 +312,26 @@ def _u1_prompt(config):
     )
 
 
+def _u2_prompt(config):
+    from . import w_channel
+
+    snapshot = config.get("snapshot")
+    if (config.get("empty_base_instructions") is not True or config.get("w_channel_dir") != w_channel.MOUNT
+            or w_channel.MOUNT not in config.get("runtime_ro", ()) or not snapshot
+            or snapshot.get("target") != w_channel.TARGET or "expect_token" in snapshot):
+        raise ProbeError("u2_requires_private_channel_and_token_free_snapshot")
+    _, prompt = session_input(config.get("mcp_bridge"), snapshot,
+                              proposal=config.get("e2_proposal"), w_proposal=config.get("w_proposal"),
+                              e3_stale=config.get("e3_stale", False), e1_proposal=config.get("e1_proposal"),
+                              lk_drop_local_receipt=config.get("lk_drop_local_receipt", False),
+                              unknown_drop_reply=config.get("unknown_drop_reply", False), pending_drop_result=True)
+    return prompt + (
+        ' For the expected pending/result_unavailable tool error, copy this exact final answer '
+        f'character for character: "{w_channel.LK_FINAL}" '
+        'Include the final period. Output the sentence without quotation marks.'
+    )
+
+
 def _e1_prompt(config):
     from . import e1_input, w_channel
 
@@ -366,7 +391,9 @@ def flow(services, server, codex, thread_start):
         prompt = PROMPT
         if config.get("mcp_bridge"):
             codex.wait_mcp_ready("c1_bridge")
-            if config.get("unknown_drop_reply"):
+            if config.get("pending_drop_result"):
+                prompt = _u2_prompt(config)
+            elif config.get("unknown_drop_reply"):
                 prompt = _u1_prompt(config)
             elif config.get("lk_drop_local_receipt"):
                 prompt = _lk_prompt(config)
@@ -410,13 +437,14 @@ def flow(services, server, codex, thread_start):
                               e3_stale=config.get("e3_stale", False),
                               e1_missing_input=config.get("e1_proposal") is not None,
                               lk_drop_local_receipt=config.get("lk_drop_local_receipt", False),
-                              unknown_drop_reply=config.get("unknown_drop_reply", False))
+                              unknown_drop_reply=config.get("unknown_drop_reply", False),
+                              pending_drop_result=config.get("pending_drop_result", False))
         emit("assistant", **answer)
         if not config.get("mcp_bridge") and answer["output"] != "OK":
             raise ProbeError("codex_assistant_output_not_ok")
 
 
-def setup_mcp(snapshot=None, *, e1_proposal=None, lk_drop_local_receipt=False, unknown_drop_reply=False):
+def setup_mcp(snapshot=None, *, e1_proposal=None, lk_drop_local_receipt=False, unknown_drop_reply=False, pending_drop_result=False):
     workspace = Path(mcp.WORKSPACE)
     mount = next((line for line in Path("/proc/self/mountinfo").read_text().splitlines()
                   if line.split()[4] == mcp.WORKSPACE), "")
@@ -448,13 +476,13 @@ def setup_mcp(snapshot=None, *, e1_proposal=None, lk_drop_local_receipt=False, u
 
         e1_input.validate(e1_proposal, root=files)
         facts["host_channel_mounted"] = False
-    if lk_drop_local_receipt or unknown_drop_reply:
+    if lk_drop_local_receipt or unknown_drop_reply or pending_drop_result:
         from . import w_channel
 
         channel_mount = next((row.split() for row in Path("/proc/self/mountinfo").read_text().splitlines()
                               if row.split()[4] == w_channel.MOUNT), None)
         if not channel_mount or "ro" not in channel_mount[5].split(","):
-            mode = "u1" if unknown_drop_reply else "lk"
+            mode = "u2" if pending_drop_result else "u1" if unknown_drop_reply else "lk"
             raise ProbeError(f"{mode}_host_channel_not_mounted_read_only")
         os.close(w_channel.open_channel(w_channel.MOUNT))
         facts["host_channel_mounted"] = True
@@ -496,7 +524,9 @@ def main(config):
         server, codex = Client(services, "server"), CodexClient(services)
         try:
             attest(config)
-            if config.get("unknown_drop_reply"):
+            if config.get("pending_drop_result"):
+                _u2_prompt(config)
+            elif config.get("unknown_drop_reply"):
                 _u1_prompt(config)
             elif config.get("lk_drop_local_receipt"):
                 _lk_prompt(config)
@@ -505,7 +535,8 @@ def main(config):
             if config.get("mcp_bridge"):
                 setup_mcp(config.get("snapshot"), e1_proposal=config.get("e1_proposal"),
                           lk_drop_local_receipt=config.get("lk_drop_local_receipt", False),
-                          unknown_drop_reply=config.get("unknown_drop_reply", False))
+                          unknown_drop_reply=config.get("unknown_drop_reply", False),
+                          pending_drop_result=config.get("pending_drop_result", False))
             thread_start = _thread_start_request(config)
             os.umask(0o077)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

@@ -36,7 +36,7 @@ CODEX_WRITE_MAX_SECONDS = 300
 
 
 def _parser(*, e2=False, w=False, e3=False, e1_missing_input=False, lk=False, u1=False, u2=False):
-    description = ("Run one synthetic local OpenCode U2 pending acknowledgment diagnostic." if u2 else
+    description = ("Run one synthetic local U2 pending acknowledgment diagnostic." if u2 else
                    "Run one synthetic local U1 transport-loss diagnostic." if u1 else
                    "Run one synthetic local LK receipt-loss diagnostic." if lk else
                    "Run one synthetic local E1 missing-input diagnostic." if e1_missing_input else
@@ -71,10 +71,7 @@ def _validate(args, *, e2=False, w=False, e3=False, e1_missing_input=False, lk=F
     if os.geteuid() == 0:
         raise ri.Blocked("unprivileged_host_user_required")
     harness_name = getattr(args, "harness", "opencode")
-    if u2 and (harness_name != "opencode" or args.codex is not None
-               or args.codex_sha256 is not None or args.empty_base_instructions):
-        raise ri.Blocked("u2_requires_opencode_only")
-    if u1 and harness_name == "opencode" and (
+    if (u1 or u2) and harness_name == "opencode" and (
         args.codex is not None or args.codex_sha256 is not None or args.empty_base_instructions
     ):
         raise ri.Blocked("codex_options_require_codex_harness")
@@ -103,7 +100,7 @@ def _validate(args, *, e2=False, w=False, e3=False, e1_missing_input=False, lk=F
     min_ctx = 8192 if harness_name == "codex" else 128
     max_tokens = 1536 if codex_extended_diagnostic else 512
     if codex_extended_diagnostic and not args.empty_base_instructions:
-        mode = "u1" if u1 else "lk" if lk else "e1" if e1_missing_input else "e3" if e3 else "w"
+        mode = "u2" if u2 else "u1" if u1 else "lk" if lk else "e1" if e1_missing_input else "e3" if e3 else "w"
         raise ri.Blocked(f"codex_{mode}_requires_empty_base_instructions")
     if not (4 < args.probe_deadline <= limit and min_ctx <= args.ctx_size <= 32768
             and 1 <= args.threads <= 64 and 1 <= args.max_tokens <= max_tokens):
