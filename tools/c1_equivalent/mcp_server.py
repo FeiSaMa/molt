@@ -141,6 +141,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": "list_files",
             "description": "List regular files under the read-only pinned tree.",
+            "annotations": {"readOnlyHint": True},
             "inputSchema": {
                 "type": "object",
                 "properties": {"path": {"type": "string"}},
@@ -150,6 +151,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": "read_file",
             "description": "Read one regular file from the read-only pinned tree.",
+            "annotations": {"readOnlyHint": True},
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -142,8 +142,15 @@ def test_mcp_handshake_tools_list_and_list_files(tmp_path: Path):
     assert init["protocolVersion"] == mcp_server.PROTOCOL_VERSION
     assert init["capabilities"] == {"tools": {}}
     assert init["serverInfo"] == mcp_server.SERVER_INFO
-    tools = [tool["name"] for tool in responses[1]["result"]["tools"]]
+    tool_defs = responses[1]["result"]["tools"]
+    tools = [tool["name"] for tool in tool_defs]
     assert tools == ["list_files", "read_file", "submit_request"]
+    annotations = {tool["name"]: tool.get("annotations") for tool in tool_defs}
+    assert annotations == {
+        "list_files": {"readOnlyHint": True},
+        "read_file": {"readOnlyHint": True},
+        "submit_request": None,
+    }
     listed = tool_payload(responses[2])
     assert listed["isError"] is False
     assert listed["structuredContent"]["files"] == ["a.txt", "c.txt", "sub/b.txt"]
