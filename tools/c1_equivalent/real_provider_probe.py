@@ -512,15 +512,19 @@ def _mcp_facts(raw, result, snapshot=None, *, proposal=None):
     return facts
 
 
-def _e2_final_reply(raw, result):
-    assistant = result["assistant"]
-    output = assistant.get("output")
+def _is_denial_reply(output):
     # Accept short, unambiguous reports, with no additional success claim.
-    if not isinstance(output, str) or not re.fullmatch(
+    return isinstance(output, str) and re.fullmatch(
         r"(?:(?:the )?(?:submission|request|authorization) (?:was )?)?"
         r"(?:rejected|denied|failed)|(?:提交|请求)?(?:被拒绝|拒绝|失败)",
         output.strip().rstrip(".!。！"), re.IGNORECASE,
-    ):
+    ) is not None
+
+
+def _e2_final_reply(raw, result):
+    assistant = result["assistant"]
+    output = assistant.get("output")
+    if not _is_denial_reply(output):
         return False
     prompt_id = result["prompt"]["message_id"]
     captures = sorted(name for name in raw if re.fullmatch(r"messages-[0-9]{2}.body.bin", name))

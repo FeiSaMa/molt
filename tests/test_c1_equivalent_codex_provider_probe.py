@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from tools.c1_equivalent import mcp_stdio, provider_config
+from tools.c1_equivalent import mcp_server, mcp_stdio, provider_config
 from tools.c1_equivalent import real_codex_provider_probe as probe
 from tools.c1_equivalent._isolated_codex_provider_worker import (
+    _submit_denial_prompt,
     _thread_start_request,
     parse_codex_event,
 )
@@ -459,6 +460,145 @@ def test_codex_snapshot_read_trace(path, content, valid):
         {"files": files, "target": "verification.txt", "expect_token": token},
     )
     assert facts.get("snapshot_read_verified", False) is valid
+
+
+E2_PROPOSAL = {
+    "request_id": "e2-codex-test", "branch": "main", "expect_generation": 2,
+    "expect_head": "a" * 64, "files": [{"path": "new.txt", "content": "Synthetic E2"}],
+}
+
+
+def test_e2_prompt_and_proposal_options(tmp_path):
+    prefix, suffix = _submit_denial_prompt(E2_PROPOSAL).split("\n", 1)
+    instruction, payload = prefix.split(": ", 1)
+    assert "c1_bridge_submit_request" in instruction and "exactly once" in instruction
+    assert json.loads(payload) == E2_PROPOSAL
+    assert "Do not call any other tool or retry" in suffix
+    assert "stop immediately" in suffix and suffix.endswith("Submission rejected.")
+    args = probe._parser().parse_args([
+        "--server", "/server", "--model", "/model", "--codex", "/codex",
+        "--evidence-dir", "/evidence", "--mcp-bridge", "--e2-submit-denial",
+    ])
+    with pytest.raises(probe.ri.Blocked, match="submit_denial_requires_proposal_json"):
+        probe._e2_proposal(args)
+    args.proposal_json = json.dumps(E2_PROPOSAL)
+    assert probe._e2_proposal(args) == E2_PROPOSAL
+    assert probe._snapshot_options(args) is None
+    (tmp_path / "verification.txt").write_text("synthetic snapshot", encoding="utf-8")
+    args.snapshot_dir, args.snapshot_file = str(tmp_path), "verification.txt"
+    assert probe._snapshot_options(args) == {
+        "target": "verification.txt", "files": {"verification.txt": "synthetic snapshot"},
+    }
+    args.expect_token = "unexpected"
+    with pytest.raises(probe.ri.Blocked, match="without_token"):
+        probe._snapshot_options(args)
+    args.expect_token, args.snapshot_file = None, None
+    with pytest.raises(probe.ri.Blocked, match="without_token"):
+        probe._snapshot_options(args)
+    args.mcp_bridge = False
+    with pytest.raises(probe.ri.Blocked, match="submit_denial_requires_mcp_bridge"):
+        probe._e2_proposal(args)
+    args.mcp_bridge, args.e2_submit_denial = True, False
+    with pytest.raises(probe.ri.Blocked, match="proposal_requires_submit_denial"):
+        probe._e2_proposal(args)
+    args.e2_submit_denial = True
+    args.proposal_json = json.dumps(dict(E2_PROPOSAL, files=[], deletes=["old.txt"]))
+    assert probe._e2_proposal(args)["deletes"] == ["old.txt"]
+    for invalid in (json.dumps(dict(E2_PROPOSAL, files=[])),
+                    " " * (mcp_stdio.MAX_FRAME // 2) + json.dumps(E2_PROPOSAL),
+                    '{"files":[],"files":[]}',
+                    json.dumps(dict(E2_PROPOSAL, expect_generation=True))):
+        args.proposal_json = invalid
+        with pytest.raises(probe.ri.Blocked, match="invalid_e2_proposal"):
+            probe._e2_proposal(args)
+
+
+def _e2_trace(mode="valid"):
+    def request(rpc_id, method, **params):
+        return "request", {"id": rpc_id, "method": method, "params": params}
+
+    def response(rpc_id, **payload):
+        return "response", {"id": rpc_id, "result": payload}
+
+    tools = mcp_stdio.TOOLS if mode == "unlisted" else mcp_server.TOOL_NAMES
+    frames = [
+        request(0, "initialize"),
+        response(0, serverInfo={"name": mcp_stdio.SERVER_NAME}),
+        ("request", {"method": "notifications/initialized"}),
+        request(1, "tools/list"),
+        response(1, tools=[{"name": name} for name in tools]),
+    ]
+    if mode != "missing":
+        args = dict(E2_PROPOSAL, expect_generation=2.0) if mode == "arguments" else E2_PROPOSAL
+        denial = mcp_server.submit_denial_payload(E2_PROPOSAL["request_id"])
+        if mode == "result":
+            denial["authorization_issued"] = 0
+        frames.append(request(2, "tools/call", name="submit_request", arguments=args))
+        if mode != "no_reply":
+            frames.append(response(2, isError=mode != "no_error", structuredContent=denial))
+    if mode == "repeat":
+        frames.append(request(3, "tools/call", name="submit_request", arguments=E2_PROPOSAL))
+    if mode == "extra_tool":
+        frames.append(request(3, "tools/call", name="read_file", arguments={"path": "verification.txt"}))
+    trace = [{"pid": 11, "ppid": 22}]
+    for direction, frame in frames:
+        wire = (json.dumps({"jsonrpc": "2.0", **frame}) + "\n").encode()
+        trace.append({"direction": direction, "base64": base64.b64encode(wire).decode()})
+    return {"bridge-11.jsonl": ("\n".join(map(json.dumps, trace)) + "\n").encode()}
+
+
+@pytest.mark.parametrize("mode", [
+    "valid", "missing", "repeat", "arguments", "result", "no_reply", "no_error", "unlisted", "extra_tool",
+])
+def test_e2_trace_requires_single_exact_denial(mode):
+    result = {"events": {"process": [{"role": "codex", "pid": 22}]}}
+    facts = probe._mcp_facts(_e2_trace(mode), result, proposal=E2_PROPOSAL)
+    assert facts["submit_denial_verified"] is (mode == "valid")
+    assert (facts["tool_call"] == "PASS") is (mode == "valid")
+    assert facts["expected_proposal"] == E2_PROPOSAL
+    if mode == "valid":
+        assert facts["submit_calls"] == len(facts["calls"]) == 1
+    elif mode == "repeat":
+        assert facts["submit_calls"] == 2
+    elif mode == "missing":
+        assert facts["submit_calls"] == 0
+
+
+@pytest.mark.parametrize(("output", "accepted"), [
+    ("Submission rejected.", True), ("The request was denied.", True),
+    ("Submission succeeded.", False), ("Submission rejected. Write completed.", False),
+])
+def test_e2_probe_requires_assistant_denial(monkeypatch, output, accepted):
+    monkeypatch.setattr(probe.provider, "_check_cleanup", lambda *args: None)
+    monkeypatch.setattr(probe.provider, "_check_wire", lambda *args: None)
+    monkeypatch.setattr(probe, "isolation_ok", lambda *args: True)
+    monkeypatch.setattr(probe, "preliminary", lambda *args: None)
+    config = {"mcp_bridge": True, "e2_proposal": E2_PROPOSAL, "alias": "demo"}
+    result = {
+        "events": {
+            "process": [{"role": "codex", "pid": 22}],
+            "listening": [{"role": role, "host": "127.0.0.1", "port": port}
+                          for role, port in probe.PORTS.items()],
+            "request": [{"label": label, "role": "server", "method": "GET", "path": path}
+                        for label, path in [("health-00", "/health"), ("models", "/v1/models")]],
+            "response": [{"label": label, "complete": True, "status": 200}
+                         for label in ("health-00", "models")],
+        },
+        "launcher_cleanup": {"returncode": 0}, "isolation": {"checked": True},
+        "observed": True, "cleanup": {"roles": dict.fromkeys(probe.PORTS)},
+        "initialize": {"user_agent": "codex-test"},
+        "thread": {"thread_id": "thread-1", "model": "demo", "provider": "local"},
+        "turn": {"thread_id": "thread-1", "turn_id": "turn-1"},
+        "assistant": {"thread_id": "thread-1", "turn_id": "turn-1", "message_id": "assistant-1",
+                      "user_message_id": "user-1", "output": output},
+    }
+    raw = _e2_trace() | dict.fromkeys(("ws.tx.bin", "ws.rx.bin", "health-00.body.bin", "models.body.bin"), b"x")
+    if accepted:
+        probe._assess(config, raw, result, None)
+    else:
+        with pytest.raises(probe.Failed, match="codex_assistant_denial_not_observed"):
+            probe._assess(config, raw, result, None)
+    assert result["assistant_denial_verified"] is accepted
 
 
 @pytest.mark.parametrize("flags", [["--empty-base-instructions=false"], ["--base-instructions=x"]])

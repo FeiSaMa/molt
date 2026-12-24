@@ -16,6 +16,36 @@ _ARGV = ("/c1-tools/bridge", "--stdio", "--socket", "/workspace/run/bridge.sock"
 _RENDERERS = (pc.render_opencode_config, pc.render_codex_config)
 
 
+def test_codex_e2_requires_exact_diagnostic_configuration():
+    profile = pc.LocalProviderProfile(**_FIELDS)
+    argv = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",
+            "--state-dir", "/workspace/mcp-state", "--e2-submit-denial"]
+    config = pc.render_codex_config(profile, mcp_command=argv, mcp_diagnostic=True, submit_denial=True)
+    server = tomllib.loads(config)["mcp_servers"]["c1_bridge"]
+    assert [server["command"], *server["args"]] == argv
+    assert server["env"] == {"MOLT_C1_MCP_DIAGNOSTIC": "1", pc.E2_AUTH_ENV: "1"}
+    assert server["default_tools_approval_mode"] == "approve"
+    pc.validate_rendered_config(config)
+    for old, new in [
+        (', "--e2-submit-denial"', ''),
+        (f'{pc.E2_AUTH_ENV} = "1"', ''),
+        (f'{pc.E2_AUTH_ENV} = "1"', f'{pc.E2_AUTH_ENV} = "0"'),
+        ('MOLT_C1_MCP_DIAGNOSTIC = "1"', ''),
+        ('"/c1-tools/mcp_stdio"', '"/c1-tools/other"'),
+        ('"/workspace/mcp-state"', '"/workspace/other"'),
+        ('"/workspace/mcp-state",', '"/workspace/mcp-state", "--socket", "/workspace/socket",'),
+        ('default_tools_approval_mode = "approve"', ''),
+        ('default_tools_approval_mode = "approve"', 'default_tools_approval_mode = "prompt"'),
+    ]:
+        assert old in config
+        with pytest.raises(ValueError):
+            pc.validate_rendered_config(config.replace(old, new))
+    with pytest.raises(ValueError):
+        pc.render_codex_config(profile, mcp_command=argv, mcp_diagnostic=True)
+    with pytest.raises(ValueError):
+        pc.render_codex_config(profile, mcp_command=argv, submit_denial=True)
+
+
 def test_profile_and_boundary_ports():
     assert pc.LocalProviderProfile(**_FIELDS).base_url == _URL
     for port in (1, 65535):
