@@ -1,4 +1,4 @@
-"""Bounded local proposal IPC for synthetic W, E3 and LK diagnostics."""
+"""Bounded local proposal IPC for synthetic W, E3, LK and U1 diagnostics."""
 
 from __future__ import annotations
 
@@ -119,7 +119,7 @@ def open_channel(path):
         raise
 
 
-def exchange(path, proposal, observed_read, *, timeout=TIMEOUT, e3_stale=False):
+def exchange(path, proposal, observed_read, *, timeout=TIMEOUT, e3_stale=False, unknown_drop_reply=False):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
             client.settimeout(timeout)
@@ -127,7 +127,10 @@ def exchange(path, proposal, observed_read, *, timeout=TIMEOUT, e3_stale=False):
             packet = encode(envelope(proposal, observed_read))
             if len(packet) > LIMIT or client.send(packet) != len(packet):
                 return rejection("w_channel_frame_size")
-            reply = decode(client.recv(LIMIT + 1))
+            data = client.recv(LIMIT + 1)
+            if unknown_drop_reply:
+                return rejection("u1_unexpected_wire_reply") if data else UNKNOWN.copy()
+            reply = decode(data)
         if e3_stale:
             if stale_rejected(reply, proposal) or (
                 reply.get("code") in ("w_grant_already_consumed", "w_grant_expired", "w_proposal_mismatch")
@@ -144,9 +147,10 @@ def exchange(path, proposal, observed_read, *, timeout=TIMEOUT, e3_stale=False):
 
 
 class Caller:
-    """One host-owned grant per private run. Never reopened or retried."""
+    """One host decision per private run. Never reopened or retried."""
 
-    def __init__(self, proposal, expected_read, execute, *, deadline, e3_stale=False, lk_drop_local_receipt=False):
+    def __init__(self, proposal, expected_read, execute, *, deadline, e3_stale=False,
+                 lk_drop_local_receipt=False, unknown_drop_reply=False):
         self.proposal = proposal_args(proposal)
         if type(e3_stale) is not bool or (e3_stale and self.proposal["expect_generation"] != 1):
             raise ValueError("invalid_e3_caller_mode_or_generation")
@@ -154,6 +158,15 @@ class Caller:
             e3_stale or self.proposal["expect_generation"] != 2 or self.proposal["branch"] != "main"
         )):
             raise ValueError("invalid_lk_caller_mode_or_generation")
+        if type(unknown_drop_reply) is not bool or (unknown_drop_reply and (
+            execute is not None or e3_stale or lk_drop_local_receipt
+            or self.proposal["expect_generation"] != 2 or self.proposal["branch"] != "main"
+        )):
+            raise ValueError("invalid_u1_caller_mode_or_generation")
+        self.unknown_drop_reply = unknown_drop_reply
+        self.witness = None
+        self.no_execution_decision = None
+        self.cli_dispatches = 0
         self.lk_drop_local_receipt = lk_drop_local_receipt
         self.e3_stale = e3_stale
         self.expected = encode(envelope(self.proposal, expected_read))
@@ -166,6 +179,19 @@ class Caller:
 
     def handle(self, packet):
         self.attempts += 1
+        if self.unknown_drop_reply:
+            # Even a rejected frame receives no bytes. The first frame consumes the slot.
+            if self.claimed:
+                self.no_execution_decision = "replay"
+            elif time.monotonic() >= self.deadline:
+                self.no_execution_decision = "expired"
+            elif packet != self.expected:
+                self.no_execution_decision = "mismatch"
+            else:
+                self.no_execution_decision = "matched"
+                self.witness = {"received_bytes": len(packet), "received_sha256": hashlib.sha256(packet).hexdigest()}
+            self.claimed = True
+            return None
         if self.claimed:
             return rejection("w_grant_already_consumed")
         self.claimed = True
@@ -176,6 +202,7 @@ class Caller:
         self.authorizations += 1
         try:
             # Only host-owned, byte-matched arguments are passed to the CLI adapter.
+            self.cli_dispatches += 1
             observed = self.execute(decode(self.expected)["proposal"])
             outcome = ({"status": "rejected", "code": "stale_conflict"} if self.e3_stale else
                        {"status": "committed", "receipt_id": "w-" + secrets.token_hex(16)})
@@ -253,4 +280,5 @@ class Listener:
             client.connect(str(self.endpoint))
             client.sendall(packet)
             self.poll()
-            return decode(client.recv(LIMIT + 1))
+            reply = client.recv(LIMIT + 1)
+            return reply if self.caller.unknown_drop_reply else decode(reply)

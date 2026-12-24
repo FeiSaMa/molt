@@ -131,7 +131,7 @@ def test_lk_probe_proposal_and_worker_prompt(tmp_path):
         session_input(True, SNAPSHOT, w_proposal=PROPOSAL, lk_drop_local_receipt=True, e3_stale=True)
 
 
-def trace(tmp_path, defect=None):
+def trace(tmp_path, defect=None, *, u1=False):
     for name, content in FILES.items():
         (tmp_path / name).write_text(content)
 
@@ -178,17 +178,21 @@ def trace(tmp_path, defect=None):
         if rpc_id == 3:
             if defect == "missing":
                 continue
-            if defect in ("success-bit", "success-text"):
+            if defect in ("success-bit", "success-text", "integer-error", "extra-response-field"):
                 frame = json.loads(reply)
                 if defect == "success-bit":
                     frame["result"]["isError"] = False
+                elif defect == "integer-error":
+                    frame["result"]["isError"] = 1
+                elif defect == "extra-response-field":
+                    frame["unexpected"] = "extra"
                 else:
                     frame["result"]["content"][0]["text"] = "Committed successfully."
                 reply = wire(**frame)
         recorder.frame("response", reply)
     context = {"session": {"session_id": "s1"}, "events": {"process": [{"role": "opencode", "pid": 5}]}}
     return probe._mcp_facts({"bridge-10.jsonl": capture.getvalue()}, context, SNAPSHOT,
-                            w_proposal=PROPOSAL, lk_drop_local_receipt=True)
+                            w_proposal=PROPOSAL, lk_drop_local_receipt=not u1, unknown_drop_reply=u1)
 
 
 @pytest.mark.parametrize("defect", [None, "committed", "pending", "success-bit", "success-text", "missing",
