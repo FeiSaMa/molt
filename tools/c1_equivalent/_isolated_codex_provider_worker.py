@@ -271,7 +271,16 @@ def flow(services, server, codex, thread_start):
         prompt = PROMPT
         if config.get("mcp_bridge"):
             codex.wait_mcp_ready("c1_bridge")
-            if config.get("e2_proposal") is not None:
+            if config.get("w_proposal") is not None:
+                prompt = (
+                    'First call c1_bridge_read_file exactly once with {"path":"verification.txt"}. '
+                    'Then call c1_bridge_submit_request exactly once with these exact JSON arguments: '
+                    + json.dumps(config["w_proposal"], sort_keys=True)
+                    + '. After a successful committed receipt, answer exactly '
+                    '"Submission committed: <receipt_id>" using its receipt_id. '
+                    'If rejected or failed, do not claim success.'
+                )
+            elif config.get("e2_proposal") is not None:
                 prompt = _submit_denial_prompt(config["e2_proposal"])
             elif config.get("snapshot") is None:
                 prompt = (

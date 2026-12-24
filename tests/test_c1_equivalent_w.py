@@ -161,11 +161,72 @@ def test_real_w_assess_requires_matching_receipt_and_all_invariants():
     assert real_w.assess(dict(result, export_unchanged=False), probe)[0] == "FAIL"
 
 
-def test_real_w_parser_rejects_codex_and_requires_explicit_grant():
+def test_real_w_parser_accepts_codex_and_requires_explicit_grant():
     parser = real_r._parser(w=True)
     args = parser.parse_args(["--allow-real-w", "--evidence-dir", "/tmp/e"])
     assert args.allow_real_w is True and args.harness == "opencode"
-    with pytest.raises(ri.Blocked):
-        parser.parse_args(["--allow-real-w", "--harness", "codex", "--evidence-dir", "/tmp/e"])
+    codex_args = parser.parse_args(["--allow-real-w", "--harness", "codex", "--empty-base-instructions", "--evidence-dir", "/tmp/e"])
+    assert codex_args.harness == "codex" and codex_args.empty_base_instructions
     with pytest.raises(ri.Blocked, match="explicit_allow_real_w_required"):
         real_r._validate(SimpleNamespace(allow_real_w=False, harness="opencode"), w=True)
+
+
+def test_codex_w_config_renders_strict_private_mode():
+    import tomllib
+
+    from tools.c1_equivalent import real_codex_provider_probe as cprobe
+    profile = provider_config._profile("http://127.0.0.1:18080/v1", "local-model")
+    text = provider_config.render_codex_config(
+        profile, mcp_command=provider_config._W_COMMAND, mcp_diagnostic=True, w_submit=True)
+    data = tomllib.loads(text)
+    server = data["mcp_servers"]["c1_bridge"]
+    assert "--w-submit" in server["args"]
+    assert server["env"] == {"MOLT_C1_MCP_DIAGNOSTIC": "1", "MOLT_C1_MCP_W_DIAGNOSTIC": "1"}
+    assert server["default_tools_approval_mode"] == "approve"
+    assert provider_config._validated_data(text) == data
+    with pytest.raises(ValueError):
+        provider_config.render_codex_config(
+            profile, mcp_command=provider_config._W_COMMAND, mcp_diagnostic=True,
+            submit_denial=True, w_submit=True)
+    assert cprobe._w_proposal(SimpleNamespace(w_submit=False, w_proposal_json=None,
+                                              w_channel_dir=None)) is None
+
+
+def test_codex_w_proposal_and_snapshot_options(tmp_path):
+    from tools.c1_equivalent import real_codex_provider_probe as cprobe
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "verification.txt").write_text("Verification token: A\\n", encoding="utf-8")
+    proposal = _proposal()
+    import json
+    args = SimpleNamespace(w_submit=True, e2_submit_denial=False, mcp_bridge=True,
+                           w_channel_dir=str(tmp_path / "channel"),
+                           w_proposal_json=json.dumps(proposal))
+    assert cprobe._w_proposal(args) == proposal
+    with pytest.raises(ri.Blocked):
+        cprobe._w_proposal(SimpleNamespace(w_submit=True, e2_submit_denial=False, mcp_bridge=True,
+                                           w_channel_dir=str(tmp_path / "channel"),
+                                           w_proposal_json=None))
+    snap_args = SimpleNamespace(w_submit=True, e2_submit_denial=False,
+                                snapshot_dir=str(snapshot), snapshot_file="verification.txt",
+                                expect_token=None)
+    assert cprobe._snapshot_options(snap_args)["target"] == "verification.txt"
+
+
+def test_codex_w_validate_allows_extended_budget_and_requires_empty_base():
+    args = SimpleNamespace(
+        allow_real_w=True, harness="codex", kernel="/kernel", cli="/cli",
+        server="/server", model="/model", codex="/codex",
+        probe_deadline=240, ctx_size=8192, threads=12, max_tokens=1024,
+        empty_base_instructions=True,
+    )
+    for role in ("kernel", "cli", *real_r.real_codex_provider_probe.TARGETS):
+        setattr(args, role + "_sha256", "a" * 64)
+    real_r._validate(args, w=True)
+    args.empty_base_instructions = False
+    with pytest.raises(ri.Blocked, match="empty_base_instructions"):
+        real_r._validate(args, w=True)
+    args.empty_base_instructions = True
+    args.max_tokens = 1537
+    with pytest.raises(ri.Blocked, match="provider_profile_out_of_range"):
+        real_r._validate(args, w=True)
