@@ -32,6 +32,7 @@ INDEX = "index.txt"
 MAX_SECONDS = 190
 E2_MAX_SECONDS = 175
 CODEX_E2_MAX_SECONDS = 205
+CODEX_WRITE_MAX_SECONDS = 300
 
 
 def _parser(*, e2=False, w=False, e3=False):
@@ -64,8 +65,8 @@ def _validate(args, *, e2=False, w=False, e3=False):
     if os.geteuid() == 0:
         raise ri.Blocked("unprivileged_host_user_required")
     harness_name = getattr(args, "harness", "opencode")
-    if e3 and (harness_name != "opencode" or args.codex is not None or args.codex_sha256 is not None
-               or args.empty_base_instructions):
+    if e3 and harness_name == "opencode" and (args.codex is not None or args.codex_sha256 is not None
+                                              or args.empty_base_instructions):
         raise ri.Blocked("e3_requires_opencode_only")
     roles = (*BASE_ROLES, *(real_codex_provider_probe.TARGETS if harness_name == "codex"
                             else real_provider_probe.TARGETS))
@@ -76,11 +77,13 @@ def _validate(args, *, e2=False, w=False, e3=False):
             raise ri.Blocked(f"{role}_sha256_required")
         if not isinstance(path, str) or not Path(path).is_absolute():
             raise ri.Blocked(f"{role}_absolute_path_required")
-    limit = (240 if (w and harness_name == "codex") else 150) if harness_name == "codex" else 120
+    codex_write_diagnostic = (w or e3) and harness_name == "codex"
+    limit = (240 if codex_write_diagnostic else 150) if harness_name == "codex" else 120
     min_ctx = 8192 if harness_name == "codex" else 128
-    max_tokens = 1536 if (w and harness_name == "codex") else 512
-    if w and harness_name == "codex" and not args.empty_base_instructions:
-        raise ri.Blocked("codex_w_requires_empty_base_instructions")
+    max_tokens = 1536 if codex_write_diagnostic else 512
+    if codex_write_diagnostic and not args.empty_base_instructions:
+        raise ri.Blocked("codex_e3_requires_empty_base_instructions" if e3 else
+                         "codex_w_requires_empty_base_instructions")
     if not (4 < args.probe_deadline <= limit and min_ctx <= args.ctx_size <= 32768
             and 1 <= args.threads <= 64 and 1 <= args.max_tokens <= max_tokens):
         raise ri.Blocked("provider_profile_out_of_range")
@@ -390,8 +393,8 @@ def main(argv=None, *, e2=False, w=False, e3=False):
         evidence = None
         try:
             args = _parser(e2=e2, w=w, e3=e3).parse_args(argv)
-            if w:
-                budget = 300 if args.harness == "codex" else MAX_SECONDS
+            if w or e3:
+                budget = CODEX_WRITE_MAX_SECONDS if args.harness == "codex" else MAX_SECONDS
             elif e2:
                 budget = CODEX_E2_MAX_SECONDS if args.harness == "codex" else E2_MAX_SECONDS
             else:

@@ -114,7 +114,7 @@ def run_case(args, evidence, result, root, received, deadline, *, invoke, comman
         raise Failed("e3_baseline_changed")
     result.update(baseline=baseline, active_before=b_head, proposal=proposal,
                   proposal_sha256=w_channel.digest(proposal), cli_dispatch_count=0)
-    probe_budget = args.probe_deadline + 7
+    probe_budget = args.probe_deadline + (12 if args.harness == "codex" else 7)
     if ri._remaining(deadline - 20, received) < probe_budget:
         raise ri.Blocked("insufficient_remaining_probe_budget")
     probe_limit = time.monotonic() + probe_budget

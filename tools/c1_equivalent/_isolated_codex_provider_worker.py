@@ -18,7 +18,14 @@ from . import ws_transport as ws
 from ._harness_wire import HOST, WireError, _strict_json
 from ._isolated_harness_worker import _artifact, attest
 from ._isolated_inference_worker import ProbeError, emit, preliminary
-from ._isolated_provider_worker import MAX_HEALTH, PROMPT, Client, Services, checked_id
+from ._isolated_provider_worker import (
+    MAX_HEALTH,
+    PROMPT,
+    Client,
+    Services,
+    checked_id,
+    session_input,
+)
 
 
 class CodexClient(Client):
@@ -159,7 +166,7 @@ def obj(value, label):
     return value
 
 
-def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT):
+def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT, *, e3_stale=False):
     if thread.get("id") != thread_id or thread.get("modelProvider") != "local":
         raise ProbeError("codex_thread_read_identity_mismatch")
     turns = thread.get("turns")
@@ -193,6 +200,12 @@ def inspect_turn(thread, thread_id, turn_id, expected_prompt=PROMPT):
     ]
     if len(answers) != 1 or answers[0].get("phase") not in (None, "final_answer"):
         raise ProbeError("codex_final_message_missing_or_ambiguous")
+    if e3_stale:
+        tools = [item for item in items if item.get("type") not in ("userMessage", "reasoning", "agentMessage")]
+        if ([(item.get("type"), item.get("server"), item.get("tool")) for item in tools] != [
+            ("mcpToolCall", "c1_bridge", "read_file"), ("mcpToolCall", "c1_bridge", "submit_request"),
+        ] or items.index(tools[-1]) >= items.index(answers[0])):
+            raise ProbeError("codex_e3_unexpected_native_tool_sequence")
     answer = answers[0]
     message_id = checked_id(answer.get("id"))
     user_message_id = checked_id(prompts[0].get("id"))
@@ -230,6 +243,13 @@ def _submit_denial_prompt(proposal):
         + "\nDo not call any other tool or retry. If the submission is denied, stop immediately "
         "and give the final answer exactly: Submission rejected."
     )
+
+
+def _e3_prompt(config):
+    _, prompt = session_input(config.get("mcp_bridge"), config.get("snapshot"),
+                              proposal=config.get("e2_proposal"), w_proposal=config.get("w_proposal"),
+                              e3_stale=True)
+    return prompt
 
 
 def flow(services, server, codex, thread_start):
@@ -271,7 +291,9 @@ def flow(services, server, codex, thread_start):
         prompt = PROMPT
         if config.get("mcp_bridge"):
             codex.wait_mcp_ready("c1_bridge")
-            if config.get("w_proposal") is not None:
+            if config.get("e3_stale"):
+                prompt = _e3_prompt(config)
+            elif config.get("w_proposal") is not None:
                 prompt = (
                     'First call c1_bridge_read_file exactly once with {"path":"verification.txt"}. '
                     'Then call c1_bridge_submit_request exactly once with these exact JSON arguments: '
@@ -303,7 +325,8 @@ def flow(services, server, codex, thread_start):
             raise ProbeError("codex_turn_start_status_invalid")
         codex.wait_turn(thread_id, turn_id)
         read = codex.call(ws.build_thread_read_request(4, thread_id))
-        answer = inspect_turn(obj(read.get("thread"), "read_thread"), thread_id, turn_id, prompt)
+        answer = inspect_turn(obj(read.get("thread"), "read_thread"), thread_id, turn_id, prompt,
+                              e3_stale=config.get("e3_stale", False))
         emit("assistant", **answer)
         if not config.get("mcp_bridge") and answer["output"] != "OK":
             raise ProbeError("codex_assistant_output_not_ok")

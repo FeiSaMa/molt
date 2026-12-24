@@ -203,6 +203,8 @@ def test_codex_w_proposal_and_snapshot_options(tmp_path):
                            w_channel_dir=str(tmp_path / "channel"),
                            w_proposal_json=json.dumps(proposal))
     assert cprobe._w_proposal(args) == proposal
+    with pytest.raises(ri.Blocked, match="w_and_e3_are_exclusive"):
+        cprobe._w_proposal(SimpleNamespace(**(vars(args) | {"e3_stale": True})))
     with pytest.raises(ri.Blocked):
         cprobe._w_proposal(SimpleNamespace(w_submit=True, e2_submit_denial=False, mcp_bridge=True,
                                            w_channel_dir=str(tmp_path / "channel"),

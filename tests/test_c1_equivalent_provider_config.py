@@ -16,6 +16,35 @@ _ARGV = ("/c1-tools/bridge", "--stdio", "--socket", "/workspace/run/bridge.sock"
 _RENDERERS = (pc.render_opencode_config, pc.render_codex_config)
 
 
+def test_codex_e3_requires_exact_diagnostic_configuration():
+    profile = pc.LocalProviderProfile(**_FIELDS)
+    argv = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",
+            "--state-dir", "/workspace/mcp-state", pc.E3_OPTION]
+    config = pc.render_codex_config(profile, mcp_command=argv, mcp_diagnostic=True, e3_stale=True)
+    server = tomllib.loads(config)["mcp_servers"]["c1_bridge"]
+    assert [server["command"], *server["args"]] == argv
+    assert server["env"] == {"MOLT_C1_MCP_DIAGNOSTIC": "1", pc.E3_AUTH_ENV: "1"}
+    assert server["default_tools_approval_mode"] == "approve"
+    pc.validate_rendered_config(config)
+    for tampered in (
+        config.replace(f', "{pc.E3_OPTION}"', ""),
+        config.replace(f'{pc.E3_AUTH_ENV} = "1"', f'{pc.E3_AUTH_ENV} = "0"'),
+        config.replace("MOLT_C1_MCP_DIAGNOSTIC", "OTHER_ENV"),
+        config.replace('"approve"', '"prompt"'),
+        config.replace('"/workspace/mcp-state"', '"/workspace/alternate"'),
+        config.replace(pc.E3_OPTION, pc.W_OPTION),
+        config + f'{pc.W_AUTH_ENV} = "1"\n',
+        config + f'{pc.E2_AUTH_ENV} = "1"\n',
+    ):
+        with pytest.raises(ValueError):
+            pc.validate_rendered_config(tampered)
+    for flags in ({}, {"e3_stale": True, "w_submit": True}, {"e3_stale": True, "submit_denial": True}):
+        with pytest.raises(ValueError):
+            pc.render_codex_config(profile, mcp_command=argv, mcp_diagnostic=True, **flags)
+    with pytest.raises(ValueError):
+        pc.render_codex_config(profile, mcp_command=argv, e3_stale=True)
+
+
 def test_codex_e2_requires_exact_diagnostic_configuration():
     profile = pc.LocalProviderProfile(**_FIELDS)
     argv = ["/c1-tools/mcp_stdio", "--stdio", "--workspace", "/workspace",

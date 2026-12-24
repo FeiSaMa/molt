@@ -7,15 +7,19 @@ import os
 import socket
 import sys
 import tomllib
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tools.c1_equivalent import mcp_server, mcp_stdio, provider_config
+from tools.c1_equivalent import mcp_server, mcp_stdio, provider_config, w_channel
 from tools.c1_equivalent import real_codex_provider_probe as probe
 from tools.c1_equivalent._isolated_codex_provider_worker import (
+    _e3_prompt,
     _submit_denial_prompt,
     _thread_start_request,
+    inspect_turn,
     parse_codex_event,
 )
 from tools.c1_equivalent._isolated_inference_worker import ProbeError
@@ -540,6 +544,10 @@ def _e2_trace(mode="valid"):
         frames.append(request(3, "tools/call", name="submit_request", arguments=E2_PROPOSAL))
     if mode == "extra_tool":
         frames.append(request(3, "tools/call", name="read_file", arguments={"path": "verification.txt"}))
+    return _bridge_trace(frames)
+
+
+def _bridge_trace(frames):
     trace = [{"pid": 11, "ppid": 22}]
     for direction, frame in frames:
         wire = (json.dumps({"jsonrpc": "2.0", **frame}) + "\n").encode()
@@ -564,16 +572,207 @@ def test_e2_trace_requires_single_exact_denial(mode):
         assert facts["submit_calls"] == 0
 
 
+E3_TOKEN = "pinned_A_token"
+E3_SNAPSHOT = {"target": w_channel.TARGET, "files": {w_channel.TARGET: E3_TOKEN, "index.txt": "index"}}
+E3_PROPOSAL = {"request_id": "codex-e3", "branch": "main", "expect_generation": 1, "expect_head": "a" * 64,
+               "files": [{"path": path, "content": "proposed"} for path in E3_SNAPSHOT["files"]]}
+
+
+def _e3_options(tmp_path):
+    for path, content in E3_SNAPSHOT["files"].items():
+        (tmp_path / path).write_text(content, encoding="utf-8")
+    return dict(mcp_bridge=True, w_submit=False, e3_stale=True, e2_submit_denial=False, proposal_json=None,
+                snapshot_dir=str(tmp_path), snapshot_file=w_channel.TARGET, expect_token=E3_TOKEN,
+                w_channel_dir=str(tmp_path / "channel"), w_proposal_json=json.dumps(E3_PROPOSAL))
+
+
+def test_codex_e3_options_and_prompt(tmp_path):
+    options = _e3_options(tmp_path)
+    args = SimpleNamespace(**options)
+    snapshot = probe._snapshot_options(args)
+    assert snapshot == E3_SNAPSHOT | {"expect_token": E3_TOKEN}
+    assert probe._w_proposal(args, snapshot) == E3_PROPOSAL
+    prompt = _e3_prompt({"mcp_bridge": True, "snapshot": snapshot, "w_proposal": E3_PROPOSAL})
+    assert prompt.index('c1_bridge_read_file exactly once with {"path":"verification.txt"}') < prompt.index(
+        "c1_bridge_submit_request exactly once")
+    assert json.dumps(E3_PROPOSAL, sort_keys=True) in prompt
+    assert E3_TOKEN not in prompt
+    assert "Do not retry or use any other tool." in prompt
+    assert w_channel.STALE_FINAL in prompt and "not verified" in prompt
+
+    for changes in ({"mcp_bridge": False}, {"expect_token": None}, {"expect_token": "missing_token"}):
+        with pytest.raises(probe.ri.Blocked, match="snapshot_"):
+            probe._snapshot_options(SimpleNamespace(**(options | changes)))
+    for changes in (
+        {"w_submit": True}, {"e2_submit_denial": True}, {"proposal_json": "{}"},
+        {"w_channel_dir": "relative"}, {"w_channel_dir": None}, {"w_proposal_json": None},
+        {"w_proposal_json": '{"request_id":"one","request_id":"two"}'},
+    ):
+        with pytest.raises(probe.ri.Blocked):
+            probe._w_proposal(SimpleNamespace(**(options | changes)), snapshot)
+    for changes in (
+        {"expect_generation": 2}, {"branch": "alternate"}, {"files": E3_PROPOSAL["files"][:1]},
+        {"request_id": E3_TOKEN}, {"files": [dict(file, content=E3_TOKEN) for file in E3_PROPOSAL["files"]]},
+    ):
+        mutated = SimpleNamespace(**(options | {"w_proposal_json": json.dumps(E3_PROPOSAL | changes)}))
+        with pytest.raises(probe.ri.Blocked, match="invalid_w_proposal"):
+            probe._w_proposal(mutated, snapshot)
+    with pytest.raises(probe.ri.Blocked, match="pinned_snapshot"):
+        probe._w_proposal(args, snapshot | {"target": "index.txt"})
+
+
+def test_codex_e3_prepare_rejects_mixed_modes_before_assets(tmp_path, monkeypatch):
+    monkeypatch.setattr(probe.os, "geteuid", lambda: 1000)
+    args = probe._parser().parse_args([
+        "--allow-codex-provider-probe", "--e3-stale", "--empty-base-instructions",
+        "--server", "/server", "--model", "/model", "--codex", "/codex", "--evidence-dir", str(tmp_path),
+    ])
+    for field in ("w_submit", "e2_submit_denial"):
+        mixed = SimpleNamespace(**(vars(args) | {field: True}))
+        with ExitStack() as stack, pytest.raises(probe.ri.Blocked, match="diagnostic_modes_are_exclusive"):
+            probe._prepare(mixed, stack, None, {}, {}, 0, [])
+
+
+def test_codex_e3_prepare_pins_private_channel_and_grants_only_e3(tmp_path, monkeypatch):
+    snapshot_dir = tmp_path / "snapshot"
+    snapshot_dir.mkdir()
+    options = _e3_options(snapshot_dir) | {"w_channel_dir": str(tmp_path / "channel")}
+    monkeypatch.setattr(probe.iso, "_runtime", lambda *args: (Path("/stdlib"), {}))
+    monkeypatch.setattr(probe.harness, "_runtime", lambda *args: (Path("/stdlib"), {}, 100))
+    monkeypatch.setattr(probe.harness, "_bundle", lambda *args, **kwargs: (101, "a" * 64))
+    monkeypatch.setattr(probe.harness, "_hidden", lambda _: [])
+    binds = {}
+
+    def capture_command(*args, extra_binds, **kwargs):
+        binds.update((target, fd) for fd, target in extra_binds)
+        return ["fake-launcher"]
+
+    monkeypatch.setattr(probe.harness, "_command", capture_command)
+    assets = {}
+    for role in probe.TARGETS:
+        file = tmp_path / role
+        file.write_bytes(b"GGUFfake" if role == "model" else b"fake executable")
+        file.chmod(0o700)
+        assets[role] = (file, hashlib.sha256(file.read_bytes()).hexdigest())
+    args = probe._parser().parse_args(args_for(assets, tmp_path / "evidence") + [
+        "--allow-codex-provider-probe", "--e3-stale", "--empty-base-instructions", "--ctx-size", "8192",
+        "--max-tokens", "1536", "--deadline-seconds", "240",
+    ])
+    vars(args).update(options)
+    raw = {}
+    evidence = SimpleNamespace(path=tmp_path, publish=lambda *args, **kwargs: None)
+    with ExitStack() as stack:
+        caller = w_channel.Caller(E3_PROPOSAL, w_channel.read_result(E3_TOKEN), lambda _: None,
+                                  deadline=probe.time.monotonic() + 5, e3_stale=True)
+        w_channel.Listener(args.w_channel_dir, caller, stack)
+        config, _, fds, _ = probe._prepare(args, stack, evidence, {}, raw, probe.time.monotonic() + 5, [])
+        assert config["e3_stale"] is True and config["w_proposal"] == E3_PROPOSAL
+        assert config["env"][provider_config.E3_AUTH_ENV] == config["env"][mcp_stdio.AUTH_ENV] == "1"
+        assert provider_config.W_AUTH_ENV not in config["env"] and provider_config.E2_AUTH_ENV not in config["env"]
+        assert config["w_channel_dir"] == w_channel.MOUNT and w_channel.MOUNT in config["runtime_ro"]
+        assert binds[w_channel.MOUNT] in fds
+        assert os.fstat(binds[w_channel.MOUNT]).st_ino == Path(args.w_channel_dir).stat().st_ino
+        server = tomllib.loads(raw["codex.config.toml"].decode())["mcp_servers"]["c1_bridge"]
+        assert server["args"][-1] == provider_config.E3_OPTION
+        assert E3_TOKEN.encode() not in raw["codex.config.toml"]
+
+
+def _e3_trace(mode="valid"):
+    receipt = {"tool": "submit_request", "status": "rejected", "code": "stale_conflict",
+               "request_id": E3_PROPOSAL["request_id"], "proposal_sha256": w_channel.digest(E3_PROPOSAL),
+               "authorization_issued": True, "cli_invoked": True, "cli_exit": 3,
+               "state_written": False, "cli_activated": False}
+
+    def request(rpc_id, method, **params):
+        return "request", {"id": rpc_id, "method": method, "params": params}
+
+    def response(rpc_id, payload):
+        return "response", {"id": rpc_id, "result": payload}
+
+    frames = [request(0, "initialize"), response(0, {"serverInfo": {"name": mcp_stdio.SERVER_NAME}}),
+              ("request", {"method": "notifications/initialized"}), request(1, "tools/list"),
+              response(1, {"tools": [{"name": name} for name in ("read_file", "submit_request")]})]
+    read = request(2, "tools/call", name="read_file", arguments={"path": w_channel.TARGET})
+    read_reply = response(2, mcp_server._tool_result(w_channel.read_result(
+        "different token" if mode == "wrong_read" else E3_TOKEN)))
+    submit = request(3, "tools/call", name="submit_request", arguments=(
+        E3_PROPOSAL | {"expect_generation": 2} if mode == "wrong_args" else E3_PROPOSAL))
+    if mode == "committed":
+        receipt = {"tool": "submit_request", "status": "committed", "state_written": True}
+    if mode == "fake_exit":
+        receipt["cli_exit"] = 0
+    submit_reply = response(3, mcp_server._tool_result(receipt, is_error=mode not in ("committed", "no_error")))
+    if mode == "reverse":
+        frames.extend((submit, submit_reply, read, read_reply))
+    elif mode == "before_read_reply":
+        frames.extend((read, submit, read_reply, submit_reply))
+    else:
+        frames.extend((read, read_reply, submit))
+        if mode != "no_reply":
+            frames.append(submit_reply)
+    if mode in ("retry", "extra_tool"):
+        frames.append(request(4, "tools/call", name="submit_request" if mode == "retry" else "list_files"))
+    return _bridge_trace(frames), receipt
+
+
+@pytest.mark.parametrize("mode", [
+    "valid", "committed", "no_error", "fake_exit", "extra_tool", "retry", "reverse", "before_read_reply",
+    "wrong_args", "wrong_read", "no_reply",
+])
+def test_codex_e3_trace_requires_one_verified_read_and_stale_receipt(mode):
+    raw, receipt = _e3_trace(mode)
+    result = {"events": {"process": [{"role": "codex", "pid": 22}]}}
+    facts = probe._mcp_facts(raw, result, E3_SNAPSHOT, w_proposal=E3_PROPOSAL, e3_stale=True)
+    assert facts["submit_verified"] is (mode == "valid")
+    assert (facts["tool_call"] == "PASS") is (mode == "valid")
+    if mode == "valid":
+        assert facts["snapshot_read_verified"] is True
+        assert facts["submit_calls"] == 1
+        assert facts["submit_receipt"] == receipt
+
+
+@pytest.mark.parametrize("extra_tool", [None, "commandExecution", "mcpToolCall", "dynamicToolCall"])
+def test_codex_e3_native_turn_rejects_additional_tools(extra_tool):
+    items = [{"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "prompt"}]},
+             {"type": "mcpToolCall", "server": "c1_bridge", "tool": "read_file"},
+             {"type": "mcpToolCall", "server": "c1_bridge", "tool": "submit_request"},
+             {"type": "agentMessage", "id": "a", "text": w_channel.STALE_FINAL}]
+    if extra_tool:
+        items.insert(-1, {"type": extra_tool, "server": "c1_bridge", "tool": "submit_request"})
+    thread = {"id": "thread", "modelProvider": "local", "turns": [{"id": "turn", "status": "completed", "items": items}]}
+    if extra_tool:
+        with pytest.raises(ProbeError, match="codex_e3_unexpected_native_tool_sequence"):
+            inspect_turn(thread, "thread", "turn", "prompt", e3_stale=True)
+    else:
+        assert inspect_turn(thread, "thread", "turn", "prompt", e3_stale=True)["output"] == w_channel.STALE_FINAL
+
+
 @pytest.mark.parametrize(("output", "accepted"), [
     ("Submission rejected.", True), ("The request was denied.", True),
     ("Submission succeeded.", False), ("Submission rejected. Write completed.", False),
 ])
 def test_e2_probe_requires_assistant_denial(monkeypatch, output, accepted):
+    _assert_probe_answer(monkeypatch, output, accepted, e3=False)
+
+
+@pytest.mark.parametrize(("output", "accepted"), [
+    (w_channel.STALE_FINAL, True), ("Submission rejected.", False), ("Submission committed: w-demo", False),
+    (w_channel.STALE_FINAL + " Then I retried it.", False),
+])
+def test_codex_e3_probe_requires_assistant_stale_rejection(monkeypatch, output, accepted):
+    _assert_probe_answer(monkeypatch, output, accepted, e3=True)
+
+
+def _assert_probe_answer(monkeypatch, output, accepted, *, e3):
     monkeypatch.setattr(probe.provider, "_check_cleanup", lambda *args: None)
     monkeypatch.setattr(probe.provider, "_check_wire", lambda *args: None)
     monkeypatch.setattr(probe, "isolation_ok", lambda *args: True)
     monkeypatch.setattr(probe, "preliminary", lambda *args: None)
-    config = {"mcp_bridge": True, "e2_proposal": E2_PROPOSAL, "alias": "demo"}
+    config = {"mcp_bridge": True, "alias": "demo"}
+    if e3:
+        config.update(e3_stale=True, w_proposal=E3_PROPOSAL, snapshot=E3_SNAPSHOT)
+    else:
+        config["e2_proposal"] = E2_PROPOSAL
     result = {
         "events": {
             "process": [{"role": "codex", "pid": 22}],
@@ -592,13 +791,15 @@ def test_e2_probe_requires_assistant_denial(monkeypatch, output, accepted):
         "assistant": {"thread_id": "thread-1", "turn_id": "turn-1", "message_id": "assistant-1",
                       "user_message_id": "user-1", "output": output},
     }
-    raw = _e2_trace() | dict.fromkeys(("ws.tx.bin", "ws.rx.bin", "health-00.body.bin", "models.body.bin"), b"x")
+    raw = (_e3_trace()[0] if e3 else _e2_trace()) | dict.fromkeys(
+        ("ws.tx.bin", "ws.rx.bin", "health-00.body.bin", "models.body.bin"), b"x")
+    mode = "stale_rejection" if e3 else "denial"
     if accepted:
         probe._assess(config, raw, result, None)
     else:
-        with pytest.raises(probe.Failed, match="codex_assistant_denial_not_observed"):
+        with pytest.raises(probe.Failed, match=f"codex_assistant_{mode}_not_observed"):
             probe._assess(config, raw, result, None)
-    assert result["assistant_denial_verified"] is accepted
+    assert result[f"assistant_{mode}_verified"] is accepted
 
 
 @pytest.mark.parametrize("flags", [["--empty-base-instructions=false"], ["--base-instructions=x"]])
