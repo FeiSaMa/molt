@@ -104,6 +104,38 @@ def test_validate_requires_explicit_allow_and_hashes():
         real_r._validate(args)
 
 
+def test_codex_probe_args_selects_codex_and_pins_ctx_size():
+    from pathlib import Path
+
+    args = SimpleNamespace(
+        harness="codex", probe_deadline=150, ctx_size=8192, threads=4, max_tokens=512,
+        codex="/codex", codex_sha256="d" * 64,
+    )
+    for role in real_r.real_codex_provider_probe.TARGETS:
+        setattr(args, role, f"/{role}")
+        setattr(args, role + "_sha256", "a" * 64)
+    evidence = SimpleNamespace(path=Path("/evidence"))
+    argv = real_r._probe_args(args, evidence, Path("/snapshot"), "verify_aaaaaaaaaaaaaaaaaaaaaaaa")
+    assert real_r.real_codex_provider_probe.__name__ in argv
+    assert "--empty-base-instructions" in argv and "--mcp-bridge" in argv
+    assert argv[argv.index("--ctx-size") + 1] == "8192"
+    assert argv[argv.index("--deadline-seconds") + 1] == "150"
+
+
+def test_codex_validation_requires_codex_pin_and_8192_context():
+    args = SimpleNamespace(
+        allow_real_r=True, harness="codex", kernel="/kernel", cli="/cli",
+        server="/server", model="/model", codex="/codex",
+        probe_deadline=150, ctx_size=8192, threads=4, max_tokens=512,
+    )
+    for role in ("kernel", "cli", *real_r.real_codex_provider_probe.TARGETS):
+        setattr(args, role + "_sha256", "a" * 64)
+    real_r._validate(args)
+    args.ctx_size = 4096
+    with pytest.raises(ri.Blocked, match="provider_profile_out_of_range"):
+        real_r._validate(args)
+
+
 def test_opencode_version_accepts_installed_2_6_7():
     from tools.c1_equivalent import _isolated_provider_worker as worker
 

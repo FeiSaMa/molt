@@ -1,5 +1,6 @@
 """Exercise the real supervisor and loopback protocol with synthetic services."""
 
+import base64
 import hashlib
 import json
 import os
@@ -411,6 +412,55 @@ def test_codex_mcp_trace_negative_and_unbound_process():
     assert facts["reason"].startswith("mcp_trace_invalid:")
 
 
+def test_codex_snapshot_options_require_bridge_and_unique_token(tmp_path):
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "verification.txt").write_text("token verify_aaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
+    args = probe._parser().parse_args([
+        "--server", "/server", "--model", "/model", "--codex", "/codex",
+        "--evidence-dir", str(tmp_path / "evidence"), "--mcp-bridge",
+        "--snapshot-dir", str(snapshot), "--snapshot-file", "verification.txt",
+        "--expect-token", "verify_aaaaaaaaaaaaaaaaaaaaaaaa",
+    ])
+    assert probe._snapshot_options(args)["target"] == "verification.txt"
+    args.mcp_bridge = False
+    with pytest.raises(probe.ri.Blocked, match="snapshot_requires_mcp_bridge"):
+        probe._snapshot_options(args)
+
+
+@pytest.mark.parametrize(("path", "content", "valid"), [
+    ("verification.txt", "token verify_aaaaaaaaaaaaaaaaaaaaaaaa\n", True),
+    ("other.txt", "token verify_aaaaaaaaaaaaaaaaaaaaaaaa\n", False),
+    ("verification.txt", "token verify_bbbbbbbbbbbbbbbbbbbbbbbb\n", False),
+])
+def test_codex_snapshot_read_trace(path, content, valid):
+    token = "verify_aaaaaaaaaaaaaaaaaaaaaaaa"
+    files = {"verification.txt": "token " + token + "\n"}
+    data = content.encode()
+    result_payload = {
+        "isError": False,
+        "structuredContent": {
+            "tool": "read_file", "path": path, "content": content,
+            "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        },
+    }
+    frames = [
+        ("request", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        ("response", {"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": mcp_stdio.SERVER_NAME}, "protocolVersion": "2025-03-26"}}),
+        ("request", {"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        ("request", {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": path}}}),
+        ("response", {"jsonrpc": "2.0", "id": 2, "result": result_payload}),
+    ]
+    trace = [{"pid": 11, "ppid": 22}]
+    trace.extend({"direction": direction, "base64": base64.b64encode((json.dumps(frame) + "\n").encode()).decode()} for direction, frame in frames)
+    facts = probe._mcp_facts(
+        {"bridge-11.jsonl": ("\n".join(json.dumps(row) for row in trace) + "\n").encode()},
+        {"events": {"process": [{"role": "codex", "pid": 22}]}},
+        {"files": files, "target": "verification.txt", "expect_token": token},
+    )
+    assert facts.get("snapshot_read_verified", False) is valid
+
+
 @pytest.mark.parametrize("flags", [["--empty-base-instructions=false"], ["--base-instructions=x"]])
 def test_cli_rejects_base_instructions_values(flags, tmp_path):
     path = tmp_path / "evidence"
@@ -505,3 +555,7 @@ def test_real_codex_provider_opt_in(tmp_path):
     result = json.loads((path / "RESULT.json").read_bytes())
     assert rc == 0, result
     assert result["assistant"]["output"] == "OK"
+
+
+def test_codex_mcp_bundle_includes_snapshot_support():
+    assert "tools/c1_equivalent/snapshot_input.py" in probe.MCP_BUNDLE

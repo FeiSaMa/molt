@@ -262,10 +262,18 @@ def flow(services, server, codex, thread_start):
         prompt = PROMPT
         if config.get("mcp_bridge"):
             codex.wait_mcp_ready("c1_bridge")
-            prompt = (
-                "Call the c1_bridge_list_files MCP tool now with arguments {\"path\":\".\"}. "
-                "Use the actual tool and report the returned filename."
-            )
+            if config.get("snapshot") is None:
+                prompt = (
+                    "Call the c1_bridge_list_files MCP tool now with arguments {\"path\":\".\"}. "
+                    "Use the actual tool and report the returned filename."
+                )
+            else:
+                target = config["snapshot"]["target"]
+                prompt = (
+                    "Call the c1_bridge_read_file MCP tool now with arguments "
+                    + json.dumps({"path": target})
+                    + ". Use the actual tool and report the verification token from its result."
+                )
         request = ws.build_turn_start_request(3, thread_id, prompt)
         request["params"]["input"][0]["text_elements"] = []
         turn = obj(codex.call(request).get("turn"), "started_turn")
@@ -281,7 +289,7 @@ def flow(services, server, codex, thread_start):
             raise ProbeError("codex_assistant_output_not_ok")
 
 
-def setup_mcp():
+def setup_mcp(snapshot=None):
     workspace = Path(mcp.WORKSPACE)
     mount = next((line for line in Path("/proc/self/mountinfo").read_text().splitlines()
                   if line.split()[4] == mcp.WORKSPACE), "")
@@ -293,10 +301,22 @@ def setup_mcp():
     files = workspace / "files"
     files.mkdir(mode=0o700)
     Path(mcp.STATE).mkdir(mode=0o700)
-    for name, content in mcp.FIXTURE.items():
-        with (files / name).open("x", encoding="utf-8") as stream:
-            stream.write(content)
-    emit("mcp_setup", facts={"workspace_mount": mount, "fixtures": mcp.FIXTURE})
+    if snapshot is None:
+        for name, content in mcp.FIXTURE.items():
+            with (files / name).open("x", encoding="utf-8") as stream:
+                stream.write(content)
+        facts = {"fixtures": mcp.FIXTURE}
+    else:
+        from . import snapshot_input
+
+        checked = snapshot_input.worker_input(snapshot["files"], snapshot["target"])
+        for name, content in checked["files"].items():
+            path = files.joinpath(*snapshot_input.checked_path(name))
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8") as stream:
+                stream.write(content)
+        facts = {"snapshot_files": sorted(checked["files"]), "target": checked["target"]}
+    emit("mcp_setup", facts={"workspace_mount": mount, **facts})
 
 
 def capture_mcp():
@@ -335,7 +355,7 @@ def main(config):
         try:
             attest(config)
             if config.get("mcp_bridge"):
-                setup_mcp()
+                setup_mcp(config.get("snapshot"))
             thread_start = _thread_start_request(config)
             os.umask(0o077)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
