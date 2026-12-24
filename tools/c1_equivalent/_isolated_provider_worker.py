@@ -329,9 +329,13 @@ def terminal(rows, prompt_id, model, *, mcp_bridge=False):
 
 
 def session_input(mcp_bridge, snapshot=None, *, proposal=None, w_proposal=None, e3_stale=False,
-                  e1_proposal=None):
+                  e1_proposal=None, lk_drop_local_receipt=False):
     permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
     prompt = PROMPT
+    if lk_drop_local_receipt and (e3_stale or e1_proposal is not None or not w_proposal
+                                  or w_proposal.get("expect_generation") != 2
+                                  or w_proposal.get("branch") != "main"):
+        raise ProbeError("lk_requires_exclusive_generation_two_proposal")
     if e1_proposal is not None:
         from . import e1_input
         from . import mcp_stdio as mcp
@@ -358,6 +362,16 @@ def session_input(mcp_bridge, snapshot=None, *, proposal=None, w_proposal=None, 
         w_channel.proposal_args(w_proposal)
         for name in ("c1_bridge_read_file", mcp.SUBMIT_TOOL):
             permissions.append({"action": name, "resource": "*", "effect": "allow"})
+        if lk_drop_local_receipt:
+            return permissions, (
+                f'First call c1_bridge_read_file exactly once with {{"path":"{w_channel.TARGET}"}}. '
+                f'After a successful read call {mcp.SUBMIT_TOOL} exactly once with these exact JSON arguments: '
+                f'{json.dumps(w_proposal, sort_keys=True)}. Never retry, change the request ID, or use any other tool. '
+                'If the tool returns an unknown outcome with code w_channel_unavailable, stop immediately. '
+                f'Reply exactly: {w_channel.LK_FINAL} '
+                'For any other outcome, stop and report that the expected transport error was not observed. '
+                'Never claim success.'
+            )
         if e3_stale:
             return permissions, (
                 f'First call c1_bridge_read_file exactly once with {{"path":"{w_channel.TARGET}"}}. '
@@ -445,6 +459,7 @@ def flow(services, server, opencode):
     permissions, prompt = session_input(mcp_bridge, config.get("snapshot"),
                                         proposal=config.get("e2_proposal"), w_proposal=config.get("w_proposal"),
                                         e3_stale=config.get("e3_stale", False),
+                                        lk_drop_local_receipt=config.get("lk_drop_local_receipt", False),
                                         e1_proposal=config.get("e1_proposal"))
     model = {"providerID": "local", "id": config["alias"]}
     session = payload(
@@ -542,6 +557,7 @@ def setup_mcp(snapshot=None, *, proposal=None, w_proposal=None, e1_proposal=None
 
         w_channel.proposal_args(w_proposal, root=files)
         os.close(w_channel.open_channel(w_channel.MOUNT))
+        facts["host_channel_mounted"] = bool(os.statvfs(w_channel.MOUNT).f_flag & os.ST_RDONLY)
     if e1_proposal is not None:
         from . import e1_input, w_channel
 

@@ -1,4 +1,4 @@
-"""Bounded local proposal IPC for synthetic W and E3 diagnostics."""
+"""Bounded local proposal IPC for synthetic W, E3 and LK diagnostics."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ TARGET = "verification.txt"
 LIMIT = 16 * 1024
 TIMEOUT = 25
 STALE_STDERR = b"error: stale generation\n"
+LK_FINAL = "Submission outcome unknown: not confirmed."
+UNKNOWN = {"tool": "submit_request", "status": "unknown", "code": "w_channel_unavailable"}
 STALE_FINAL = "Submission rejected: stale conflict."
 
 
@@ -138,16 +140,21 @@ def exchange(path, proposal, observed_read, *, timeout=TIMEOUT, e3_stale=False):
         return rejection("w_channel_invalid_reply")
     except (OSError, ValueError):
         # The caller may already have invoked the CLI. Transport failure is unknown.
-        return {"tool": "submit_request", "status": "unknown", "code": "w_channel_unavailable"}
+        return UNKNOWN.copy()
 
 
 class Caller:
     """One host-owned grant per private run. Never reopened or retried."""
 
-    def __init__(self, proposal, expected_read, execute, *, deadline, e3_stale=False):
+    def __init__(self, proposal, expected_read, execute, *, deadline, e3_stale=False, lk_drop_local_receipt=False):
         self.proposal = proposal_args(proposal)
         if type(e3_stale) is not bool or (e3_stale and self.proposal["expect_generation"] != 1):
             raise ValueError("invalid_e3_caller_mode_or_generation")
+        if type(lk_drop_local_receipt) is not bool or (lk_drop_local_receipt and (
+            e3_stale or self.proposal["expect_generation"] != 2 or self.proposal["branch"] != "main"
+        )):
+            raise ValueError("invalid_lk_caller_mode_or_generation")
+        self.lk_drop_local_receipt = lk_drop_local_receipt
         self.e3_stale = e3_stale
         self.expected = encode(envelope(self.proposal, expected_read))
         self.execute = execute
@@ -180,11 +187,17 @@ class Caller:
             if not verify(reply, self.proposal):
                 raise ValueError("w_cli_observation_invalid")
         except (ValueError, OSError) as exc:
-            self.receipt = {"tool": "submit_request", "status": "unknown",
-                            "code": "w_cli_outcome_unverified", "authorization_issued": True}
             self.error = str(exc)
+            if self.lk_drop_local_receipt:
+                self.receipt = {"tool": "submit_request", "status": "rejected",
+                                "code": "lk_cli_commit_unverified", "authorization_issued": True}
+            else:
+                self.receipt = {"tool": "submit_request", "status": "unknown",
+                                "code": "w_cli_outcome_unverified", "authorization_issued": True}
         else:
             self.receipt = reply
+            if self.lk_drop_local_receipt:
+                return None  # Listener closes without sending the verified host receipt.
         return self.receipt
 
 
@@ -201,6 +214,7 @@ class Listener:
         self.socket.listen(1)
         self.socket.setblocking(False)
         self.peer = None
+        self.receipt_dropped = False
         stack.callback(self.close_peer)
 
     def close_peer(self):
@@ -222,7 +236,11 @@ class Listener:
             return
         try:
             reply = self.caller.handle(packet)
-            self.peer.send(encode(reply))
+            if reply is None:
+                self.close_peer()
+                self.receipt_dropped = True
+            else:
+                self.peer.send(encode(reply))
         except OSError:
             # A disconnected consumer cannot undo the host decision.
             pass
