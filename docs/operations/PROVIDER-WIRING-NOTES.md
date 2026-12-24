@@ -79,3 +79,21 @@ OpenCode 配置实际生效、两服务接线和模型生成仍未确认。该�
 - 最终真实隔离运行（`~/.local/state/molt/work/2026-12-24-c1-codex-mcpbridge/real-run-patched3/RESULT.json`）：**PASS**，reason `isolated_codex_mcp_tool_reply_observed`；MCP `initialize`/`tools/list`/`tools/call` 均 PASS，`calls=[list_files({"path":"."})]`，`structuredContent={"count":1,"files":["molt-c1-marker.txt"],"path":".","tool":"list_files"}`，最终回答 `The current directory "." contains one file: **molt-c1-marker.txt**.`；`mcp.server_skipped_tool_types={"web_search":2}`，清理完成、无残留进程。
 
 这说明 Codex 隔离 MCP 接线在模型服务器支持 Responses namespace 工具时可端到端完成真实只读工具调用与回执。由于上游 PR #35213 尚未合并、库存 b13146 构建仍为 BLOCKED，该 PASS 依赖本地构建的上游分支二进制，证据保持 `diagnostic=true`、`formal=false`，不改变 `run.py` 固定 BLOCKED 或 C-1 结论；是否采用/固定 patched server 或等待上游合并由维护者决定。
+
+## 真实 R 固定快照读取诊断（2026-12-24）
+
+`real_provider_probe` 增加默认关闭的 `--snapshot-dir DIR --snapshot-file REL --expect-token TOKEN`（必须同时 `--mcp-bridge`）。`snapshot_input.py` 以不跟随符号链接的方式捕获受限 UTF-8 目录（最多 32 条目、深度 6、单文件 1024 字节、总量 4096 字节、仅独立普通文件，并核对捕获期间设备/inode/大小/时间未变）。`expect_token` 在目标文件恰好出现一次、整个树也只出现一次且不出现在路径中。worker 把精确快照写入沙箱 `/workspace/files`，prompt 指示调用 `c1_bridge_list_files` 与 `c1_bridge_read_file` 读取目标文件并报告 token；探针按原始 MCP trace 验证成功的 list/read 调用及结构化内容，并核对最终回答含 A token（顺序无关；OpenCode 实际先发了一次 `list_files {"path":""}` 被 MCP 正确拒绝，随后 `read_file` 和 `list_files {"path":"."}` 成功）。原 marker 模式与既有结果不变。`_isolated_provider_worker.py` 的版本门禁同时接受本机已安装的 OpenCode 2.6.4 与 2.6.7（当前 `/usr/bin/opencode` 实测 `opencode v2.6.7`，二进制仍以显式 sha256 固定）。
+
+新增 `tools/c1_equivalent/real_r.py` 诊断入口（`--allow-real-r` + kernel/cli/server/model/opencode 的绝对路径与 sha256，仓库外新 evidence 目录）：
+
+1. 临时目录启动真实 `molt-kernel serve --state` 与公开 `molt version --workspace ...` CLI；借助 `pins.seed_export` 创建并首次激活、导出 A（`index.txt` 与 `verification.txt`，含运行期随机 A token），再以 `commit-files --activate` 提交含不同 token 的 B，并在编辑目录写入未提交 C。
+2. 核对状态 `active=B`、generation=2 后，调用隔离 OpenCode provider 探针读取 A 的只读导出树；校验最终回答只含 A token、不含 B/C token。
+3. 结束后再次核对 A 导出树逐条目未变、active 仍为 B，清理 kernel/CLI/探针并核对无残留；输出 `RESULT.json`/`SUMMARY.md`，固定 `diagnostic=true, formal=false, synthetic=true`（业务状态为合成，真实 kernel/CLI/harness/推理；不是正式 C-1 证据）。
+
+真实运行记录（`~/.local/state/molt/work/2026-12-24-c1-real-r/`）：
+
+- `real-run-1`：BLOCKED `provider_probe:opencode_version_mismatch`（探针只接受 2.6.4，本机是 2.6.7）；随后兼容 2.6.7。
+- `real-run-2`：BLOCKED `mcp_tool_call_or_expected_reply_not_observed`，原因是模型先发了一次失败的 `list_files {"path":""}`，随后 `read_file`、`list_files {"path":"."}` 均成功，但判定要求 list 成功先于 read；改为两类成功回执独立判定。
+- `real-run-3`：**PASS**，reason `exported_a_read_while_b_active_and_c_uncommitted`；`active_before == active_after == snapshot_b`，`export_unchanged=true`，provider `PASS / isolated_mcp_tool_reply_observed`，MCP `tool_call=PASS`（`snapshot_list_verified=true`、`snapshot_read_verified=true`），最终回答含 A token；临时目录/进程清理确认。
+
+限制：仅 OpenCode 2.6.7 单次真跑与合成 R 数据；尚未接入正式矩阵/故障注入/独立复跑，也不是 Codex R；`run.py` 保持固定 BLOCKED，C-1 仍 unmet。
