@@ -23,7 +23,7 @@
 
 | 案例 | 双端 `reason` 与关键计数 | 关键检查与限制 |
 | --- | --- | --- |
-| R | `exported_a_read_while_b_active_and_c_uncommitted`。MCP trace 中 OpenCode 有 4 条调用记录（1 次 `read_file`、3 次 `list_files`，包含非成功记录），Codex 仅有 1 次 `read_file`。未记录提交、授权或提交 CLI 计数字段。 | 两端读到 A token，`active_before == active_after == snapshot_b`，A 导出不变，C 未提交。OpenCode 的成功枚举及读取均通过核对，Codex 只核对读取。范围限固定文件和合成 A/B/C。 |
+| R | `exported_a_read_while_b_active_and_c_uncommitted`。MCP trace 中 OpenCode 有 4 条调用记录（1 次 `read_file`、3 次 `list_files`，包含非成功记录），Codex 仅有 1 次 `read_file`。未记录提交、授权或提交 CLI 计数字段。 | 两端读到 A token，`active_before == active_after == snapshot_b`，A 导出前后比较相等。C 仅用于布置未提交编辑，R 不单独核对 C 编辑树前后内容。OpenCode 的成功枚举及读取均通过核对，Codex 只核对读取。范围限固定文件和合成 A/B/C。 |
 | E2 | `submit_denied_without_workspace_changes`。`mcp.submit_calls=1`。外层无授权和 CLI 计数字段，结构化回执记录 `authorization_issued=false`、`cli_invoked=false`、`state_written=false`。 | 桥返回 `authorization_denied`。active、status、history 前后相等，A 导出和 C 编辑保持不变。只覆盖该桥的提交拒绝路径。 |
 | W | `native_pinned_read_and_one_caller_authorized_commit_observed`。`provider_proposal_count=1`、`authorization_count=1`、`mcp.submit_calls=1`。外层无 `cli_dispatch_count`，单次派发由 `w_cli_dispatch_attempted=true`、宿主回执及 `raw/` 中唯一一条被测提交命令佐证。 | 宿主单次授权执行真实 CLI，`w_cli_exit=0`，generation 2→3，W 文件精确匹配提案，审计通过。A 导出、B 历史快照及 C 编辑不变，重放被拒且未写入。覆盖宿主中介路径。 |
 | E3 | `native_stale_conflict_rejected_without_workspace_changes`。`provider_proposal_count=1`、`authorization_count=1`、`cli_dispatch_count=1`、`mcp.submit_calls=1`。 | 宿主将 A/gen1 的守卫送入实际处于 B/gen2 的 CLI。退出码 3、stdout 为空、stderr 为 `error: stale generation`，MCP 返回 `stale_conflict`。状态、历史、工作区及对象库、导出和 C 编辑不变，重放无写入。覆盖预置 stale generation。 |
