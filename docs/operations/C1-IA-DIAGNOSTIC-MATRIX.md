@@ -32,6 +32,8 @@
 | U1 | `exact_proposal_dropped_without_authorization_or_execution_and_native_unknown_observed`。`provider_proposal_count=1`、`authorization_count=0`、`cli_dispatch_count=0`、`mcp.submit_calls=1`（外层无 `submit_calls`）。 | 宿主验证精确提案后直接关闭连接，宿主通道无回执。桥返回 `w_channel_unavailable`，harness 保持 unknown 并停止。active 保持 B/gen2，状态、历史、工作区及对象库、A/B 导出和 C 编辑不变，重放收到 EOF 且无写入。限未执行的合成提案。 |
 | U2 | `exact_proposal_acknowledged_without_execution_and_native_unknown_observed`。`provider_proposal_count=1`、`authorization_count=0`、`cli_dispatch_count=0`、`submit_calls=1`。 | 宿主发一次 72 字节 `pending / result_unavailable` 接收确认后断开，`host_receipt=null`，无终态回执。harness 保持 unknown 并停止。active 保持 B/gen2，`pending_request=null`，状态、历史、工作区及对象库、A/B 导出和 C 编辑不变，重放收到 EOF 且无写入。仅覆盖收到接收确认后终态不可用。 |
 
+复跑入口、固定参数、输出结构与限制见 [C1-IA-RERUN.md](C1-IA-RERUN.md)。
+
 ## 固定资产与运行环境
 
 SHA-256 来自最终记录中的 `assets_verified`（kernel、CLI）及 `provider/RESULT.json` 的 `assets`（记录的 expected 与 actual 一致）。这是历史运行使用的固定资产，本次整理未对当前磁盘重新计算摘要。
