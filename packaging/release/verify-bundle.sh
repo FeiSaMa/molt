@@ -19,10 +19,10 @@ export PYTHONDONTWRITEBYTECODE=1
 unset PYTHONPATH PYTHONHOME MOLT_KERNEL_BACKEND MOLT_KERNEL_SOCKET MOLT_KERNEL_BIN MOLT_NO_TUI MOLT_TUI_BIN
 
 test -s "$bundle/share/molt/README.md"
-for doc in kernel-cli.md version-cli.md v2-backup-restore.md v2-release-checklist.md v2-release-1.1.0.md molt-kernel-systemd.md; do
+for doc in kernel-cli.md version-cli.md tui-quickstart.md v2-backup-restore.md v2-release-checklist.md v2-release-1.1.0.md molt-kernel-systemd.md; do
   test -s "$bundle/share/molt/docs/operations/$doc"
 done
-for path in docs/operations/{project-quickstart,independent-trial}.md \
+for path in docs/operations/{project-quickstart,independent-trial,tui-quickstart}.md \
   examples/project-reader.mjs examples/project-workspace.sh; do
   cmp "$repo_root/$path" "$bundle/share/molt/$path"
 done

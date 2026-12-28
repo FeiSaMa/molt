@@ -620,7 +620,8 @@ fn live_tree_without_a_workspace_hides_demo_nodes_and_blocks_mock_actions() {
     assert!(!application.tree.search_input);
     assert!(application
         .status_text()
-        .is_some_and(|status| status.contains("unavailable")));
+        .is_some_and(|status| status.contains("unavailable")
+            && status.contains("no real session-tree store is connected")));
 
     let text = render(&application, 120, 40).join("\n");
     assert!(text.contains("TREE · unavailable"), "{text}");
@@ -1028,6 +1029,9 @@ fn live_diff_hides_mock_hunks_and_blocks_patch_actions() {
     assert_eq!(application.diff.current, 0);
     assert!(!application.diff.split);
     assert!(!application.diff.restore);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("no real diff backend is connected")));
 
     let text = render(&application, 120, 40).join("\n");
     assert!(text.contains("DIFF · unavailable"), "{text}");
@@ -1385,7 +1389,8 @@ fn live_approval_hides_the_mock_request_and_blocks_decisions() {
     assert!(application.approvals.saved_rules.is_empty());
     assert!(application
         .status_text()
-        .is_some_and(|status| status.contains("approval unavailable")));
+        .is_some_and(|status| status.contains("approval unavailable")
+            && status.contains("no real permission engine is connected")));
 
     let text = render(&application, 120, 40).join("\n");
     assert!(text.contains("APPROVAL · unavailable"), "{text}");

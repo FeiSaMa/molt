@@ -167,12 +167,17 @@ impl App {
         let selected = workspace
             .reader_selected
             .min(workspace.reader_files.len().saturating_sub(1));
-        let file_lines = if workspace.reader_files.is_empty() {
-            vec![styled_line(
-                "(empty managed tree)",
-                columns[0].width,
-                self.theme.muted(),
-            )]
+        let file_lines: Vec<Line<'static>> = if workspace.reader_files.is_empty() {
+            let hints: &[&str] = if workspace.reader_snapshot.is_none() {
+                &["no snapshot loaded", "Ctrl+V Versions (p, l)"]
+            } else {
+                &["snapshot has no managed files"]
+            };
+            hints
+                .iter()
+                .flat_map(|hint| wrap_text(hint, columns[0].width))
+                .map(|line| styled_line(line, columns[0].width, self.theme.muted()))
+                .collect()
         } else {
             workspace
                 .reader_files

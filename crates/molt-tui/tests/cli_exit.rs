@@ -74,6 +74,26 @@ fn help_documents_live_default_and_key_sources() {
 }
 
 #[test]
+fn help_documents_live_fail_closed_panels() {
+    let output = run(&["--help"]);
+    assert_code(&output, 0, "--help");
+    let text = String::from_utf8_lossy(&output.stdout);
+    for marker in [
+        "Live panels without",
+        "Approval, config DAG/routing/apply",
+        "Diff apply/restore/pager",
+        "read-only provider/workspace view",
+        "refused (no config backend)",
+        "read-only snapshot diff with --version-workspace",
+        "a apply/r restore/o pager refused",
+        "approval modal (--mock; live opens an unavailable Approval panel)",
+        "Approval live: unavailable (no permission engine)",
+    ] {
+        assert!(text.contains(marker), "help missing `{marker}`:\n{text}");
+    }
+}
+
+#[test]
 fn selftest_still_uses_mock_data() {
     let output = run(&["--selftest", "--width", "120", "--height", "40"]);
     assert_code(&output, 0, "selftest");

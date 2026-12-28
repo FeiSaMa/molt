@@ -62,6 +62,7 @@ test "$ready" = 1
 ### 终端界面
 
 在刚才的 Bash 会话中运行。需要 Linux x86_64、交互终端和同一候选包的三个组件；完整保存回执需要 CLI 支持 `commit-files --include-request-id`。
+完整键位、Live 不可用面板原因、错误恢复和已知缺口见 [TUI 快速开始](tui-quickstart.md)。
 
 ```bash
 v commit-files --help | grep -F -- --include-request-id

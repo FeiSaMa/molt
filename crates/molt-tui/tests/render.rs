@@ -147,6 +147,61 @@ fn app_with_version_workspace() -> App {
 }
 
 #[test]
+fn live_diff_with_a_workspace_uses_the_read_only_diff_header() {
+    let mut application = app_with_version_workspace();
+    application.screen = Screen::Diff;
+    let text = render_app(&application, 120, 40).join("\n");
+    assert!(
+        text.contains("molt · v3 · live · snapshot diff read-only"),
+        "{text}"
+    );
+    assert!(!text.contains("live · demo panels unavailable"), "{text}");
+    assert!(text.contains("LIVE DIFF · UNAVAILABLE"), "{text}");
+    assert!(!text.contains("+++"), "{text}");
+}
+
+#[test]
+fn live_managed_tree_empty_state_explains_how_to_load_a_snapshot() {
+    let application = app_with_version_workspace();
+    assert!(application.version_workspace.is_some());
+    let text = render_app(&application, 80, 24).join("\n");
+    assert!(text.contains("TREE · snapshot none loaded"), "{text}");
+    assert!(text.contains("no snapshot loaded"), "{text}");
+    assert!(text.contains("Ctrl+V"), "{text}");
+    assert!(text.contains("p, l"), "{text}");
+}
+
+#[test]
+fn live_help_states_the_reason_for_each_unavailable_panel() {
+    let mut workspace_help = app_with_version_workspace();
+    workspace_help.show_help = true;
+    let text = render_app(&workspace_help, 80, 24).join("\n");
+    assert!(
+        text.contains("Approval unavailable in live (no permission engine)"),
+        "{text}"
+    );
+
+    let mut session_tree = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    session_tree.mode = DataMode::Live;
+    session_tree.store = Some(molt_tui::session::SessionStore::new("/tmp/molt-tui-unused"));
+    session_tree.show_help = true;
+    let text = render_app(&session_tree, 80, 24).join("\n");
+    assert!(
+        text.contains("Diff/Approval unavailable in live (no backend)"),
+        "{text}"
+    );
+
+    let mut no_store = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    no_store.mode = DataMode::Live;
+    no_store.show_help = true;
+    let text = render_app(&no_store, 80, 24).join("\n");
+    assert!(
+        text.contains("Settings provider read-only; Tree/Diff/Approval unavailable"),
+        "{text}"
+    );
+}
+
+#[test]
 fn version_panel_shows_the_handshake_identity_at_80x24() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -446,6 +501,15 @@ fn startup_text_is_horizontally_centered() {
             assert_centered(row, width, needle);
         }
     }
+}
+
+#[test]
+fn live_startup_does_not_claim_to_be_mock() {
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Startup);
+    application.mode = DataMode::Live;
+    let text = render_app(&application, 120, 40).join("\n");
+    assert!(text.contains("v3 · live"), "{text}");
+    assert!(!text.contains("v3 · mock"), "{text}");
 }
 
 #[test]
