@@ -2130,13 +2130,18 @@ impl App {
             ));
             if self.version_workspace.is_some() {
                 lines.push(styled_line(
-                    "Tree/Diff read-only via workspace; Settings read-only provider; Approval unavailable",
+                    "Tree/Diff read-only; Settings provider read-only",
+                    inner.width,
+                    self.theme.text(),
+                ));
+                lines.push(styled_line(
+                    "Approval unavailable in live",
                     inner.width,
                     self.theme.text(),
                 ));
             } else {
                 lines.push(styled_line(
-                    "Settings read-only provider; Tree/Diff/Approval unavailable in live",
+                    "Settings provider read-only; Tree/Diff/Approval unavailable",
                     inner.width,
                     self.theme.text(),
                 ));

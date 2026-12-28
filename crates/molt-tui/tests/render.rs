@@ -766,7 +766,7 @@ fn live_workspace_help_does_not_truncate_workspace_hint() {
             "{width}x{height}:\n{text}"
         );
         assert!(
-            text.contains("Settings/Approval unavailable"),
+            text.contains("Settings provider read-only") && text.contains("Approval unavailable"),
             "{width}x{height}:\n{text}"
         );
     }
