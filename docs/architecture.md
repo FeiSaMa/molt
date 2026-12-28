@@ -71,7 +71,7 @@ ADR-0019 将 v1 语义审计与迁移留在对应的历史发行归档。kernel 
 | Chat | TUI 进程内直连 DeepSeek 流式 API，读取 `DEEPSEEK_API_KEY` 或 `MOLT_API_KEY_HELPER`；不经过 agent 中间层 |
 | 会话存储 | 本地 JSONL（`$HOME/.local/share/molt/sessions/<id>.jsonl`）；不是后端服务，也不是 SQLite |
 | Versions | `--version-workspace` → 子进程 `molt version` → Python broker → kernel；TUI 不直接接触 kernel socket；文件恢复（`b`）= 导出 `main` 直接前任文件树 + 前向提交，2026-11-28 独立 PTY / 真实 CLI 验收通过 |
-| Tree / Settings / Diff / Approval | Mock 模式仍显示 MockData；Live + `--version-workspace` 下 Tree 与 Diff 为只读真实读取（Diff 对比活动受管快照与其 descriptor 单父，显式 empty/unsupported/error/unavailable，不提供 apply/restore）；Settings、Approval 仍为 MockData，Live 无真实源时显式 unavailable（C4 / B1 其余部分待修） |
+| Tree / Settings / Diff / Approval | Mock 模式仍显示 MockData；Live + `--version-workspace` 下 Tree 与 Diff 为只读真实读取（Diff 对比活动受管快照与其 descriptor 单父，显式 empty/unsupported/error/unavailable，不提供 apply/restore）；Live 下 Settings 为只读 provider 视图（model、脱敏 endpoint、配置状态、单独标注的本地 workspace 信息），config DAG/diff/routing/apply 显式不可用并拒绝；Approval 仍为 MockData，Live 无真实源时显式 unavailable（C4 / B1 其余部分待修） |
 
 C1 凭据边界：现行 Chat 直连把 provider key 放在 TUI 进程内存，相对目标态扩大了暴露面（进程转储、同 UID 进程、日志 / 错误串误带）。spec INV-6 的脱敏要求仍强制：key 只从 env / `MOLT_API_KEY_HELPER` 读，不进入 argv / 日志 / 错误串，`ProviderConfig` 的 `Debug` 打码。spec INV-2 原约束保持：TUI 不直接接触 kernel socket。目标 v3 分层是 TUI `--HTTP/SSE-->` TS agent `-->` TS broker `--UDS-->` kernel；目标态 TUI 不持 provider key。该目标层尚未交付（根目录无 `agent/`，无 `.ts`、无 `package.json`）。
 

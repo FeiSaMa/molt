@@ -633,33 +633,203 @@ fn live_tree_without_a_workspace_hides_demo_nodes_and_blocks_mock_actions() {
     assert!(!text.contains("f fork"), "{text}");
 }
 
+fn live_settings_with_provider() -> App {
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Settings);
+    application.mode = DataMode::Live;
+    application.provider = Some(molt_tui::provider::ProviderConfig {
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        model: "deepseek-flash".to_string(),
+        api_key: "sk-test-provider-secret".to_string(),
+    });
+    application
+}
+
 #[test]
-fn live_settings_hides_the_mock_dag_and_blocks_apply() {
-    let mut application = live(Screen::Settings);
-    assert_eq!(application.unavailable_panel(), Some(Screen::Settings));
-    let active = application.mock.active_config.clone();
-    let routing = application.settings.routing;
+fn live_settings_renders_provider_data_and_hides_the_mock_config_dag() {
+    let application = live_settings_with_provider();
+    assert_eq!(application.unavailable_panel(), None);
 
-    for key in ['j', 'a', 'd', 'r'] {
-        press(&mut application, KeyCode::Char(key));
+    // Keep the sidebar out of the frame so this checks the Settings pane itself.
+    let text = render(&application, 60, 40).join("\n");
+    for marker in [
+        "SETTINGS · deepseek-flash",
+        "PROVIDER · read-only",
+        "status     configured",
+        "model      deepseek-flash",
+        "endpoint   api.deepseek.com",
+        "credential configured · value redacted",
+        "WORKSPACE",
+        "status     not connected",
+        "config DAG · unavailable",
+        "config diff · unavailable",
+        "routing · unavailable",
+        "apply · unavailable",
+    ] {
+        assert!(text.contains(marker), "missing `{marker}` in:\n{text}");
     }
-    press(&mut application, KeyCode::Enter);
+    for absent in [
+        "CONFIG DAG",
+        "routing suggest",
+        "low/full",
+        "fast-edit",
+        "merge",
+        "a apply",
+        "sk-test-provider-secret",
+    ] {
+        assert!(!text.contains(absent), "unexpected `{absent}` in:\n{text}");
+    }
 
-    assert_eq!(application.mock.active_config, active);
-    assert_eq!(application.settings.routing, routing);
-    assert!(!application.settings.detail_open);
-    assert!(application
-        .status_text()
-        .is_some_and(|status| status.contains("settings unavailable")));
+    let wide = render(&application, 120, 40).join("\n");
+    assert!(wide.contains("live · settings read-only"), "{wide}");
+    assert!(wide.contains("SETTINGS · deepseek-flash"), "{wide}");
+    assert!(wide.contains("model      deepseek-flash"), "{wide}");
+    // The sidebar remains explicitly marked demo-only; it is not live config.
+    assert!(wide.contains("CONFIG · demo only"), "{wide}");
+}
 
-    let text = render(&application, 120, 40).join("\n");
-    assert!(text.contains("SETTINGS · unavailable"), "{text}");
+#[test]
+fn live_settings_shows_provider_unavailable_states_explicitly() {
+    let mut application = live(Screen::Settings);
+    application.provider_error = Some("set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER".to_string());
+    assert_eq!(application.unavailable_panel(), None);
+
+    let text = render(&application, 60, 40).join("\n");
+    assert!(text.contains("SETTINGS · provider unavailable"), "{text}");
+    assert!(text.contains("status     unavailable"), "{text}");
     assert!(
-        text.contains("no real config backend is connected"),
+        text.contains("set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER"),
         "{text}"
     );
+    assert!(text.contains("model      unavailable"), "{text}");
+    assert!(text.contains("endpoint   unavailable"), "{text}");
+    assert!(text.contains("credential unavailable"), "{text}");
+    assert!(text.contains("WORKSPACE"), "{text}");
+    assert!(!text.contains("deepseek-flash"), "{text}");
+    assert!(!text.contains("api.deepseek.com"), "{text}");
     assert!(!text.contains("CONFIG DAG"), "{text}");
-    assert!(!text.contains("a apply"), "{text}");
+
+    let blank = live(Screen::Settings);
+    let text = render(&blank, 60, 40).join("\n");
+    assert!(text.contains("no provider configured"), "{text}");
+    assert!(text.contains("status     unavailable"), "{text}");
+}
+
+#[test]
+fn live_settings_redacts_credentialed_endpoints_and_api_keys() {
+    let secret = "sk-settings-provider-secret";
+    let mut application = live_settings_with_provider();
+    application.provider.as_mut().unwrap().api_key = secret.to_string();
+
+    for (base_url, expected_endpoint) in [
+        (
+            "https://user:password@api.example/v1",
+            "endpoint   <provider endpoint>",
+        ),
+        (
+            "https://api.example:8443/v1?token=query-secret",
+            "endpoint   api.example:8443",
+        ),
+        (
+            "https://api.example/v1/path-secret",
+            "endpoint   api.example",
+        ),
+        ("not a url", "endpoint   <provider endpoint>"),
+    ] {
+        application.provider.as_mut().unwrap().base_url = base_url.to_string();
+        let text = render(&application, 60, 40).join("\n");
+        assert!(text.contains(expected_endpoint), "{base_url}:\n{text}");
+        assert!(
+            text.contains("credential configured · value redacted"),
+            "{text}"
+        );
+        for forbidden in [secret, "password", "user:", "query-secret", "path-secret"] {
+            assert!(
+                !text.contains(forbidden),
+                "{base_url} leaked `{forbidden}`:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn live_settings_keyboard_flow_explains_unavailable_actions_and_navigates() {
+    let mut application = live_settings_with_provider();
+    let active = application.mock.active_config.clone();
+    let selected = application.settings.selected;
+    let routing = application.settings.routing;
+
+    press(&mut application, KeyCode::Char('j'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("config DAG unavailable in live Settings")));
+    press(&mut application, KeyCode::Char('a'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("apply unavailable in live Settings")));
+    press(&mut application, KeyCode::Char('d'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("config diff unavailable in live Settings")));
+    assert_eq!(application.screen, Screen::Settings);
+    press(&mut application, KeyCode::Char('r'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("routing unavailable in live Settings")));
+    press(&mut application, KeyCode::Enter);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("config detail unavailable in live Settings")));
+
+    assert_eq!(application.mock.active_config, active);
+    assert_eq!(application.settings.selected, selected);
+    assert_eq!(application.settings.routing, routing);
+    assert!(!application.settings.detail_open);
+    assert!(!application.modal());
+
+    // Tab still cycles Chat -> Tree -> Settings -> Diff -> Chat in Live mode.
+    let mut navigation = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    navigation.mode = DataMode::Live;
+    navigation.composer_focused = true;
+    navigation.provider = application.provider.clone();
+    press(&mut navigation, KeyCode::Tab);
+    assert_eq!(navigation.screen, Screen::Tree);
+    press(&mut navigation, KeyCode::Tab);
+    assert_eq!(navigation.screen, Screen::Settings);
+    assert_eq!(navigation.unavailable_panel(), None);
+    assert!(!navigation.composer_focused);
+    press(&mut navigation, KeyCode::Tab);
+    assert_eq!(navigation.screen, Screen::Diff);
+    press(&mut navigation, KeyCode::Tab);
+    assert_eq!(navigation.screen, Screen::Chat);
+    assert!(navigation.composer_focused);
+}
+
+#[test]
+fn live_settings_labels_connected_workspace_information_separately() {
+    let fake = FakeMolt::new("settings-workspace");
+    let mut application = live_settings_with_provider();
+    application.version_workspace = Some(fake.workspace(4, TO, TO, EVENT_2));
+
+    let text = render(&application, 60, 40).join("\n");
+    let provider = text.find("PROVIDER").expect("provider heading");
+    let workspace = text.find("WORKSPACE").expect("workspace heading");
+    assert!(provider < workspace, "{text}");
+    for marker in [
+        "model      deepseek-flash",
+        "WORKSPACE",
+        "WORKSPACE · local · read-only",
+        &format!("state      {STATE_ID} · generation 4"),
+        "active     ",
+    ] {
+        assert!(text.contains(marker), "missing `{marker}` in:\n{text}");
+    }
+    // Workspace details sit under their own heading, not in the provider block.
+    let provider_block = &text[provider..workspace];
+    assert!(!provider_block.contains(STATE_ID), "{text}");
+    assert!(!provider_block.contains(TO), "{text}");
+
+    let wide = render(&application, 120, 40).join("\n");
+    assert!(wide.contains(&format!("active     {TO}")), "{wide}");
 }
 
 #[test]
@@ -1090,6 +1260,16 @@ fn mock_mode_still_runs_the_demo_actions() {
     settings.select_config(1);
     press(&mut settings, KeyCode::Char('a'));
     assert_eq!(settings.mock.active_config, "low/full");
+    let text = render(&settings, 120, 40).join("\n");
+    assert!(text.contains("CONFIG DAG"), "{text}");
+    assert!(text.contains("routing suggest"), "{text}");
+    assert!(text.contains("applied low/full (mock)"), "{text}");
+    // Mock keeps the detail overlay and routing cycle unaffected.
+    press(&mut settings, KeyCode::Char('r'));
+    assert_eq!(settings.settings.routing.label(), "auto");
+    press(&mut settings, KeyCode::Enter);
+    assert!(settings.settings.detail_open);
+    assert!(settings.modal());
 
     let mut approval = App::with_screen(ColorMode::Ansi256, Screen::Approval);
     press(&mut approval, KeyCode::Char('y'));
