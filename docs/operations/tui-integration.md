@@ -47,3 +47,12 @@ TUI 的 Live 模式在通过 `--version-workspace <path>` 连接已配置工作�
 - 列出新增、删除、修改的路径，未变化路径不显示；文本差异由两棵已校验只读导出树中的真实文件行计算 unified / split hunk。二进制、非 UTF-8 文本、超过 64 KiB 预览上限、超过 2 000 行或比较预算的文件只显示带大小/原因的有界摘要，不生成假 hunk。受管快照仍受 64 文件 / 单文件 256 KiB / 总 2 MiB 限制。
 - 每次导出使用独立 0700 临时父目录，先校验快照回显、绝对树路径、导出树位于私有父目录内、权限/文件集合/大小与符号链接约束，再读取；结束后删除导出并记录清理结果，删除失败会 fail closed 并留待退出重试。
 - 无连接工作区、未加载、generation 0 空工作区、不支持、CLI/校验/导出不匹配错误均显式显示对应状态，不展示 mock 内容，也不保留上次或部分 diff。Diff 面板只提供只读操作（`n/N` hunk、`s` 分栏、`R` 重新读取）；`a` apply、`r` restore 与 `o` pager 在 Live 下明确拒绝，不声称写入成功，也不声称从 git HEAD 恢复。
+
+## Live Settings（只读 provider 信息）
+
+Live 模式下的 Settings 面板只展示 TUI 已解析的 provider 配置，不读取或修改 config DAG。
+
+- 展示 model、credential-safe endpoint 与 provider 配置状态。endpoint 只显示校验后的 authority；包含 userinfo 或无法解析的 URL 显示 `<provider endpoint>`。API key 永不回显，只显示 `credential configured · value redacted`。
+- provider 未解析时显式显示 `status unavailable` 与脱敏原因（例如 `set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER`），不展示 mock model/endpoint。
+- 连接 `--version-workspace` 时，本地 workspace 的 state、generation 与 active snapshot 在单独的 `WORKSPACE` 区域展示；未连接时显式显示未连接。
+- config DAG、config diff、routing、apply 在 Live 下不可用：面板逐项说明，按键（`j/k`、`d`、`r`、`a`、`Enter`）明确拒绝且不切换面板、不改动 Mock 状态，也不声称写入。`Tab` 导航与 `--mock` 的完整演示行为保持不变。

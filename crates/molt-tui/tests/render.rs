@@ -75,11 +75,6 @@ fn live_mode_marks_demo_panels_unavailable_and_hides_their_mock_content() {
             "no real session-tree store is connected",
             "demo-6",
         ),
-        (
-            Screen::Settings,
-            "no real config backend is connected",
-            "CONFIG DAG",
-        ),
         (Screen::Diff, "no real diff backend is connected", "+++"),
         (
             Screen::Approval,
@@ -326,6 +321,60 @@ fn every_screen_at_80x24_stays_within_80_columns() {
                 screen.title()
             );
         }
+    }
+}
+
+#[test]
+fn live_settings_renders_read_only_provider_state_without_mock_dag() {
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Settings);
+    application.mode = DataMode::Live;
+    application.provider = Some(ProviderConfig {
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        model: "deepseek-flash".to_string(),
+        api_key: "sk-render-secret".to_string(),
+    });
+
+    for (width, height) in [(120, 40), (80, 24)] {
+        let lines = render_app(&application, width, height);
+        let text = lines.join("\n");
+        assert!(text.contains("SETTINGS · deepseek-flash"), "{text}");
+        assert!(text.contains("PROVIDER · read-only"), "{text}");
+        assert!(text.contains("status     configured"), "{text}");
+        assert!(text.contains("model      deepseek-flash"), "{text}");
+        assert!(text.contains("endpoint   api.deepseek.com"), "{text}");
+        assert!(text.contains("WORKSPACE"), "{text}");
+        assert!(text.contains("config DAG · unavailable"), "{text}");
+        assert!(text.contains("config diff · unavailable"), "{text}");
+        assert!(text.contains("routing · unavailable"), "{text}");
+        assert!(text.contains("apply · unavailable"), "{text}");
+        assert!(!text.contains("CONFIG DAG"), "{text}");
+        assert!(!text.contains("sk-render-secret"), "{text}");
+    }
+    let narrow = render_app(&application, 60, 20).join("\n");
+    assert!(narrow.contains("model      deepseek-flash"), "{narrow}");
+    assert!(narrow.contains("WORKSPACE"), "{narrow}");
+    assert!(!narrow.contains("CONFIG DAG"), "{narrow}");
+    assert!(!narrow.contains("sk-render-secret"), "{narrow}");
+    let header = render_app(&application, 120, 40)[0].clone();
+    assert!(header.contains("live · settings read-only"), "{header}");
+
+    application.provider = None;
+    application.provider_error = Some("set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER".to_string());
+    for (width, height) in [(80, 24), (60, 20)] {
+        let text = render_app(&application, width, height).join("\n");
+        assert!(text.contains("SETTINGS · provider unavailable"), "{text}");
+        assert!(text.contains("status     unavailable"), "{text}");
+        assert!(
+            text.contains("set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER"),
+            "{text}"
+        );
+        assert!(!text.contains("deepseek-flash"), "{text}");
+        assert!(!text.contains("api.deepseek.com"), "{text}");
+        assert!(!text.contains("CONFIG DAG"), "{text}");
+    }
+
+    for (width, height) in [(40, 10), (20, 5), (10, 3)] {
+        let _ = render_app(&application, width, height);
     }
 }
 

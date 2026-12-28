@@ -347,7 +347,7 @@ impl App {
             || self.version_panel_open
             || self.screen == Screen::Approval
             || self.tree.rollback.is_some()
-            || self.settings.detail_open
+            || (self.mode == DataMode::Mock && self.settings.detail_open)
             || self.diff.restore
     }
 
@@ -794,7 +794,8 @@ impl App {
 
     /// The current screen when Live mode has no real backend for it. `None`
     /// means the screen is Mock (where the demo is explicit) or has a real
-    /// backend (Chat, or Tree with a connected Versions workspace).
+    /// backend (Chat, Settings provider view, or Tree with a connected
+    /// Versions workspace).
     pub fn unavailable_panel(&self) -> Option<Screen> {
         if self.mode != DataMode::Live {
             return None;
@@ -802,7 +803,7 @@ impl App {
         match self.screen {
             Screen::Tree if !self.uses_managed_tree() => Some(Screen::Tree),
             Screen::Diff if self.version_workspace.is_none() => Some(Screen::Diff),
-            Screen::Settings | Screen::Approval => Some(self.screen),
+            Screen::Approval => Some(Screen::Approval),
             _ => None,
         }
     }
@@ -811,7 +812,6 @@ impl App {
     fn unavailable_detail(screen: Screen) -> &'static str {
         match screen {
             Screen::Tree => "no real session-tree store is connected",
-            Screen::Settings => "no real config backend is connected",
             Screen::Diff => "no real diff backend is connected",
             Screen::Approval => "no real permission engine is connected",
             _ => "no real backend is connected",
@@ -1211,7 +1211,10 @@ impl App {
             Screen::Diff if self.mode == DataMode::Live && self.version_workspace.is_some() => {
                 "n/N hunk · s split · R reload · read-only snapshot diff"
             }
-            Screen::Tree | Screen::Settings | Screen::Diff if self.mode == DataMode::Live => {
+            Screen::Settings if self.mode == DataMode::Live => {
+                "read-only provider settings · Tab next · ? help"
+            }
+            Screen::Tree | Screen::Diff if self.mode == DataMode::Live => {
                 "unavailable in live · Tab next · ? help"
             }
             Screen::Approval if self.mode == DataMode::Live => {
@@ -1249,7 +1252,7 @@ impl App {
         if self.tree.rollback.is_some() {
             self.render_rollback(frame, area);
         }
-        if self.settings.detail_open {
+        if self.mode == DataMode::Mock && self.settings.detail_open {
             self.render_settings_detail_overlay(frame, area);
         }
         if self.diff.restore && self.mode == DataMode::Mock {
@@ -1359,6 +1362,7 @@ impl App {
         let mode = match (self.mode, self.screen, self.version_workspace.is_some()) {
             (DataMode::Live, Screen::Chat, true) => "live chat · molt connected",
             (DataMode::Live, Screen::Chat, false) => "live chat · demo panels unavailable",
+            (DataMode::Live, Screen::Settings, _) => "live · settings read-only",
             (DataMode::Live, _, _) => "live · demo panels unavailable",
             (DataMode::Mock, _, true) => "molt connected · mock panels",
             (DataMode::Mock, _, false) => "mock",
@@ -1635,6 +1639,11 @@ impl App {
                     .and_then(|workspace| workspace.reader_snapshot.clone())
                     .unwrap_or_else(|| "no tree".to_owned()),
                 Screen::Tree => self.tree_context_id(),
+                Screen::Settings if self.mode == DataMode::Live => self
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.clone())
+                    .unwrap_or_else(|| "provider unavailable".to_owned()),
                 Screen::Settings => self.mock.active_config.clone(),
                 Screen::Diff if self.mode == DataMode::Live => self.live_diff_context(),
                 Screen::Diff => format!("{} hunks", self.mock.hunk_count()),
@@ -2121,13 +2130,13 @@ impl App {
             ));
             if self.version_workspace.is_some() {
                 lines.push(styled_line(
-                    "Tree/Diff read-only · Settings/Approval unavailable",
+                    "Tree/Diff read-only via workspace; Settings read-only provider; Approval unavailable",
                     inner.width,
                     self.theme.text(),
                 ));
             } else {
                 lines.push(styled_line(
-                    "Tree/Settings/Diff/Approval unavailable in live",
+                    "Settings read-only provider; Tree/Diff/Approval unavailable in live",
                     inner.width,
                     self.theme.text(),
                 ));
@@ -2275,7 +2284,7 @@ impl ShellLayout {
     }
 }
 
-fn display_endpoint(base_url: &str) -> Option<String> {
+pub(crate) fn display_endpoint(base_url: &str) -> Option<String> {
     let uri = base_url.parse::<ureq::http::Uri>().ok()?;
     let authority = uri.authority()?;
     if !matches!(uri.scheme_str(), Some("http" | "https")) || authority.as_str().contains('@') {
@@ -2924,16 +2933,15 @@ mod tests {
 
     #[test]
     fn live_demo_only_panels_report_unavailable() {
-        for screen in [
-            Screen::Tree,
-            Screen::Settings,
-            Screen::Diff,
-            Screen::Approval,
-        ] {
+        for screen in [Screen::Tree, Screen::Diff, Screen::Approval] {
             let mut app = App::with_screen(ColorMode::Ansi256, screen);
             app.mode = DataMode::Live;
             assert_eq!(app.unavailable_panel(), Some(screen));
         }
+
+        let mut settings = App::with_screen(ColorMode::Ansi256, Screen::Settings);
+        settings.mode = DataMode::Live;
+        assert_eq!(settings.unavailable_panel(), None);
 
         let mut chat = App::with_screen(ColorMode::Ansi256, Screen::Chat);
         chat.mode = DataMode::Live;
