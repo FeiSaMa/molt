@@ -2,6 +2,8 @@
 
 TUI 是 molt 的一个可选调用方，不是 kernel 的组成部分，也不是 Agent runtime。TUI 可以为用户提供项目状态、版本、审计和恢复操作的交互界面，但所有持久状态和事务语义仍由现有 CLI、`KernelClient` 与 Rust kernel 提供。
 
+面向使用者的安装、启动、键位、不可用原因、恢复入口和已知缺口见 [TUI 快速开始](tui-quickstart.md)。
+
 ## 分层约束
 
 - TUI 通过 `molt` CLI 或 Python `KernelClient` 调用现有接口；不得直接读写 kernel state 目录、日志、HEAD 或对象库。

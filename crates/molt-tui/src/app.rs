@@ -779,21 +779,46 @@ impl App {
     }
 
     fn handle_version_tree_key(&mut self, key: KeyEvent) {
-        let Some(workspace) = self.version_workspace.as_mut() else {
-            return;
-        };
         match key.code {
-            KeyCode::Char('j') | KeyCode::Down => workspace.move_reader_selection(1),
-            KeyCode::Char('k') | KeyCode::Up => workspace.move_reader_selection(-1),
-            KeyCode::PageDown => {
-                for _ in 0..8 {
+            KeyCode::Char('j') | KeyCode::Down => {
+                if let Some(workspace) = self.version_workspace.as_mut() {
                     workspace.move_reader_selection(1);
                 }
             }
-            KeyCode::PageUp => {
-                for _ in 0..8 {
+            KeyCode::Char('k') | KeyCode::Up => {
+                if let Some(workspace) = self.version_workspace.as_mut() {
                     workspace.move_reader_selection(-1);
                 }
+            }
+            KeyCode::PageDown => {
+                if let Some(workspace) = self.version_workspace.as_mut() {
+                    for _ in 0..8 {
+                        workspace.move_reader_selection(1);
+                    }
+                }
+            }
+            KeyCode::PageUp => {
+                if let Some(workspace) = self.version_workspace.as_mut() {
+                    for _ in 0..8 {
+                        workspace.move_reader_selection(-1);
+                    }
+                }
+            }
+            KeyCode::Char('f') | KeyCode::Char('r') => {
+                self.set_status(
+                    StatusLevel::Warning,
+                    "fork/rollback unavailable in live version tree · read-only snapshot",
+                );
+            }
+            KeyCode::Char('p')
+            | KeyCode::Char(' ')
+            | KeyCode::Char('/')
+            | KeyCode::Char('h')
+            | KeyCode::Char('l') => {
+                self.set_status(
+                    StatusLevel::Warning,
+                    "unavailable in live version tree · read-only snapshot · Ctrl+V Versions",
+                );
             }
             _ => {}
         }
@@ -846,9 +871,10 @@ impl App {
             return;
         }
         let panel = self.screen.title().to_ascii_lowercase();
+        let detail = Self::unavailable_detail(self.screen);
         self.set_status(
             StatusLevel::Warning,
-            format!("{panel} unavailable in live · no real data source connected"),
+            format!("{panel} unavailable in live · {detail}"),
         );
     }
 
@@ -1389,6 +1415,7 @@ impl App {
             (DataMode::Live, Screen::Tree, false) if self.uses_live_session_tree() => {
                 "live · session tree read-only"
             }
+            (DataMode::Live, Screen::Diff, true) => "live · snapshot diff read-only",
             (DataMode::Live, _, _) => "live · demo panels unavailable",
             (DataMode::Mock, _, true) => "molt connected · mock panels",
             (DataMode::Mock, _, false) => "mock",
@@ -1433,7 +1460,11 @@ impl App {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        let tagline = "v3 · mock";
+        let tagline = if self.mode == DataMode::Live {
+            "v3 · live"
+        } else {
+            "v3 · mock"
+        };
         let hint = "MOLT · press any key · Ctrl+Q quits · ? keys";
         let (art_width, art_height) = wordmark::large_size();
         if area.width < art_width || area.height < art_height {
@@ -1760,7 +1791,7 @@ impl App {
         }
         lines.push(Line::default());
         for text in [
-            "demo data is hidden · demo actions are disabled",
+            "demo data hidden on this screen · demo actions disabled",
             "Chat, sessions and Versions stay available · --mock keeps the demo",
         ] {
             for line in wrap_text(text, width) {
@@ -2166,7 +2197,7 @@ impl App {
                     self.theme.text(),
                 ));
                 lines.push(styled_line(
-                    "Approval unavailable in live",
+                    "Approval unavailable in live (no permission engine)",
                     inner.width,
                     self.theme.text(),
                 ));
@@ -2177,7 +2208,7 @@ impl App {
                     self.theme.text(),
                 ));
                 lines.push(styled_line(
-                    "Diff/Approval unavailable in live",
+                    "Diff/Approval unavailable in live (no backend)",
                     inner.width,
                     self.theme.text(),
                 ));
@@ -2912,9 +2943,21 @@ mod tests {
 
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Char('f'));
+        assert!(app.status_text().is_some_and(
+            |status| status.contains("fork/rollback unavailable in live version tree")
+        ));
         press(&mut app, KeyCode::Char('r'));
+        assert!(app.status_text().is_some_and(
+            |status| status.contains("fork/rollback unavailable in live version tree")
+        ));
         press(&mut app, KeyCode::Char('p'));
+        assert!(app
+            .status_text()
+            .is_some_and(|status| status.contains("unavailable in live version tree")));
         press(&mut app, KeyCode::Char(' '));
+        assert!(app
+            .status_text()
+            .is_some_and(|status| status.contains("unavailable in live version tree")));
 
         let workspace = app.version_workspace.as_ref().unwrap();
         assert_eq!(workspace.reader_selected, 1);

@@ -175,15 +175,19 @@ pub const fn usage() -> &'static str {
     "molt-tui · terminal shell (v3, live DeepSeek)
 
 Usage:
-  molt-tui [--version-workspace <path>] [--molt-bin <path>] [--color 16|256|truecolor]
+  molt-tui [--version-workspace <path>] [--molt-bin <path>]
+           [--color 16|256|truecolor] [--transparent]
   molt-tui --mock [--color 16|256|truecolor] [--transparent]
   molt-tui --selftest [--width <u16> --height <u16>]
 
   Live mode is the default: Chat streams from DeepSeek and persists the
-  conversation as JSONL under ~/.local/share/molt/sessions.
+  conversation as JSONL under ~/.local/share/molt/sessions. Live panels without
+  a real backend (Approval, config DAG/routing/apply, live fork/rollback and
+  Diff apply/restore/pager) show unavailable and refuse their actions.
   --mock         run entirely on deterministic mock data (no network, no key)
   --version-workspace <path>
-                 connect the Versions panel to an initialized local molt workspace
+                 connect Versions, read-only snapshot Diff and fixed Tree to an
+                 initialized local molt workspace
   --molt-bin <path>  molt CLI executable (default: molt)
   --model <id>   DeepSeek model id (default deepseek-flash)
   --base-url <url>
@@ -212,7 +216,7 @@ Background:
 Keys:
   Ctrl+Q   quit
   Tab      Chat -> Tree -> Settings -> Diff
-  a        approval modal (normal mode)
+  a        approval modal (--mock; live opens an unavailable Approval panel)
   ? / Esc  toggle help
   Enter    send the Chat composer (live unless --mock)
   Ctrl+C   cancel the live stream; outside a stream, press twice to quit
@@ -223,15 +227,21 @@ Keys:
   y        copy the last answer via OSC 52 (Chat, normal mode)
 
 Screen keys:
-  Chat     type to compose · Ctrl+N new · Ctrl+O sessions · a approval
-           (--mock: t streams a 1.5s mock turn)
-  Tree     live: JSONL sessions read-only · j/k · h/l · / · R refresh
+  Chat     type to compose · Ctrl+N new · Ctrl+O sessions · y copy
+           live: a opens an unavailable Approval panel (no permission engine)
+           --mock: a approval modal · t streams a 1.5s mock turn
+  Tree     live JSONL sessions: j/k · h/l · / · R refresh · p/Space pin/mark
+           live --version-workspace: fixed snapshot tree read-only · j/k browse
            --mock: j/k move · h/l fold · f fork · r rollback · p pin
            Space mark · / search
-  Settings j/k select · a apply · d diff · r routing · Enter detail
-  Diff     n/N hunk · s split (>=120) · R reload in live workspace (read-only)
-           (--mock: a apply · r restore · o $PAGER)
-  Approval y once · A always · x reject · Esc later
+  Settings live: read-only provider/workspace view · j/k, a, d, r, Enter are
+           refused (no config backend)
+           --mock: j/k select · a apply · d diff · r routing · Enter detail
+  Diff     live: read-only snapshot diff with --version-workspace · n/N hunk ·
+           s split (>=120) · R reload · a apply/r restore/o pager refused
+           --mock: n/N hunk · s split · a apply · r restore · o $PAGER
+  Approval live: unavailable (no permission engine) · Esc back to Chat
+           --mock: y once · A always · x reject · Esc later
 "
 }
 
