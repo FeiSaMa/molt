@@ -227,7 +227,8 @@ Screen keys:
   Tree     j/k move · h/l fold · f fork · r rollback · p pin
            Space mark · / search
   Settings j/k select · a apply · d diff · r routing · Enter detail
-  Diff     n/N hunk · s split (>=120) · a apply · r restore · o $PAGER
+  Diff     n/N hunk · s split (>=120) · R reload in live workspace (read-only)
+           (--mock: a apply · r restore · o $PAGER)
   Approval y once · A always · x reject · Esc later
 "
 }
