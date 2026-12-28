@@ -70,6 +70,8 @@ v commit-files --help | grep -F -- --include-request-id
 
 用 Ctrl+V 进入 Versions，按 `s` 保存合成配置，`v` 查看 generation、snapshot、event 与原 request ID，Esc 返回。按 `h` 查看历史，`a` 查看选中事件的审计，Ctrl+Q 退出。运行 `v request-status 请求ID` 核对 committed。需要体验固定 Tree 时，回到 Versions，按 `p` 固定读者，再按 `l` 和 `t` 载入并查看该快照。用另一个新工作区运行后续需要空状态的示例。
 
+不带 `--mock` 启动并带 `--version-workspace` 时，Tab 到 Diff 或按 `R` 会通过只读 `molt version` 命令加载活动受管快照与其 descriptor 单父的真实差异（`n/N` 切换 hunk、`s` 分栏、`R` 刷新）；未变化路径省略，二进制/非文本/超限文件显示有界摘要，导出校验后清理，apply / restore 在 Live Diff 下明确拒绝。无工作区、空工作区、merge 多父、根快照、非受管快照及读取/校验错误都显式显示状态，不显示 mock 或部分差异。详见[集成契约](tui-integration.md#live-diff只读快照对比)。
+
 ### 内置 echo 工具示例
 
 ```bash

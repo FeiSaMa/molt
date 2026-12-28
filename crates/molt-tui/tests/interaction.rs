@@ -678,9 +678,343 @@ fn live_diff_hides_mock_hunks_and_blocks_patch_actions() {
     let text = render(&application, 120, 40).join("\n");
     assert!(text.contains("DIFF · unavailable"), "{text}");
     assert!(text.contains("no real diff backend is connected"), "{text}");
+    assert!(
+        text.contains("start with --version-workspace for the read-only snapshot Diff"),
+        "{text}"
+    );
     assert!(!text.contains("+++"), "{text}");
     assert!(!text.contains("@@"), "{text}");
     assert!(!text.contains("3 hunks"), "{text}");
+}
+
+#[test]
+fn live_diff_enters_from_tab_with_a_connected_workspace() {
+    let fake = FakeMolt::new("diff-tab");
+    simple_diff_fixture(&fake);
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Settings);
+    application.mode = DataMode::Live;
+    application.version_workspace = Some(fake.workspace(2, TO, TO, EVENT_2));
+
+    press(&mut application, KeyCode::Tab);
+
+    assert_eq!(application.screen, Screen::Diff);
+    assert_eq!(application.unavailable_panel(), None);
+    let outcome = application.diff.live.as_ref().expect("tab loads live diff");
+    assert!(
+        matches!(
+            &outcome.status,
+            molt_tui::version_workspace::LiveDiffStatus::Ready(_)
+        ),
+        "{:?}",
+        outcome.status
+    );
+}
+
+#[test]
+fn live_diff_reads_real_managed_snapshots_and_cleans_exports() {
+    use molt_tui::version_workspace::{DiffFileStatus, LiveDiffFileBody, LiveDiffStatus};
+
+    let fake = FakeMolt::new("diff-real");
+    let old_config = test_hash(1);
+    let new_config = test_hash(2);
+    let deleted_old = test_hash(3);
+    let added_new = test_hash(4);
+    let unchanged = test_hash(5);
+    let old_blob = test_hash(6);
+    let new_blob = test_hash(7);
+    let old_latin = test_hash(8);
+    let new_latin = test_hash(9);
+    let added_big = test_hash(10);
+    let big = "x".repeat(66 * 1024);
+
+    fake.respond("status", &status_json(2, TO, TO, EVENT_2));
+    fake.respond(
+        &format!("show-{TO}"),
+        &show_json_files(
+            TO,
+            &[FROM],
+            &[
+                ("config.json", &new_config, 14),
+                ("same.txt", &unchanged, 5),
+                ("new.txt", &added_new, 6),
+                ("blob.bin", &new_blob, 4),
+                ("latin.txt", &new_latin, 4),
+                ("big.txt", &added_big, big.len() as u64),
+            ],
+        ),
+    );
+    fake.respond(
+        &format!("show-{FROM}"),
+        &show_json_files(
+            FROM,
+            &[],
+            &[
+                ("config.json", &old_config, 14),
+                ("old.txt", &deleted_old, 5),
+                ("same.txt", &unchanged, 5),
+                ("blob.bin", &old_blob, 4),
+                ("latin.txt", &old_latin, 4),
+            ],
+        ),
+    );
+    fake.snapshot_file(FROM, "config.json", b"line1\nold\nend\n");
+    fake.snapshot_file(FROM, "old.txt", b"gone\n");
+    fake.snapshot_file(FROM, "same.txt", b"same\n");
+    fake.snapshot_file(FROM, "blob.bin", [0u8, 1, 2, 0xff]);
+    fake.snapshot_file(FROM, "latin.txt", [0xff, 0xfe, b'a', b'\n']);
+    fake.snapshot_file(TO, "config.json", b"line1\nnew\nend\n");
+    fake.snapshot_file(TO, "same.txt", b"same\n");
+    fake.snapshot_file(TO, "new.txt", b"added\n");
+    fake.snapshot_file(TO, "blob.bin", [0u8, 3, 4, 0xff]);
+    fake.snapshot_file(TO, "latin.txt", [0xff, 0xfe, b'b', b'\n']);
+    fake.snapshot_file(TO, "big.txt", big.as_bytes());
+
+    let mut application = fake.diff_app(2, TO, TO, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+
+    let outcome = application.diff.live.as_ref().expect("live diff outcome");
+    assert_eq!(outcome.cleanup.as_deref(), Some("private export removed"));
+    let diff = match &outcome.status {
+        LiveDiffStatus::Ready(diff) => diff,
+        other => panic!("expected ready diff, got {other:?}"),
+    };
+    assert_eq!(diff.parent, FROM);
+    assert_eq!(diff.active, TO);
+    assert_eq!(diff.unchanged_omitted, 1);
+    assert_eq!(diff.files.len(), 6);
+    assert_eq!(diff.hunk_count(), 3);
+    let by_path = diff
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(by_path["config.json"].status, DiffFileStatus::Modified);
+    assert_eq!(by_path["old.txt"].status, DiffFileStatus::Deleted);
+    assert_eq!(by_path["new.txt"].status, DiffFileStatus::Added);
+    assert_eq!(by_path["blob.bin"].status, DiffFileStatus::Modified);
+    assert_eq!(by_path["latin.txt"].status, DiffFileStatus::Modified);
+    assert_eq!(by_path["big.txt"].status, DiffFileStatus::Added);
+    assert!(!by_path.contains_key("same.txt"));
+
+    let config_body = &by_path["config.json"].body;
+    let LiveDiffFileBody::Hunks(config_hunks) = config_body else {
+        panic!("config should have text hunks: {config_body:?}");
+    };
+    let config_lines = &config_hunks[0].lines;
+    assert!(config_lines
+        .iter()
+        .any(|line| line.kind == molt_tui::mock::DiffKind::Del && line.text == "old"));
+    assert!(config_lines
+        .iter()
+        .any(|line| line.kind == molt_tui::mock::DiffKind::Add && line.text == "new"));
+    assert!(matches!(
+        by_path["blob.bin"].body,
+        LiveDiffFileBody::Binary { .. }
+    ));
+    assert!(matches!(
+        by_path["latin.txt"].body,
+        LiveDiffFileBody::NonText { .. }
+    ));
+    assert!(matches!(
+        &by_path["big.txt"].body,
+        LiveDiffFileBody::Oversized { detail, .. } if detail.contains("byte diff preview limit")
+    ));
+
+    let argv = fake.argv();
+    assert!(argv.contains("status"), "{argv}");
+    assert!(argv.contains(&format!("show {TO}")), "{argv}");
+    assert!(argv.contains(&format!("show {FROM}")), "{argv}");
+    assert_eq!(fake.export_parents().len(), 2, "{argv}");
+    for parent in fake.export_parents() {
+        assert!(
+            !parent.exists(),
+            "export parent {parent:?} was not cleaned up"
+        );
+        assert!(!parent.starts_with(&fake.workspace), "{parent:?}");
+    }
+    for forbidden in [
+        " commit",
+        " rollback",
+        " switch",
+        " merge",
+        " recover",
+        " branch",
+        " propose",
+        " digest",
+        " run",
+        " serve",
+    ] {
+        assert!(!argv.contains(forbidden), "unexpected {forbidden}: {argv}");
+    }
+
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains(&format!("parent {FROM}")), "{text}");
+    assert!(text.contains(&format!("active {TO}")), "{text}");
+    assert!(text.contains("cleanup private export removed"), "{text}");
+    assert!(text.contains("config.json · modified"), "{text}");
+    assert!(text.contains("old.txt · deleted"), "{text}");
+    assert!(text.contains("new.txt · added"), "{text}");
+    assert!(text.contains("-old"), "{text}");
+    assert!(text.contains("+new"), "{text}");
+    assert!(text.contains("-gone"), "{text}");
+    assert!(text.contains("+added"), "{text}");
+    assert!(text.contains("binary"), "{text}");
+    assert!(text.contains("non-text"), "{text}");
+    assert!(text.contains("oversized summary"), "{text}");
+    assert!(!text.contains("same.txt"), "{text}");
+    let narrow = render(&application, 80, 24).join("\n");
+    assert!(narrow.contains("DIFF ·"), "{narrow}");
+    assert!(narrow.contains("config.json"), "{narrow}");
+}
+
+#[test]
+fn live_diff_blocks_apply_and_restore_without_claiming_success() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+
+    let fake = FakeMolt::new("diff-readonly-keys");
+    simple_diff_fixture(&fake);
+    let mut application = fake.diff_app(2, TO, TO, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+    assert!(matches!(
+        application
+            .diff
+            .live
+            .as_ref()
+            .map(|outcome| &outcome.status),
+        Some(LiveDiffStatus::Ready(_))
+    ));
+
+    press(&mut application, KeyCode::Char('a'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("apply unavailable in live Diff")));
+    press(&mut application, KeyCode::Char('r'));
+    assert!(!application.diff.restore);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("restore unavailable in live Diff")));
+    press(&mut application, KeyCode::Char('o'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("pager unavailable in live Diff")));
+
+    let text = render(&application, 120, 40).join("\n");
+    assert!(!text.contains("patch applied"), "{text}");
+    assert!(!text.contains("restored working tree"), "{text}");
+    assert!(!text.contains("RESTORE"), "{text}");
+    let argv = fake.argv();
+    for forbidden in [
+        "commit-files",
+        "rollback",
+        "switch",
+        "merge",
+        "recover",
+        "apply",
+    ] {
+        assert!(!argv.contains(forbidden), "unexpected {forbidden}: {argv}");
+    }
+    for parent in fake.export_parents() {
+        assert!(
+            !parent.exists(),
+            "export parent {parent:?} was not cleaned up"
+        );
+    }
+}
+
+#[test]
+fn live_diff_empty_workspace_is_explicit_and_read_only() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+
+    let fake = FakeMolt::new("diff-empty");
+    fake.respond("status", &initial_status_json());
+    let mut application = fake.diff_app(0, FROM, FROM, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+    let outcome = application.diff.live.as_ref().unwrap();
+    assert!(
+        matches!(outcome.status, LiveDiffStatus::Empty(_)),
+        "{:?}",
+        outcome.status
+    );
+    assert_eq!(outcome.cleanup, None);
+    assert!(!fake.argv().contains("export"), "{}", fake.argv());
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains("LIVE DIFF · EMPTY"), "{text}");
+    assert!(!text.contains("+++"), "{text}");
+}
+
+#[test]
+fn live_diff_rejects_multi_parent_merge_snapshots_as_unsupported() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+
+    let fake = FakeMolt::new("diff-merge");
+    let hash = test_hash(1);
+    fake.respond("status", &status_json(3, NEW, NEW, EVENT_3));
+    fake.respond(
+        &format!("show-{NEW}"),
+        &show_json_files(NEW, &[FROM, SIDE], &[("config.json", &hash, 4)]),
+    );
+    let mut application = fake.diff_app(3, NEW, NEW, EVENT_3);
+    press(&mut application, KeyCode::Char('R'));
+    let outcome = application.diff.live.as_ref().unwrap();
+    let LiveDiffStatus::Unsupported(detail) = &outcome.status else {
+        panic!("expected unsupported, got {:?}", outcome.status);
+    };
+    assert!(detail.contains("multi-parent"), "{detail}");
+    assert_eq!(outcome.cleanup, None);
+    assert!(!fake.argv().contains("export"), "{}", fake.argv());
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains("LIVE DIFF · UNSUPPORTED"), "{text}");
+    assert!(text.contains("multi-parent"), "{text}");
+}
+
+#[test]
+fn live_diff_reports_cli_errors_and_export_mismatch_without_partial_state() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+
+    let failed = FakeMolt::new("diff-status-error");
+    failed.exit("status", 2);
+    failed.stderr("status", "error: workspace unavailable\n");
+    let mut application = failed.diff_app(2, TO, TO, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+    let outcome = application.diff.live.as_ref().unwrap();
+    assert!(
+        matches!(outcome.status, LiveDiffStatus::Error(_)),
+        "{:?}",
+        outcome.status
+    );
+    assert_eq!(outcome.cleanup, None);
+    assert!(!failed.argv().contains("export"), "{}", failed.argv());
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains("LIVE DIFF · ERROR"), "{text}");
+    assert!(!text.contains("+++"), "{text}");
+
+    let mismatched = FakeMolt::new("diff-export-mismatch");
+    simple_diff_fixture(&mismatched);
+    mismatched.respond(
+        "export",
+        &format!(r#"{{"snapshot":"{SIDE}","tree":"/tmp/wrong"}}"#),
+    );
+    let mut application = mismatched.diff_app(2, TO, TO, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+    let outcome = application.diff.live.as_ref().unwrap();
+    let LiveDiffStatus::Error(detail) = &outcome.status else {
+        panic!("expected export mismatch error, got {:?}", outcome.status);
+    };
+    assert!(detail.contains("does not match requested"), "{detail}");
+    assert_eq!(outcome.cleanup.as_deref(), Some("private export removed"));
+    let parents = mismatched.export_parents();
+    assert_eq!(parents.len(), 1);
+    assert!(
+        !parents[0].exists(),
+        "mismatched export parent was not cleaned"
+    );
+    for forbidden in ["commit", "rollback", "switch", "merge", "recover"] {
+        assert!(
+            !mismatched.argv().contains(forbidden),
+            "{}",
+            mismatched.argv()
+        );
+    }
 }
 
 #[test]
@@ -858,19 +1192,28 @@ case "$cmd" in
     if [ ! -f "$resp" ]; then resp="$DIR/show.json"; fi
     ;;
   export)
+    into=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--into" ]; then into="$a"; fi
+      prev="$a"
+    done
+    printf '%s\n' "$into" >> "$DIR/export-parents.log"
     if [ -f "$DIR/export.json" ]; then
       resp="$DIR/export.json"; codefile="$DIR/export.exit"; errfile="$DIR/export.err"
     else
-      into=""
-      prev=""
-      for a in "$@"; do
-        if [ "$prev" = "--into" ]; then into="$a"; fi
-        prev="$a"
-      done
-      tree="$into/molt-tree-fixture/project"
-      mkdir -p "$tree"
-      chmod 700 "$into/molt-tree-fixture"
-      cp -R "$DIR/tree/." "$tree/"
+      if [ -d "$DIR/trees/$5" ]; then
+        slot="$into/molt-tree-$5"
+        tree="$slot/project"
+        mkdir -p "$tree"
+        chmod 700 "$slot"
+        cp -R "$DIR/trees/$5/." "$tree/"
+      else
+        tree="$into/molt-tree-fixture/project"
+        mkdir -p "$tree"
+        chmod 700 "$into/molt-tree-fixture"
+        cp -R "$DIR/tree/." "$tree/"
+      fi
       find "$tree" -type d -exec chmod 500 {{}} +
       find "$tree" -type f -exec chmod 400 {{}} +
       printf '{{"snapshot":"%s","tree":"%s"}}\n' "$5" "$tree"
@@ -946,6 +1289,22 @@ exit 0
         fs::write(path, contents).unwrap();
     }
 
+    fn snapshot_file(&self, snapshot: &str, path: &str, contents: impl AsRef<[u8]>) {
+        let path = self.directory.join("trees").join(snapshot).join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    fn export_parents(&self) -> Vec<PathBuf> {
+        fs::read_to_string(self.directory.join("export-parents.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(PathBuf::from)
+            .collect()
+    }
+
     fn argv(&self) -> String {
         fs::read_to_string(self.directory.join("argv.log")).unwrap_or_default()
     }
@@ -961,10 +1320,14 @@ exit 0
         )
     }
 
-    fn app(&self, generation: u64, active: &str, main_head: &str, last_event: &str) -> App {
-        let mut application = App::with_screen(ColorMode::Ansi256, Screen::Tree);
-        application.mode = DataMode::Live;
-        application.version_workspace = Some(VersionWorkspace {
+    fn workspace(
+        &self,
+        generation: u64,
+        active: &str,
+        main_head: &str,
+        last_event: &str,
+    ) -> VersionWorkspace {
+        VersionWorkspace {
             binary: self.binary.clone(),
             workspace: self.workspace.clone(),
             state_id: STATE_ID.to_owned(),
@@ -987,8 +1350,23 @@ exit 0
             reader_selected: 0,
             reader_preview: String::new(),
             retired_reader_parents: Vec::new(),
-        });
+        }
+    }
+
+    fn app(&self, generation: u64, active: &str, main_head: &str, last_event: &str) -> App {
+        let mut application = App::with_screen(ColorMode::Ansi256, Screen::Tree);
+        application.mode = DataMode::Live;
+        application.version_workspace =
+            Some(self.workspace(generation, active, main_head, last_event));
         application.version_panel_open = true;
+        application
+    }
+
+    fn diff_app(&self, generation: u64, active: &str, main_head: &str, last_event: &str) -> App {
+        let mut application = App::with_screen(ColorMode::Ansi256, Screen::Diff);
+        application.mode = DataMode::Live;
+        application.version_workspace =
+            Some(self.workspace(generation, active, main_head, last_event));
         application
     }
 }
@@ -1079,6 +1457,42 @@ fn show_json(snapshot: &str, parents: &[&str], files: &[(&str, u64)]) -> String 
     format!(
         r#"{{"snapshot":"{snapshot}","descriptor":{{"parents":[{parents}]}},"files":{{{files}}}}}"#
     )
+}
+
+fn test_hash(seed: u8) -> String {
+    format!("sha256:{}", format!("{seed:02x}").repeat(32))
+}
+
+fn show_json_files(snapshot: &str, parents: &[&str], files: &[(&str, &str, u64)]) -> String {
+    let parents = parents
+        .iter()
+        .map(|parent| format!("\"{parent}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let files = files
+        .iter()
+        .map(|(path, sha256, size)| format!(r#""{path}":{{"sha256":"{sha256}","size":{size}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"snapshot":"{snapshot}","descriptor":{{"parents":[{parents}]}},"files":{{{files}}}}}"#
+    )
+}
+
+fn simple_diff_fixture(fake: &FakeMolt) {
+    let old_hash = test_hash(1);
+    let new_hash = test_hash(2);
+    fake.respond("status", &status_json(2, TO, TO, EVENT_2));
+    fake.respond(
+        &format!("show-{TO}"),
+        &show_json_files(TO, &[FROM], &[("config.json", &new_hash, 4)]),
+    );
+    fake.respond(
+        &format!("show-{FROM}"),
+        &show_json_files(FROM, &[], &[("config.json", &old_hash, 4)]),
+    );
+    fake.snapshot_file(FROM, "config.json", b"old\n");
+    fake.snapshot_file(TO, "config.json", b"new\n");
 }
 
 fn success_receipt(generation: u64, snapshot: &str, event: &str) -> String {

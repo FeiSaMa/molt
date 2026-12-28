@@ -32,7 +32,9 @@ use crate::session::{self, Session, SessionStore, SessionSummary};
 use crate::settings::SettingsState;
 use crate::theme::{ColorMode, Theme};
 use crate::tree::TreeState;
-use crate::version_workspace::{FileRecoveryOutcome, VersionWorkspace};
+use crate::version_workspace::{
+    FileRecoveryOutcome, LiveDiffOutcome, LiveDiffStatus, VersionWorkspace,
+};
 use crate::{clipboard, logo, wordmark};
 
 /// Status messages disappear after three seconds of wall clock time.
@@ -714,6 +716,12 @@ impl App {
             self.composer_focused = self.screen == Screen::Chat;
             self.scroll = 0;
             self.show_help = false;
+            if self.screen == Screen::Diff
+                && self.mode == DataMode::Live
+                && self.version_workspace.is_some()
+            {
+                self.refresh_live_diff();
+            }
             return;
         }
         if key.code == KeyCode::Char('?') {
@@ -793,7 +801,8 @@ impl App {
         }
         match self.screen {
             Screen::Tree if !self.uses_managed_tree() => Some(Screen::Tree),
-            Screen::Settings | Screen::Diff | Screen::Approval => Some(self.screen),
+            Screen::Diff if self.version_workspace.is_none() => Some(Screen::Diff),
+            Screen::Settings | Screen::Approval => Some(self.screen),
             _ => None,
         }
     }
@@ -941,6 +950,70 @@ impl App {
             if let Err(error) = workspace.refresh() {
                 self.set_status(StatusLevel::Danger, format!("molt workspace: {error}"));
             }
+        }
+    }
+
+    /// Load the read-only live Diff between the active managed snapshot and its
+    /// descriptor parent. Errors replace any previous diff so stale or partial
+    /// state is never shown as real.
+    pub fn refresh_live_diff(&mut self) {
+        let Some(workspace) = self.version_workspace.as_mut() else {
+            self.diff.live = Some(LiveDiffOutcome::unavailable(
+                "no version workspace is connected",
+            ));
+            self.diff.current = 0;
+            self.diff.restore = false;
+            self.set_status(
+                StatusLevel::Warning,
+                "diff unavailable · start with --version-workspace",
+            );
+            return;
+        };
+        let outcome = workspace.load_diff();
+        let (level, message) = match &outcome.status {
+            LiveDiffStatus::Ready(diff) => (
+                StatusLevel::Success,
+                format!(
+                    "snapshot diff loaded (read-only) · {} changed · {} hunks",
+                    diff.files.len(),
+                    diff.hunk_count()
+                ),
+            ),
+            LiveDiffStatus::Empty(detail) => (StatusLevel::Info, format!("diff empty · {detail}")),
+            LiveDiffStatus::Unsupported(detail) => {
+                (StatusLevel::Warning, format!("diff unsupported · {detail}"))
+            }
+            LiveDiffStatus::Error(detail) => {
+                (StatusLevel::Danger, format!("diff error · {detail}"))
+            }
+            LiveDiffStatus::Unavailable(detail) => {
+                (StatusLevel::Warning, format!("diff unavailable · {detail}"))
+            }
+        };
+        let hunk_count = match &outcome.status {
+            LiveDiffStatus::Ready(diff) => diff.hunk_count(),
+            _ => 0,
+        };
+        self.diff.current = if hunk_count == 0 {
+            0
+        } else {
+            self.diff.current.min(hunk_count - 1)
+        };
+        self.diff.restore = false;
+        self.diff.live = Some(outcome);
+        self.set_status(level, message);
+    }
+
+    fn live_diff_context(&self) -> String {
+        match self.diff.live.as_ref().map(|outcome| &outcome.status) {
+            Some(LiveDiffStatus::Ready(diff)) => {
+                format!("{} changed · {} hunks", diff.files.len(), diff.hunk_count())
+            }
+            Some(LiveDiffStatus::Empty(_)) => "empty".to_owned(),
+            Some(LiveDiffStatus::Unsupported(_)) => "unsupported".to_owned(),
+            Some(LiveDiffStatus::Error(_)) => "error".to_owned(),
+            Some(LiveDiffStatus::Unavailable(_)) => "unavailable".to_owned(),
+            None => "not loaded".to_owned(),
         }
     }
 
@@ -1135,6 +1208,9 @@ impl App {
             Screen::Tree if self.uses_managed_tree() => {
                 "j/k browse · PgUp/PgDn · Ctrl+V Versions · read-only"
             }
+            Screen::Diff if self.mode == DataMode::Live && self.version_workspace.is_some() => {
+                "n/N hunk · s split · R reload · read-only snapshot diff"
+            }
             Screen::Tree | Screen::Settings | Screen::Diff if self.mode == DataMode::Live => {
                 "unavailable in live · Tab next · ? help"
             }
@@ -1176,7 +1252,7 @@ impl App {
         if self.settings.detail_open {
             self.render_settings_detail_overlay(frame, area);
         }
-        if self.diff.restore {
+        if self.diff.restore && self.mode == DataMode::Mock {
             self.render_restore(frame, area);
         }
         if self.show_help {
@@ -1554,6 +1630,7 @@ impl App {
                     .unwrap_or_else(|| "no tree".to_owned()),
                 Screen::Tree => self.tree_context_id(),
                 Screen::Settings => self.mock.active_config.clone(),
+                Screen::Diff if self.mode == DataMode::Live => self.live_diff_context(),
                 Screen::Diff => format!("{} hunks", self.mock.hunk_count()),
                 Screen::Approval => format!("{} pending", self.mock.pending_approvals().count()),
                 Screen::Chat | Screen::Startup => {
@@ -1647,6 +1724,14 @@ impl App {
         if screen == Screen::Tree {
             for line in wrap_text(
                 "start with --version-workspace for the read-only Versions tree",
+                width,
+            ) {
+                lines.push(styled_line(line, width, self.theme.muted()));
+            }
+        }
+        if screen == Screen::Diff {
+            for line in wrap_text(
+                "start with --version-workspace for the read-only snapshot Diff",
                 width,
             ) {
                 lines.push(styled_line(line, width, self.theme.muted()));
@@ -2028,11 +2113,19 @@ impl App {
                 inner.width,
                 self.theme.text(),
             ));
-            lines.push(styled_line(
-                "Tree/Settings/Diff/Approval unavailable in live",
-                inner.width,
-                self.theme.text(),
-            ));
+            if self.version_workspace.is_some() {
+                lines.push(styled_line(
+                    "Tree/Diff read-only via workspace; Settings/Approval unavailable in live",
+                    inner.width,
+                    self.theme.text(),
+                ));
+            } else {
+                lines.push(styled_line(
+                    "Tree/Settings/Diff/Approval unavailable in live",
+                    inner.width,
+                    self.theme.text(),
+                ));
+            }
         } else {
             lines.push(styled_line(
                 "Tree     j/k · h/l · f · r · p · Space · /",

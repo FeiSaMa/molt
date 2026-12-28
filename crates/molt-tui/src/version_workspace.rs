@@ -11,8 +11,16 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::mock::{DiffKind, DiffLine, Hunk};
+
 const HISTORY_PAGE_SIZE: usize = 8;
 const READER_PREVIEW_BYTES: usize = 4096;
+/// Bounded text-diff read/output budget. Managed files are already capped at
+/// 256 KiB; a smaller preview limit keeps line diffs fast and bounded.
+pub const DIFF_PREVIEW_LIMIT_BYTES: u64 = 64 * 1024;
+pub const DIFF_LINE_LIMIT: usize = 2000;
+const DIFF_CELL_LIMIT: usize = 1_000_000;
+const DIFF_CONTEXT_LINES: usize = 3;
 /// Managed-file budget from `docs/operations/version-cli.md` and
 /// `molt/version_files.py`.
 const MAX_MANAGED_FILES: usize = 64;
@@ -107,6 +115,121 @@ pub struct FileRecoveryReport {
 impl FileRecoveryReport {
     pub fn headline(&self) -> String {
         self.lines.first().cloned().unwrap_or_default()
+    }
+}
+
+/// Read-only live Diff projection of one committed managed-snapshot pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffFileStatus {
+    Added,
+    Deleted,
+    Modified,
+}
+
+impl DiffFileStatus {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Deleted => "deleted",
+            Self::Modified => "modified",
+        }
+    }
+
+    pub const fn marker(self) -> &'static str {
+        match self {
+            Self::Added => "A",
+            Self::Deleted => "D",
+            Self::Modified => "M",
+        }
+    }
+}
+
+/// Contents of one changed path. Binary, non-text and over-limit files are
+/// represented truthfully by bounded summaries instead of fabricated hunks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveDiffFileBody {
+    Hunks(Vec<Hunk>),
+    Binary {
+        old_bytes: Option<u64>,
+        new_bytes: Option<u64>,
+    },
+    NonText {
+        old_bytes: Option<u64>,
+        new_bytes: Option<u64>,
+    },
+    Oversized {
+        old_bytes: Option<u64>,
+        new_bytes: Option<u64>,
+        detail: String,
+    },
+    Summary {
+        old_bytes: Option<u64>,
+        new_bytes: Option<u64>,
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveDiffFile {
+    pub path: String,
+    pub status: DiffFileStatus,
+    pub body: LiveDiffFileBody,
+}
+
+impl LiveDiffFile {
+    pub fn hunks(&self) -> &[Hunk] {
+        match &self.body {
+            LiveDiffFileBody::Hunks(hunks) => hunks,
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveDiff {
+    pub parent: String,
+    pub active: String,
+    pub files: Vec<LiveDiffFile>,
+    pub unchanged_omitted: usize,
+}
+
+impl LiveDiff {
+    pub fn hunk_count(&self) -> usize {
+        self.files.iter().map(|file| file.hunks().len()).sum()
+    }
+
+    /// Flattened `(file, hunk)` indexes in screen order.
+    pub fn hunk_indexes(&self) -> Vec<(usize, usize)> {
+        self.files
+            .iter()
+            .enumerate()
+            .flat_map(|(file, diff)| (0..diff.hunks().len()).map(move |hunk| (file, hunk)))
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveDiffStatus {
+    Unavailable(String),
+    Empty(String),
+    Unsupported(String),
+    Error(String),
+    Ready(LiveDiff),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveDiffOutcome {
+    pub status: LiveDiffStatus,
+    /// Recorded cleanup result once a private export parent was created.
+    pub cleanup: Option<String>,
+}
+
+impl LiveDiffOutcome {
+    pub fn unavailable(detail: impl Into<String>) -> Self {
+        Self {
+            status: LiveDiffStatus::Unavailable(detail.into()),
+            cleanup: None,
+        }
     }
 }
 
@@ -940,6 +1063,204 @@ impl VersionWorkspace {
         Ok(())
     }
 
+    /// Read-only live Diff of the active snapshot against its descriptor parent.
+    /// Uses only `molt version` read paths (`status`, `show`, `export`); every
+    /// private export is validated and removed (or queued for exit retry) before
+    /// returning, and failures never expose a partial diff.
+    pub fn load_diff(&mut self) -> LiveDiffOutcome {
+        let mut cleanup_parent = None;
+        let status = self.load_diff_inner(&mut cleanup_parent);
+        let cleanup = match cleanup_parent {
+            Some(parent) => match remove_reader_parent(&parent) {
+                Ok(()) => Some("private export removed".to_owned()),
+                Err(error) => {
+                    let message = format!(
+                        "private export cleanup failed: {error:#}; retry scheduled for exit"
+                    );
+                    self.retired_reader_parents.push(parent);
+                    Some(message)
+                }
+            },
+            None => None,
+        };
+        let status = match (status, cleanup.as_deref()) {
+            (LiveDiffStatus::Ready(_), Some(cleanup))
+                if cleanup.starts_with("private export cleanup failed") =>
+            {
+                LiveDiffStatus::Error(cleanup.to_owned())
+            }
+            (LiveDiffStatus::Error(error), Some(cleanup))
+                if cleanup.starts_with("private export cleanup failed") =>
+            {
+                LiveDiffStatus::Error(format!("{error}; {cleanup}"))
+            }
+            (status, _) => status,
+        };
+        LiveDiffOutcome { status, cleanup }
+    }
+
+    fn load_diff_inner(&self, cleanup_parent: &mut Option<PathBuf>) -> LiveDiffStatus {
+        let status = match self.read_status() {
+            Ok(status) => status,
+            Err(error) => return LiveDiffStatus::Error(format!("read status: {error:#}")),
+        };
+        if status.generation == 0 {
+            return LiveDiffStatus::Empty(
+                "workspace generation 0 has no committed snapshot to diff".to_owned(),
+            );
+        }
+        let Some(active) = status.active.clone() else {
+            return LiveDiffStatus::Error(format!(
+                "workspace generation {} has no active snapshot",
+                status.generation
+            ));
+        };
+        let show_active = match self.call(&["show", &active]) {
+            Ok(show) => show,
+            Err(error) => {
+                return LiveDiffStatus::Error(format!("show active snapshot {active}: {error:#}"))
+            }
+        };
+        if show_active["snapshot"].as_str() != Some(active.as_str()) {
+            return LiveDiffStatus::Error(format!("show did not echo active snapshot {active}"));
+        }
+        let parent_ids = match show_active["descriptor"]["parents"].as_array() {
+            Some(parents) => parents,
+            None => {
+                return LiveDiffStatus::Error(format!(
+                    "snapshot {active} omitted descriptor parents"
+                ))
+            }
+        };
+        let mut parsed_parents = Vec::with_capacity(parent_ids.len());
+        for parent in parent_ids {
+            match parent.as_str() {
+                Some(parent) if !parent.is_empty() => parsed_parents.push(parent.to_owned()),
+                _ => {
+                    return LiveDiffStatus::Error(format!(
+                        "snapshot {active} has an invalid descriptor parent"
+                    ))
+                }
+            }
+        }
+        if parsed_parents.len() > 1 {
+            return LiveDiffStatus::Unsupported(format!(
+                "merge snapshot {} has {} parents; multi-parent diffs are not supported",
+                short_snapshot(&active),
+                parsed_parents.len()
+            ));
+        }
+        let Some(parent) = parsed_parents.pop() else {
+            return LiveDiffStatus::Unsupported(format!(
+                "root snapshot {} has no parent snapshot to diff against",
+                short_snapshot(&active)
+            ));
+        };
+        if parent == active {
+            return LiveDiffStatus::Error(format!(
+                "snapshot {active} lists itself as its descriptor parent"
+            ));
+        }
+        if !show_active["files"].is_object() {
+            return LiveDiffStatus::Unsupported(format!(
+                "snapshot {} is not a managed file snapshot",
+                short_snapshot(&active)
+            ));
+        }
+        let active_files = match parse_managed_tree(&show_active, &active) {
+            Ok(files) => files,
+            Err(error) => {
+                return LiveDiffStatus::Error(format!(
+                    "invalid active managed snapshot {active}: {error}"
+                ))
+            }
+        };
+        let show_parent = match self.call(&["show", &parent]) {
+            Ok(show) => show,
+            Err(error) => {
+                return LiveDiffStatus::Error(format!("show parent snapshot {parent}: {error:#}"))
+            }
+        };
+        if show_parent["snapshot"].as_str() != Some(parent.as_str()) {
+            return LiveDiffStatus::Error(format!("show did not echo parent snapshot {parent}"));
+        }
+        if !show_parent["files"].is_object() {
+            return LiveDiffStatus::Unsupported(format!(
+                "parent snapshot {} is not a managed file snapshot",
+                short_snapshot(&parent)
+            ));
+        }
+        let parent_files = match parse_managed_tree(&show_parent, &parent) {
+            Ok(files) => files,
+            Err(error) => {
+                return LiveDiffStatus::Error(format!(
+                    "invalid parent managed snapshot {parent}: {error}"
+                ))
+            }
+        };
+
+        let parent_dir = match create_private_parent("diff") {
+            Ok(parent_dir) => parent_dir,
+            Err(error) => {
+                return LiveDiffStatus::Error(format!("prepare private export: {error:#}"))
+            }
+        };
+        *cleanup_parent = Some(parent_dir.clone());
+        if let Err(error) = require_outside_workspace(&parent_dir, &self.workspace) {
+            return LiveDiffStatus::Error(format!(
+                "private export parent is not outside the version workspace: {error:#}"
+            ));
+        }
+        let parent_tree = match export_diff_tree(self, &parent_dir, &parent, &parent_files) {
+            Ok(tree) => tree,
+            Err(error) => {
+                return LiveDiffStatus::Error(format!("export parent snapshot {parent}: {error:#}"))
+            }
+        };
+        let active_tree = match export_diff_tree(self, &parent_dir, &active, &active_files) {
+            Ok(tree) => tree,
+            Err(error) => {
+                return LiveDiffStatus::Error(format!("export active snapshot {active}: {error:#}"))
+            }
+        };
+
+        let mut paths: std::collections::BTreeSet<&String> = parent_files.keys().collect();
+        paths.extend(active_files.keys());
+        let mut files = Vec::new();
+        let mut unchanged_omitted = 0usize;
+        for path in paths {
+            let old = parent_files.get(path);
+            let new = active_files.get(path);
+            let change = match (old, new) {
+                (None, Some(_)) => DiffFileStatus::Added,
+                (Some(_), None) => DiffFileStatus::Deleted,
+                (Some(old), Some(new)) if old == new => {
+                    unchanged_omitted = unchanged_omitted.saturating_add(1);
+                    continue;
+                }
+                (Some(_), Some(_)) => DiffFileStatus::Modified,
+                (None, None) => continue,
+            };
+            let body = match diff_file_body(path, old, new, &parent_tree, &active_tree) {
+                Ok(body) => body,
+                Err(error) => {
+                    return LiveDiffStatus::Error(format!("read diff for {path}: {error:#}"))
+                }
+            };
+            files.push(LiveDiffFile {
+                path: path.clone(),
+                status: change,
+                body,
+            });
+        }
+        LiveDiffStatus::Ready(LiveDiff {
+            parent,
+            active,
+            files,
+            unchanged_omitted,
+        })
+    }
+
     pub fn move_reader_selection(&mut self, direction: i8) {
         if self.reader_files.is_empty() {
             return;
@@ -1496,6 +1817,342 @@ fn valid_sha256(value: &str) -> bool {
                 .chars()
                 .all(|character| matches!(character, '0'..='9' | 'a'..='f'))
     })
+}
+
+fn short_snapshot(snapshot: &str) -> String {
+    let mut characters = snapshot.chars();
+    let prefix: String = characters.by_ref().take(12).collect();
+    if characters.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+fn export_diff_tree(
+    workspace: &VersionWorkspace,
+    parent_dir: &Path,
+    snapshot: &str,
+    expected: &BTreeMap<String, ManagedFile>,
+) -> Result<PathBuf> {
+    let parent_arg = parent_dir.to_string_lossy().into_owned();
+    let exported = workspace.call(&["export", snapshot, "--into", &parent_arg])?;
+    let echoed = exported["snapshot"]
+        .as_str()
+        .context("export response omitted snapshot")?;
+    if echoed != snapshot {
+        bail!("exported snapshot {echoed} does not match requested {snapshot}");
+    }
+    let tree_text = exported["tree"]
+        .as_str()
+        .context("export response omitted tree")?;
+    let tree = PathBuf::from(tree_text);
+    if !tree.is_absolute() {
+        bail!("exported tree path is not absolute: {tree_text}");
+    }
+    validate_exported_tree(parent_dir, &tree, expected)?;
+    Ok(tree)
+}
+
+fn read_diff_bytes(path: &Path, expected_size: u64) -> Result<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    if metadata.len() != expected_size {
+        bail!(
+            "{} has {} bytes, expected {expected_size}",
+            path.display(),
+            metadata.len()
+        );
+    }
+    let mut file = fs::File::open(path)?;
+    let mut bytes = Vec::with_capacity(expected_size as usize);
+    file.by_ref()
+        .take(DIFF_PREVIEW_LIMIT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != expected_size {
+        bail!("{} changed while reading", path.display());
+    }
+    Ok(bytes)
+}
+
+fn diff_file_body(
+    path: &str,
+    old: Option<&ManagedFile>,
+    new: Option<&ManagedFile>,
+    old_tree: &Path,
+    new_tree: &Path,
+) -> Result<LiveDiffFileBody> {
+    let old_size = old.map(|file| file.size);
+    let new_size = new.map(|file| file.size);
+    let mut oversized = Vec::new();
+    if let Some(size) = old_size {
+        if size > DIFF_PREVIEW_LIMIT_BYTES {
+            oversized.push(format!("old {size} bytes"));
+        }
+    }
+    if let Some(size) = new_size {
+        if size > DIFF_PREVIEW_LIMIT_BYTES {
+            oversized.push(format!("new {size} bytes"));
+        }
+    }
+    if !oversized.is_empty() {
+        return Ok(LiveDiffFileBody::Oversized {
+            old_bytes: old_size,
+            new_bytes: new_size,
+            detail: format!(
+                "exceeds the {DIFF_PREVIEW_LIMIT_BYTES}-byte diff preview limit ({})",
+                oversized.join(", ")
+            ),
+        });
+    }
+    let old_data = match old {
+        Some(metadata) => Some(read_diff_bytes(&old_tree.join(path), metadata.size)?),
+        None => None,
+    };
+    let new_data = match new {
+        Some(metadata) => Some(read_diff_bytes(&new_tree.join(path), metadata.size)?),
+        None => None,
+    };
+    if old_data.as_deref().is_some_and(|bytes| bytes.contains(&0))
+        || new_data.as_deref().is_some_and(|bytes| bytes.contains(&0))
+    {
+        return Ok(LiveDiffFileBody::Binary {
+            old_bytes: old_size,
+            new_bytes: new_size,
+        });
+    }
+    let old_text = match &old_data {
+        Some(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => Some(text),
+            Err(_) => {
+                return Ok(LiveDiffFileBody::NonText {
+                    old_bytes: old_size,
+                    new_bytes: new_size,
+                })
+            }
+        },
+        None => None,
+    };
+    let new_text = match &new_data {
+        Some(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => Some(text),
+            Err(_) => {
+                return Ok(LiveDiffFileBody::NonText {
+                    old_bytes: old_size,
+                    new_bytes: new_size,
+                })
+            }
+        },
+        None => None,
+    };
+    let old_lines: Vec<String> = old_text
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    let new_lines: Vec<String> = new_text
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    if old_lines.len() > DIFF_LINE_LIMIT || new_lines.len() > DIFF_LINE_LIMIT {
+        return Ok(LiveDiffFileBody::Oversized {
+            old_bytes: old_size,
+            new_bytes: new_size,
+            detail: format!(
+                "line count exceeds the {DIFF_LINE_LIMIT}-line diff limit (old {}, new {})",
+                old_lines.len(),
+                new_lines.len()
+            ),
+        });
+    }
+    if old_lines.is_empty() && new_lines.is_empty() {
+        return Ok(LiveDiffFileBody::Summary {
+            old_bytes: old_size,
+            new_bytes: new_size,
+            detail: "empty text file change (no lines)".to_owned(),
+        });
+    }
+    let Some(ops) = compute_line_diff(&old_lines, &new_lines) else {
+        return Ok(LiveDiffFileBody::Oversized {
+            old_bytes: old_size,
+            new_bytes: new_size,
+            detail: format!("line comparison exceeds the {DIFF_CELL_LIMIT}-cell bounded limit"),
+        });
+    };
+    let hunks = build_hunks(&old_lines, &new_lines, &ops);
+    if hunks.is_empty() {
+        return Ok(LiveDiffFileBody::Summary {
+            old_bytes: old_size,
+            new_bytes: new_size,
+            detail: "content differs outside line-level changes".to_owned(),
+        });
+    }
+    Ok(LiveDiffFileBody::Hunks(hunks))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffOp {
+    Equal { old: usize, new: usize },
+    Delete { old: usize },
+    Insert { new: usize },
+}
+
+fn compute_line_diff(old: &[String], new: &[String]) -> Option<Vec<DiffOp>> {
+    let mut prefix = 0usize;
+    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < old.len() - prefix
+        && suffix < new.len() - prefix
+        && old[old.len() - 1 - suffix] == new[new.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let old_mid = &old[prefix..old.len() - suffix];
+    let new_mid = &new[prefix..new.len() - suffix];
+    let n = old_mid.len();
+    let m = new_mid.len();
+    if n.saturating_mul(m) > DIFF_CELL_LIMIT {
+        return None;
+    }
+    let width = m + 1;
+    let mut dp = vec![0u32; (n + 1) * width];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i * width + j] = if old_mid[i] == new_mid[j] {
+                dp[(i + 1) * width + j + 1] + 1
+            } else {
+                dp[(i + 1) * width + j].max(dp[i * width + j + 1])
+            };
+        }
+    }
+    let mut ops = Vec::with_capacity(old.len() + new.len());
+    for index in 0..prefix {
+        ops.push(DiffOp::Equal {
+            old: index,
+            new: index,
+        });
+    }
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < n && j < m {
+        if old_mid[i] == new_mid[j] {
+            ops.push(DiffOp::Equal {
+                old: prefix + i,
+                new: prefix + j,
+            });
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * width + j] >= dp[i * width + j + 1] {
+            ops.push(DiffOp::Delete { old: prefix + i });
+            i += 1;
+        } else {
+            ops.push(DiffOp::Insert { new: prefix + j });
+            j += 1;
+        }
+    }
+    while i < n {
+        ops.push(DiffOp::Delete { old: prefix + i });
+        i += 1;
+    }
+    while j < m {
+        ops.push(DiffOp::Insert { new: prefix + j });
+        j += 1;
+    }
+    for offset in 0..suffix {
+        ops.push(DiffOp::Equal {
+            old: old.len() - suffix + offset,
+            new: new.len() - suffix + offset,
+        });
+    }
+    Some(ops)
+}
+
+fn build_hunks(old: &[String], new: &[String], ops: &[DiffOp]) -> Vec<Hunk> {
+    let mut all_lines = Vec::with_capacity(ops.len());
+    let mut old_before = Vec::with_capacity(ops.len());
+    let mut new_before = Vec::with_capacity(ops.len());
+    let mut old_pos = 1u32;
+    let mut new_pos = 1u32;
+    for op in ops {
+        old_before.push(old_pos);
+        new_before.push(new_pos);
+        match *op {
+            DiffOp::Equal {
+                old: old_index,
+                new: _,
+            } => {
+                all_lines.push(DiffLine {
+                    kind: DiffKind::Context,
+                    old: Some(old_pos),
+                    new: Some(new_pos),
+                    text: old[old_index].clone(),
+                });
+                old_pos += 1;
+                new_pos += 1;
+            }
+            DiffOp::Delete { old: old_index } => {
+                all_lines.push(DiffLine {
+                    kind: DiffKind::Del,
+                    old: Some(old_pos),
+                    new: None,
+                    text: old[old_index].clone(),
+                });
+                old_pos += 1;
+            }
+            DiffOp::Insert { new: new_index } => {
+                all_lines.push(DiffLine {
+                    kind: DiffKind::Add,
+                    old: None,
+                    new: Some(new_pos),
+                    text: new[new_index].clone(),
+                });
+                new_pos += 1;
+            }
+        }
+    }
+    let changed: Vec<usize> = all_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.kind != DiffKind::Context)
+        .map(|(index, _)| index)
+        .collect();
+    if changed.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for index in changed {
+        let start = index.saturating_sub(DIFF_CONTEXT_LINES);
+        let end = (index + DIFF_CONTEXT_LINES + 1).min(all_lines.len());
+        if let Some(last) = ranges.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        ranges.push((start, end));
+    }
+    let mut hunks = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        let slice = &all_lines[start..end];
+        let old_count = slice.iter().filter(|line| line.old.is_some()).count();
+        let new_count = slice.iter().filter(|line| line.new.is_some()).count();
+        let old_start = if old_count == 0 {
+            old_before[start].saturating_sub(1)
+        } else {
+            slice.iter().find_map(|line| line.old).unwrap_or(1)
+        };
+        let new_start = if new_count == 0 {
+            new_before[start].saturating_sub(1)
+        } else {
+            slice.iter().find_map(|line| line.new).unwrap_or(1)
+        };
+        hunks.push(Hunk {
+            header: format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@"),
+            lines: slice.to_vec(),
+        });
+    }
+    hunks
 }
 
 fn require_real_directory(path: &Path) -> Result<()> {

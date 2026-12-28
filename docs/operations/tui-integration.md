@@ -37,3 +37,13 @@ TUI 是 molt 的一个可选调用方，不是 kernel 的组成部分，也不�
 ## 接入实现建议
 
 优先复用项目级 CLI 的 `commit-files`、`read-tree`、`switch`、`rollback`、`audit` 和 `recover` 路径。需要更细粒度状态时使用 `KernelClient`，但仍遵守外部集成契约中的 request ID、业务 operation ID、checkpoint 和隐私要求。不得为 TUI 新增绕过既有事务接口的写入口。
+
+## Live Diff（只读快照对比）
+
+TUI 的 Live 模式在通过 `--version-workspace <path>` 连接已配置工作区后，Diff 面板可读取已提交受管快照的真实差异。`--mock` 与 `--selftest` 保持内置演示数据，不访问工作区。
+
+- 读取路径只调用现有 `molt version --workspace <path>` 的只读命令：`status`、`show <snapshot>`、`export <snapshot> --into <private-dir>`。不调用 `commit*`、`switch`、`rollback`、`merge` 或 `recover`。
+- 对比对象是当前活动快照与其 `show` descriptor 中的父快照：单父关系来自活动快照 descriptor，完整显示 parent / active snapshot ID 与父关系；多父（merge）或根快照显式标为 `UNSUPPORTED`，非受管快照也不伪装成文件 diff。
+- 列出新增、删除、修改的路径，未变化路径不显示；文本差异由两棵已校验只读导出树中的真实文件行计算 unified / split hunk。二进制、非 UTF-8 文本、超过 64 KiB 预览上限、超过 2 000 行或比较预算的文件只显示带大小/原因的有界摘要，不生成假 hunk。受管快照仍受 64 文件 / 单文件 256 KiB / 总 2 MiB 限制。
+- 每次导出使用独立 0700 临时父目录，先校验快照回显、绝对树路径、导出树位于私有父目录内、权限/文件集合/大小与符号链接约束，再读取；结束后删除导出并记录清理结果，删除失败会 fail closed 并留待退出重试。
+- 无连接工作区、未加载、generation 0 空工作区、不支持、CLI/校验/导出不匹配错误均显式显示对应状态，不展示 mock 内容，也不保留上次或部分 diff。Diff 面板只提供只读操作（`n/N` hunk、`s` 分栏、`R` 重新读取）；`a` apply、`r` restore 与 `o` pager 在 Live 下明确拒绝，不声称写入成功，也不声称从 git HEAD 恢复。
