@@ -1344,6 +1344,7 @@ fn scenario_rollback_fixed_reads(ctx: &Ctx) -> ScenarioResult {
     Ok("rollback moved active to snapshot one while old and new pins kept reading their committed trees".to_owned())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn trigger_faulted_pending(
     ctx: &Ctx,
     workspace_name: &str,
@@ -1626,6 +1627,7 @@ fn scenario_unknown_pending_postcommit(ctx: &Ctx) -> ScenarioResult {
 
 #[test]
 #[ignore = "requires real molt CLI and fault-injection kernel; run scripts/tui_acceptance.py"]
+#[allow(clippy::type_complexity)]
 fn tui_version_acceptance_matrix() {
     let ctx = match Ctx::from_env() {
         Ok(ctx) => ctx,
