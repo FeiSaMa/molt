@@ -851,17 +851,15 @@ def scenario_live_mode(binary: Path, root: Path) -> str:
 
         session.send(b"\t")
         text = session.wait_for(
-            lambda t: "TREE · unavailable" in t and "UNAVAILABLE · TREE" in t,
-            "live Tree unavailable panel",
+            lambda t: "TREE · live JSONL" in t and "LIVE JSONL" in t,
+            "live Tree real JSONL panel",
         )
         require(
             [
-                "molt · v3 · live · demo panels unavailable",
-                "UNAVAILABLE · TREE",
-                "live mode · not connected to a real data source",
-                "no real session-tree store is connected",
-                "nothing on this screen reflects real state",
-                "demo data is hidden · demo actions are disabled",
+                "molt · v3 · live · session tree read-only",
+                "TREE · live JSONL",
+                "LIVE JSONL",
+                "read-only · append-only",
                 "CONFIG · demo only",
             ],
             text,
@@ -1039,8 +1037,8 @@ def scenario_launcher_live_offline(molt_bin: Path, binary: Path, root: Path) -> 
         steps = [
             (
                 b"\t",
-                "TREE · unavailable",
-                ["UNAVAILABLE · TREE", "CONFIG · demo only"],
+                "TREE · live JSONL",
+                ["LIVE JSONL", "read-only · append-only", "CONFIG · demo only"],
             ),
             (
                 b"\t",
