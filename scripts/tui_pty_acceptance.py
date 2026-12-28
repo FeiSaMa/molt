@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""Real-PTY acceptance checks for the interactive `molt-tui` binary.
+"""Real-PTY acceptance checks for `molt-tui` and the `molt tui` launcher.
 
-The runner builds `molt-tui` offline unless given `--bin`, then launches it
-inside a real pseudo-terminal with a temporary HOME/XDG tree, no API
-credentials, and deterministic keystrokes. It verifies:
+The runner builds `molt-tui` offline unless given `--bin`, resolves the `molt`
+launcher unless given `--molt-bin` / ``MOLT_BIN`, then launches both inside a
+real pseudo-terminal with a temporary HOME/XDG tree, no API credentials, and
+deterministic keystrokes. It verifies:
 
 * startup enters the alternate-screen TUI;
 * Tab switches Chat -> Tree -> Settings -> Diff -> Chat;
 * `?` opens and closes the help overlay without typing into the composer;
 * Ctrl+Q restores the terminal and exits 0;
 * 80x24 and 120x40 render every primary view without panic;
+* a mid-session TIOCSWINSZ resize re-lays out Chat and Diff (including the
+  >=120 split threshold) without losing key handling;
 * TERM=dumb prints a clear message and exits without entering raw mode;
 * non-TTY stdout prints a clear message and exits;
 * live mode never presents mock/demo data as real state.
+* `molt tui` forwards arguments, starts the same TUI, honors TERM=dumb and
+  non-TTY checks, and works offline without network/model access.
 
 No network or model call is made: the live check removes DEEPSEEK_API_KEY and
 MOLT_API_KEY_HELPER and points --base-url at a closed loopback port. All
@@ -27,6 +32,7 @@ import fcntl
 import os
 import pty
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -69,6 +75,18 @@ class TerminalScreen:
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._state = "text"
         self._sequence = ""
+
+    def resize(self, cols: int, rows: int) -> None:
+        """Resize the emulated grid, preserving the top-left overlap."""
+        grid = [[" "] * cols for _ in range(rows)]
+        for row in range(min(rows, self.rows)):
+            for col in range(min(cols, self.cols)):
+                grid[row][col] = self.grid[row][col]
+        self.cols = cols
+        self.rows = rows
+        self.grid = grid
+        self.row = min(self.row, rows - 1)
+        self.col = min(self.col, cols - 1)
 
     def lines(self) -> list[str]:
         return ["".join(row) for row in self.grid]
@@ -230,8 +248,11 @@ def child_env(home: Path, term: str) -> dict[str, str]:
         "MOLT_TUI_BIN",
         "NO_COLOR",
         "COLORTERM",
+        "PYTHONHOME",
+        "PYTHONPATH",
     ):
         env.pop(key, None)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     for variable, subdirectory in (
         ("XDG_CONFIG_HOME", "config"),
         ("XDG_DATA_HOME", "data"),
@@ -262,18 +283,23 @@ class PtySession:
         rows: int,
         home: Path,
         term: str = "xterm-256color",
+        env_extra: dict[str, str] | None = None,
     ) -> None:
         self.cols = cols
         self.rows = rows
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        env = child_env(home, term)
+        if env_extra:
+            env.update(env_extra)
         try:
             self.process = subprocess.Popen(
                 [str(binary), *args],
                 stdin=slave,
                 stdout=slave,
                 stderr=slave,
-                env=child_env(home, term),
+                env=env,
+                cwd=REPO_ROOT,
                 start_new_session=True,
                 close_fds=True,
             )
@@ -284,6 +310,23 @@ class PtySession:
         self.screen = TerminalScreen(cols, rows)
         self.raw = bytearray()
         self._closed = False
+
+    def resize(self, cols: int, rows: int, settle: float = 0.05) -> None:
+        fcntl.ioctl(
+            self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0)
+        )
+        self.cols = cols
+        self.rows = rows
+        self.screen.resize(cols, rows)
+        # TIOCSWINSZ updates the window size; real terminals also deliver
+        # SIGWINCH to the foreground process group. Do both explicitly since
+        # PtySession starts the child in its own session without a controlling
+        # terminal.
+        try:
+            os.killpg(self.process.pid, signal.SIGWINCH)
+        except ProcessLookupError:
+            pass
+        self._drain(settle)
 
     def __enter__(self) -> PtySession:
         return self
@@ -598,6 +641,109 @@ def scenario_mock_120x40(binary: Path, root: Path) -> str:
     return "every primary view renders without panic at 120x40"
 
 
+def scenario_mid_session_resize(binary: Path, root: Path) -> str:
+    home = root / "home-resize"
+    home.mkdir()
+    with PtySession(binary, ["--mock"], 80, 24, home) as session:
+        session.wait_for(
+            lambda t: "press any key" in t and "molt · v3 · mock" in t,
+            "startup before resize",
+        )
+        session.send(b"\t")
+        text = session.wait_for(
+            lambda t: "CHAT · demo-6" in t and "press any key" not in t,
+            "Chat at 80x24 before resize",
+        )
+        lines = session.screen.lines()
+        if len(lines) != 24 or len(lines[0]) != 80:
+            raise AcceptanceError(
+                f"expected an 80x24 grid before resize, got {len(lines[0])}x{len(lines)}\n"
+                f"{session.diagnostics()}"
+            )
+        require(["SESSIONS", "│┌ CHAT · demo-6"], lines[3], "80x24 Chat layout")
+
+        session.resize(120, 40)
+
+        def chat_120(visible: str) -> bool:
+            rows = visible.splitlines()
+            return (
+                len(rows) == 40
+                and len(rows[0]) == 120
+                and "│┌ CHAT · demo-6" in rows[3]
+                and rows[3].index("│┌ CHAT · demo-6") == 27
+            )
+
+        text = session.wait_for(chat_120, "resize 80x24 -> 120x40 Chat")
+        require(["CHAT", "SESSIONS", "│┌ CHAT · demo-6"], text, "120x40 Chat after resize")
+
+        session.send(b"\t")
+        text = session.wait_for(
+            lambda t: "TREE · demo-6" in t and "NODE n1" in t,
+            "120x40 Tab -> Tree after resize",
+        )
+        require(["TREE", "NODE"], text, "Tree after resize")
+
+        session.send(b"\t")
+        text = session.wait_for(
+            lambda t: "SETTINGS · fast-edit" in t and "CONFIG DAG" in t,
+            "120x40 Tab -> Settings after resize",
+        )
+        require(["SETTINGS", "CONFIG DAG"], text, "Settings after resize")
+
+        session.send(b"\t")
+        text = session.wait_for(
+            lambda t: "DIFF · 3 hunks" in t and "2 files · 3 hunks · unified" in t,
+            "120x40 Tab -> Diff after resize",
+        )
+        session.send(b"s")
+        text = session.wait_for(
+            lambda t: "2 files · 3 hunks · split" in t,
+            "120x40 Diff split layout",
+        )
+        require(["DIFF", "2 files · 3 hunks · split"], text, "split Diff at 120x40")
+
+        session.resize(80, 24)
+
+        def diff_80(visible: str) -> bool:
+            rows = visible.splitlines()
+            return (
+                len(rows) == 24
+                and len(rows[0]) == 80
+                and "2 files · 3 hunks · unified" in visible
+                and "│┌ DIFF · 3 hunks" in rows[3]
+                and rows[3].index("│┌ DIFF · 3 hunks") == 19
+            )
+
+        text = session.wait_for(diff_80, "resize 120x40 -> 80x24 Diff")
+        require(
+            ["DIFF", "2 files · 3 hunks · unified"],
+            text,
+            "unified Diff after shrink",
+        )
+
+        session.send(b"s")
+        text = session.wait_for(
+            lambda t: "split needs a terminal ≥120 wide (current 80)" in t,
+            "80x24 split rejection after shrink",
+        )
+        require(
+            ["split needs a terminal ≥120 wide (current 80)"],
+            text,
+            "80x24 split rejection status",
+        )
+
+        session.send(b"\t")
+        text = session.wait_for(
+            lambda t: "CHAT · demo-6" in t and "DIFF · 3 hunks" not in t,
+            "80x24 Tab -> Chat after shrink",
+        )
+        require(["CHAT", "SESSIONS"], text, "Chat after shrink")
+
+        session.send(b"\x11")
+        assert_clean_exit(session, "mid-session resize")
+    return "mid-session 80x24 <-> 120x40 resize re-flows Chat/Diff and keeps keys working"
+
+
 def scenario_terminal_rejections(binary: Path, root: Path) -> str:
     home = root / "home-term-dumb"
     home.mkdir()
@@ -626,8 +772,7 @@ def scenario_terminal_rejections(binary: Path, root: Path) -> str:
         completed = subprocess.run(
             [str(binary), "--mock"],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             env=child_env(home, "xterm-256color"),
             timeout=DEFAULT_TIMEOUT,
             check=False,
@@ -813,10 +958,186 @@ def scenario_live_mode(binary: Path, root: Path) -> str:
     return "live mode hides mock panels and labels sidebar demo data"
 
 
+def launcher_env(tui_binary: Path) -> dict[str, str]:
+    # Pin the checkout's Python sources so a venv/router launcher executes the
+    # branch's launcher code while still using its own interpreter. Point the
+    # launcher at the exact TUI binary under test.
+    return {
+        "MOLT_TUI_BIN": str(tui_binary),
+        "PYTHONPATH": str(REPO_ROOT),
+    }
+
+
+def scenario_launcher_mock(molt_bin: Path, binary: Path, root: Path) -> str:
+    home = root / "home-launcher-mock"
+    home.mkdir()
+    env = launcher_env(binary)
+    with PtySession(
+        molt_bin, ["tui", "--mock"], 80, 24, home, env_extra=env
+    ) as session:
+        text = session.wait_for(
+            lambda t: "press any key" in t and "molt · v3 · mock" in t,
+            "molt tui --mock startup splash",
+        )
+        require(
+            ["molt · v3 · mock", "MOLT", "press any key", "Ctrl+Q quits"],
+            text,
+            "molt tui startup splash",
+        )
+        raw = bytes(session.raw)
+        require_bytes(
+            [b"\x1b[?1049h", b"\x1b[?25l"], raw, "molt tui alt-screen entry"
+        )
+
+        steps = [
+            (b"\t", "CHAT · demo-6", ["CHAT", "SESSIONS", "demo-6", "type to compose"]),
+            (b"\t", "TREE · demo-6", ["TREE", "NODE", "auto/config-B"]),
+            (b"\t", "SETTINGS · fast-edit", ["SETTINGS", "CONFIG DAG", "fast-edit"]),
+            (b"\t", "DIFF · 3 hunks", ["DIFF", "+++", "@@"]),
+            (b"\t", "CHAT · demo-6", ["CHAT", "SESSIONS"]),
+        ]
+        for key, ready, markers in steps:
+            session.send(key)
+            text = session.wait_for(
+                lambda visible, marker=ready: marker in visible
+                and "press any key" not in visible,
+                f"molt tui wait for {ready!r}",
+            )
+            require(markers, text, f"molt tui {ready!r}")
+
+        session.send(b"\x11")
+        assert_clean_exit(session, "molt tui --mock")
+    return "molt tui --mock starts TUI, Tab cycles views, Ctrl+Q exits 0"
+
+
+def scenario_launcher_live_offline(molt_bin: Path, binary: Path, root: Path) -> str:
+    home = root / "home-launcher-live"
+    home.mkdir()
+    env = launcher_env(binary)
+    args = ["tui", "--base-url", "http://127.0.0.1:9"]
+    with PtySession(molt_bin, args, 80, 24, home, env_extra=env) as session:
+        text = session.wait_for(
+            lambda t: "live chat · demo panels unavailable" in t and "CHAT · " in t,
+            "molt tui live initial Chat",
+            timeout=8.0,
+        )
+        require(
+            [
+                "molt · v3 · live chat · demo panels unavailable",
+                "provider unavailable · set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER",
+                "provider unavailable: set DEEPSEEK_API_KEY or MOLT_API_KEY",
+            ],
+            text,
+            "molt tui live Chat",
+        )
+        forbid(
+            ["v3 · mock", "press any key", "CHAT · demo-6"],
+            text,
+            "molt tui live must not reuse mock startup or sessions",
+        )
+
+        steps = [
+            (
+                b"\t",
+                "TREE · unavailable",
+                ["UNAVAILABLE · TREE", "CONFIG · demo only"],
+            ),
+            (
+                b"\t",
+                "SETTINGS · provider unavailable",
+                ["PROVIDER · read-only", "status     unavailable", "CONFIG · demo only"],
+            ),
+            (b"\t", "DIFF · unavailable", ["UNAVAILABLE · DIFF", "CONFIG · demo only"]),
+            (
+                b"\t",
+                "live chat · demo panels unavailable",
+                ["CHAT · ", "SESSIONS"],
+            ),
+        ]
+        for key, ready, markers in steps:
+            session.send(key)
+            text = session.wait_for(
+                lambda visible, marker=ready: marker in visible,
+                f"molt tui live wait for {ready!r}",
+            )
+            require(markers, text, f"molt tui live {ready!r}")
+
+        session.send(b"\x11")
+        assert_clean_exit(session, "molt tui live offline")
+    return "molt tui starts live TUI offline, Tab cycles unavailable views, Ctrl+Q exits 0"
+
+
+def scenario_launcher_terminal_rejections(
+    molt_bin: Path, binary: Path, root: Path
+) -> str:
+    env = launcher_env(binary)
+    home = root / "home-launcher-term-dumb"
+    home.mkdir()
+    with PtySession(
+        molt_bin, ["tui"], 80, 24, home, term="dumb", env_extra=env
+    ) as session:
+        code = session.wait_exit(DEFAULT_TIMEOUT)
+        raw = bytes(session.raw)
+        if code != 0:
+            raise AcceptanceError(
+                f"molt tui TERM=dumb exit code {code}\n{session.diagnostics()}"
+            )
+        message = raw.decode("utf-8", "replace")
+        require(
+            ["TERM=dumb", "use a real terminal or --selftest"],
+            message,
+            "molt tui TERM=dumb message",
+        )
+        forbid_bytes(
+            [b"\x1b[", b"panicked at", b"Traceback (most recent call last)"],
+            raw,
+            "molt tui TERM=dumb must not enter raw mode or crash",
+        )
+
+    home = root / "home-launcher-non-tty"
+    home.mkdir()
+    run_env = child_env(home, "xterm-256color")
+    run_env.update(env)
+    try:
+        completed = subprocess.run(
+            [str(molt_bin), "tui"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=run_env,
+            cwd=REPO_ROOT,
+            timeout=DEFAULT_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise AcceptanceError(
+            "molt tui non-TTY run did not exit within the timeout"
+        ) from None
+    if completed.returncode != 0:
+        raise AcceptanceError(
+            f"molt tui non-TTY exit code {completed.returncode}: {completed.stderr!r}"
+        )
+    combined = completed.stdout + completed.stderr
+    require(
+        ["requires a TTY", "use --selftest"],
+        combined.decode("utf-8", "replace"),
+        "molt tui non-TTY message",
+    )
+    forbid_bytes(
+        [b"\x1b[", b"panicked at", b"Traceback (most recent call last)"],
+        combined,
+        "molt tui non-TTY must not enter raw mode or crash",
+    )
+    return "molt tui TERM=dumb and non-TTY print clear messages and exit without raw mode"
+
+
+def is_executable(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
 def build_or_resolve_binary(args: argparse.Namespace) -> Path:
     if args.bin:
         binary = Path(args.bin).resolve()
-        if not binary.is_file() or not os.access(binary, os.X_OK):
+        if not is_executable(binary):
             raise SystemExit(f"molt-tui binary is not executable: {binary}")
         return binary
     if not args.no_build:
@@ -833,11 +1154,48 @@ def build_or_resolve_binary(args: argparse.Namespace) -> Path:
         if completed.returncode != 0:
             sys.stderr.write(completed.stdout)
             raise SystemExit(f"build failed with exit code {completed.returncode}")
-    if not DEFAULT_BIN.is_file():
+    if not is_executable(DEFAULT_BIN):
         raise SystemExit(
             f"molt-tui binary not found at {DEFAULT_BIN}; run cargo build -p molt-tui --offline"
         )
     return DEFAULT_BIN
+
+
+def resolve_launcher(args: argparse.Namespace) -> Path:
+    raw = args.molt_bin or os.environ.get("MOLT_BIN")
+    if raw:
+        path = Path(raw).expanduser().resolve()
+        if not is_executable(path):
+            raise SystemExit(f"molt launcher is not executable: {path}")
+        return path
+
+    candidates = [REPO_ROOT / ".venv" / "bin" / "molt"]
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "worktree", "list", "--porcelain"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        completed = None
+    if completed is not None and completed.returncode == 0:
+        for line in completed.stdout.splitlines():
+            if line.startswith("worktree "):
+                main = Path(line.removeprefix("worktree "))
+                candidates.append(main / ".venv" / "bin" / "molt")
+                break
+
+    for candidate in candidates:
+        if is_executable(candidate):
+            return candidate.resolve()
+    checked = ", ".join(str(candidate) for candidate in candidates)
+    raise SystemExit(
+        "molt launcher not found; pass --molt-bin PATH or set MOLT_BIN "
+        f"(checked {checked})"
+    )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -845,6 +1203,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--bin",
         help="explicit molt-tui binary path (skips the offline cargo build)",
+    )
+    parser.add_argument(
+        "--molt-bin",
+        help=(
+            "explicit molt CLI launcher path for `molt tui` checks "
+            "(default: MOLT_BIN, repo .venv, or main worktree .venv)"
+        ),
     )
     parser.add_argument(
         "--no-build",
@@ -857,18 +1222,37 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     binary = build_or_resolve_binary(args)
+    molt_bin = resolve_launcher(args)
+    print(f"molt-tui binary: {binary}", flush=True)
+    print(f"molt launcher: {molt_bin}", flush=True)
     scenarios = [
-        ("mock-80x24-startup-tabs-help-quit", scenario_mock_80x24),
-        ("mock-120x40-render", scenario_mock_120x40),
-        ("term-dumb-and-non-tty", scenario_terminal_rejections),
-        ("live-mode-hides-mock-as-real", scenario_live_mode),
+        (
+            "mock-80x24-startup-tabs-help-quit",
+            lambda root: scenario_mock_80x24(binary, root),
+        ),
+        ("mock-120x40-render", lambda root: scenario_mock_120x40(binary, root)),
+        ("mid-session-resize", lambda root: scenario_mid_session_resize(binary, root)),
+        ("term-dumb-and-non-tty", lambda root: scenario_terminal_rejections(binary, root)),
+        ("live-mode-hides-mock-as-real", lambda root: scenario_live_mode(binary, root)),
+        (
+            "launcher-molt-tui-mock",
+            lambda root: scenario_launcher_mock(molt_bin, binary, root),
+        ),
+        (
+            "launcher-molt-tui-live-offline",
+            lambda root: scenario_launcher_live_offline(molt_bin, binary, root),
+        ),
+        (
+            "launcher-term-dumb-and-non-tty",
+            lambda root: scenario_launcher_terminal_rejections(molt_bin, binary, root),
+        ),
     ]
     failures = 0
     with tempfile.TemporaryDirectory(prefix="molt-tui-pty-") as temp:
         root = Path(temp)
         for name, scenario in scenarios:
             try:
-                detail = scenario(binary, root)
+                detail = scenario(root)
             except AcceptanceError as error:
                 failures += 1
                 print(f"[FAIL] {name}: {error}", flush=True)

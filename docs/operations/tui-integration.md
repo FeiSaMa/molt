@@ -66,3 +66,12 @@ Live 模式下的 Settings 面板只展示 TUI 已解析的 provider 配置，�
 - provider 未解析时显式显示 `status unavailable` 与脱敏原因（例如 `set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER`），不展示 mock model/endpoint。
 - 连接 `--version-workspace` 时，本地 workspace 的 state、generation 与 active snapshot 在单独的 `WORKSPACE` 区域展示；未连接时显式显示未连接。
 - config DAG、config diff、routing、apply 在 Live 下不可用：面板逐项说明，按键（`j/k`、`d`、`r`、`a`、`Enter`）明确拒绝且不切换面板、不改动 Mock 状态，也不声称写入。`Tab` 导航与 `--mock` 的完整演示行为保持不变。
+
+## 真实 PTY 与入口验收
+
+`scripts/tui_pty_acceptance.py` 在真实伪终端中验收交互终端，同时覆盖直接启动 `target/debug/molt-tui` 和经由 `molt tui` 入口启动两种路径。
+
+- 脚本默认离线构建 `molt-tui`，并按 `--molt-bin` / `MOLT_BIN`、当前工作树 `.venv/bin/molt`、主工作树 `.venv/bin/molt` 的顺序发现 `molt` 入口。可显式指向路由环境，例如 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/tui_pty_acceptance.py --molt-bin /path/to/router/.venv/bin/molt`。`--bin` 指定已有 `molt-tui`，`--no-build` 复用已构建的 `target/debug/molt-tui`。
+- 子进程使用临时 `HOME` / XDG 目录、`PYTHONDONTWRITEBYTECODE=1`、无 API 凭据和关闭的 loopback endpoint；`molt tui` 场景通过 `MOLT_TUI_BIN` 指向受测二进制，并把 `PYTHONPATH` 固定到当前 checkout（仍使用入口所在 Python 解释器）。运行结束后删除全部临时状态。
+- 覆盖 80x24 与 120x40 启动、Tab 循环 `Chat -> Tree -> Settings -> Diff -> Chat`、帮助开关、Ctrl+Q 恢复终端并以 0 退出、`TERM=dumb` 和非 TTY 的明确提示且不进入 raw/alt-screen、Live 离线模式不把 mock 展示为真实状态，以及运行中 `TIOCSWINSZ` 在 80x24 与 120x40 之间调整大小（Chat 侧栏重排、Diff split 要求 ≥120、缩回后恢复 unified）。
+- 当前限制：该脚本是独立验收入口，不随 `cargo test` 自动运行；PTY 场景不调用真实模型或网络。入口覆盖依赖项目 Python 环境或显式 `--molt-bin`，不替代候选包的安装验收。
