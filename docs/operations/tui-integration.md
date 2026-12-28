@@ -91,6 +91,7 @@ Live 模式下的 Settings 面板只展示 TUI 已解析的 provider 配置，�
 
 - 入口解析顺序为 `--molt-bin PATH`、`MOLT_BIN`、当前工作树 `.venv/bin/molt`、主工作树 `.venv/bin/molt`。工作树缺少本地 `.venv` 时，脚本会自动使用主工作树或 router 环境的 launcher，例如 `scripts/tui_gate.sh --molt-bin /path/to/router/.venv/bin/molt`。
 - Python 解释器解析顺序为 `PYTHON_BIN`、当前工作树 `.venv/bin/python`、主工作树 `.venv/bin/python`、`python3`。脚本固定 `PYTHONPATH` 指向当前 checkout，使其他工作树或 router 的 launcher 也执行当前分支的 Python 代码。
+- `scripts/tui_acceptance.py` 当前运行 14 个合成场景，覆盖最小验收矩阵、只读 state/workspace 与不可读 broker lock、非私有导出父目录与只读临时根下的 TUI 导出拒绝、冲突后 draft 保留与刷新重试，以及 audit 在 digest 不可用/生成失败时仍保留原始记录、确定性 digest 可用后的展示。
 - 所有 cargo 步骤离线运行。PTY 的 Live 场景移除模型凭据并把 endpoint 指向关闭的 loopback 端口，验收矩阵使用临时合成工作区与临时 fault-injection kernel，不调用真实模型、外部网络或正式用户服务。
 - 每次运行在 `/tmp/molt-tui-gate.*` 创建私有 `TMPDIR`，退出时删除；两个验收脚本各自清理临时状态，脚本在退出前检查门禁临时目录是否残留并计入失败。
 - CI 的 `kernel` 作业在 `uv sync` 之后运行 `bash scripts/tui_gate.sh`，作为 TUI 回归门禁步骤。该入口不修改、不替代正式 C1 门禁与 C1 证据，也不替代候选包在仓库外的安装验收。
