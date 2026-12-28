@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use molt_tui::version_workspace::{FileRecoveryOutcome, VersionWorkspace};
+use molt_tui::version_workspace::{FileRecoveryOutcome, LiveDiffStatus, VersionWorkspace};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 const KERNEL_READY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -351,6 +351,77 @@ fn wait_kernel_ready(ctx: &Ctx, workspace: &Path, kernel: &mut Kernel) -> Result
 
 fn connect_tui(ctx: &Ctx, workspace: &Path) -> Result<VersionWorkspace, String> {
     VersionWorkspace::connect(ctx.molt.clone(), workspace).map_err(|error| format!("{error:#}"))
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("set mode {mode:o} on {}: {error}", path.display()))
+}
+
+struct TempDirOverride {
+    previous: Option<std::ffi::OsString>,
+}
+
+impl TempDirOverride {
+    fn install(path: &Path) -> Self {
+        let previous = env::var_os("TMPDIR");
+        env::set_var("TMPDIR", path);
+        Self { previous }
+    }
+}
+
+impl Drop for TempDirOverride {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(value) => env::set_var("TMPDIR", value),
+            None => env::remove_var("TMPDIR"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkspaceBaseline {
+    generation: u64,
+    active: String,
+    main_head: String,
+    last_event: String,
+    history_len: usize,
+}
+
+fn workspace_baseline(ctx: &Ctx, workspace: &Path) -> Result<WorkspaceBaseline, ScenarioError> {
+    let status = cli_json(ctx, workspace, &["status".to_owned()])?;
+    let history = cli_json(ctx, workspace, &["history".to_owned()])?;
+    ensure!(
+        status["pending_request"].is_null(),
+        "baseline unexpectedly has a pending request: {status}"
+    );
+    Ok(WorkspaceBaseline {
+        generation: pointer_u64(&status, "/generation")?,
+        active: pointer_str(&status, "/active")?.to_owned(),
+        main_head: pointer_str(&status, "/branches/main")?.to_owned(),
+        last_event: pointer_str(&status, "/last_event")?.to_owned(),
+        history_len: history.as_array().map(Vec::len).unwrap_or(0),
+    })
+}
+
+fn assert_workspace_unchanged(
+    ctx: &Ctx,
+    workspace: &Path,
+    expected: &WorkspaceBaseline,
+    context: &str,
+) -> Result<(), ScenarioError> {
+    let status = cli_json(ctx, workspace, &["status".to_owned()])?;
+    let history = cli_json(ctx, workspace, &["history".to_owned()])?;
+    ensure!(
+        status["pending_request"].is_null()
+            && pointer_u64(&status, "/generation")? == expected.generation
+            && pointer_str(&status, "/active")? == expected.active
+            && pointer_str(&status, "/branches/main")? == expected.main_head
+            && pointer_str(&status, "/last_event")? == expected.last_event
+            && history.as_array().map(Vec::len).unwrap_or(0) == expected.history_len,
+        "{context} changed workspace state: status {status} history {history}"
+    );
+    Ok(())
 }
 
 fn write_edit(root: &Path, name: &str, config: &str, tool: &str) -> Result<PathBuf, String> {
@@ -1096,8 +1167,70 @@ fn scenario_conflict_stale(ctx: &Ctx) -> ScenarioResult {
             && pointer_str(&status_after, "/branches/main")? == pointer_str(&third, "/snapshot")?,
         "stale TUI recovery wrote state: {status_after}"
     );
+    let baseline_after_third = workspace_baseline(ctx, &workspace)?;
+    let conflict_draft = "{\"reply_format\":\"plain\",\"prefix\":\"kept-draft: \"}".to_owned();
+    tui.draft = conflict_draft.clone();
+    tui.editing = true;
+    let save_error = match tui.commit_synthetic() {
+        Ok(()) => {
+            return Err(ScenarioError::Failed(
+                "stale TUI save unexpectedly committed".into(),
+            ))
+        }
+        Err(error) => format!("{error:#}"),
+    };
+    ensure!(
+        save_error.to_ascii_lowercase().contains("stale") && save_error.contains("generation"),
+        "stale TUI save error did not show the conflict: {save_error}"
+    );
+    ensure!(
+        tui.draft == conflict_draft && tui.editing && tui.last_save_receipt.is_none(),
+        "stale TUI save did not preserve draft/editing or keep receipt empty"
+    );
+    assert_workspace_unchanged(ctx, &workspace, &baseline_after_third, "stale TUI save")?;
+    tui.refresh()?;
+    ensure!(
+        tui.generation == baseline_after_third.generation
+            && tui.draft == conflict_draft
+            && tui.editing,
+        "TUI refresh after conflict lost draft or baseline: gen {} editing {}",
+        tui.generation,
+        tui.editing
+    );
+    tui.commit_synthetic()?;
+    let receipt = tui
+        .last_save_receipt
+        .as_ref()
+        .ok_or_else(|| ScenarioError::Failed("retry save omitted receipt".into()))?;
+    ensure!(
+        receipt.generation == baseline_after_third.generation + 1
+            && receipt.snapshot != snapshot_two
+            && !receipt.event.is_empty()
+            && !receipt.request_id.is_empty(),
+        "retry save after conflict receipt unexpected: {:?}",
+        receipt
+    );
+    let status_final = cli_json(ctx, &workspace, &["status".to_owned()])?;
+    ensure!(
+        pointer_u64(&status_final, "/generation")? == receipt.generation
+            && pointer_str(&status_final, "/active")? == receipt.snapshot
+            && pointer_str(&status_final, "/branches/main")? == receipt.snapshot
+            && pointer_str(&status_final, "/last_event")? == receipt.event
+            && status_final["pending_request"].is_null(),
+        "retry save after conflict did not update workspace: {status_final}"
+    );
+    let history_after = cli_json(ctx, &workspace, &["history".to_owned()])?;
+    let events = history_after
+        .as_array()
+        .ok_or_else(|| ScenarioError::Failed("conflict history is not an array".into()))?;
+    ensure!(
+        events.len() == baseline_after_third.history_len + 1
+            && events.last().and_then(|event| event["event"].as_str())
+                == Some(receipt.event.as_str()),
+        "retry save after conflict did not append exactly one event: {history_after}"
+    );
     kernel.stop();
-    Ok("stale generation/head exited 3 with edits preserved; TUI baseline drift rejected before write".to_owned())
+    Ok("stale generation/head exited 3 with edits preserved; TUI baseline drift and stale save rejected before write, kept the draft, and committed once after refresh".to_owned())
 }
 
 fn scenario_input_integrity_refusal(ctx: &Ctx) -> ScenarioResult {
@@ -1175,6 +1308,495 @@ fn scenario_input_integrity_refusal(ctx: &Ctx) -> ScenarioResult {
     );
     kernel.stop();
     Ok("incompatible echo commit and traversal manifest refused with exit 2 without changing generation".to_owned())
+}
+
+fn scenario_state_permission_refusal(ctx: &Ctx) -> ScenarioResult {
+    let workspace = ctx.root.join("ws-perm-state");
+    init_workspace(ctx, &workspace, &ctx.kernel)?;
+    let mut kernel = start_kernel(ctx, &workspace, &ctx.kernel, &[], "perm-state")?;
+    let tool = "{\"tool\":\"echo\",\"output_format\":\"config\"}\n";
+    let edit_one = write_edit(
+        &ctx.root,
+        "e-perm-1",
+        "{\"reply_format\":\"plain\",\"prefix\":\"perm-one: \"}\n",
+        tool,
+    )?;
+    let first = commit_files(
+        ctx,
+        &workspace,
+        &edit_one,
+        0,
+        None,
+        "permission base commit",
+    )?;
+    let snapshot_one = pointer_str(&first, "/snapshot")?.to_owned();
+    let baseline = workspace_baseline(ctx, &workspace)?;
+    let mut tui = connect_tui(ctx, &workspace)?;
+    let state_dir = workspace.join("state");
+    let lock_path = workspace.join("broker.lock");
+
+    // Read-only kernel state directory: TUI save and CLI commit are refused
+    // before any state mutation and the TUI draft remains editable.
+    set_mode(&state_dir, 0o500)?;
+    let draft = "{\"reply_format\":\"plain\",\"prefix\":\"perm-draft: \"}".to_owned();
+    tui.draft = draft.clone();
+    tui.editing = true;
+    let save_error = match tui.commit_synthetic() {
+        Ok(()) => {
+            return Err(ScenarioError::Failed(
+                "TUI save succeeded with a read-only state directory".into(),
+            ))
+        }
+        Err(error) => format!("{error:#}"),
+    };
+    ensure!(
+        save_error.contains("permission_denied") && save_error.contains("Permission denied"),
+        "read-only state TUI save error did not explain permission refusal: {save_error}"
+    );
+    ensure!(
+        tui.draft == draft && tui.editing && tui.last_save_receipt.is_none(),
+        "read-only state TUI save did not preserve draft/editing or clear receipt"
+    );
+    let blocked_state_edit = write_edit(
+        &ctx.root,
+        "e-perm-blocked-state",
+        "{\"reply_format\":\"plain\",\"prefix\":\"perm-blocked-state: \"}\n",
+        tool,
+    )?;
+    let blocked_state_before = fs::read_to_string(blocked_state_edit.join("config.json"))
+        .map_err(|error| format!("read blocked candidate: {error}"))?;
+    let blocked_state = cli_output(
+        ctx,
+        &workspace,
+        &commit_files_arguments(
+            &blocked_state_edit,
+            1,
+            Some(&snapshot_one),
+            "blocked by read-only state",
+        ),
+    )?;
+    let blocked_state_stderr = String::from_utf8_lossy(&blocked_state.stderr).to_string();
+    ensure!(
+        blocked_state.status.code() == Some(1)
+            && blocked_state_stderr.contains("permission_denied")
+            && blocked_state_stderr.contains("Permission denied"),
+        "read-only state commit exit {:?}: {blocked_state_stderr}",
+        blocked_state.status.code()
+    );
+    ensure!(
+        fs::read_to_string(blocked_state_edit.join("config.json"))
+            .map_err(|error| format!("read blocked candidate: {error}"))?
+            == blocked_state_before,
+        "read-only state refusal changed candidate edit content"
+    );
+    set_mode(&state_dir, 0o700)?;
+    assert_workspace_unchanged(ctx, &workspace, &baseline, "read-only state")?;
+
+    // Read-only workspace directory: broker persistence fails with EACCES and
+    // leaves committed state unchanged.
+    set_mode(&workspace, 0o500)?;
+    let blocked_dir_edit = write_edit(
+        &ctx.root,
+        "e-perm-blocked-dir",
+        "{\"reply_format\":\"plain\",\"prefix\":\"perm-blocked-dir: \"}\n",
+        tool,
+    )?;
+    let blocked_dir_before = fs::read_to_string(blocked_dir_edit.join("config.json"))
+        .map_err(|error| format!("read blocked candidate: {error}"))?;
+    let blocked_dir = cli_output(
+        ctx,
+        &workspace,
+        &commit_files_arguments(
+            &blocked_dir_edit,
+            1,
+            Some(&snapshot_one),
+            "blocked by read-only workspace",
+        ),
+    )?;
+    let blocked_dir_stderr = String::from_utf8_lossy(&blocked_dir.stderr).to_string();
+    ensure!(
+        blocked_dir.status.code() == Some(1)
+            && blocked_dir_stderr.contains("Permission denied")
+            && blocked_dir_stderr.contains(".broker.json.tmp-"),
+        "read-only workspace commit exit {:?}: {blocked_dir_stderr}",
+        blocked_dir.status.code()
+    );
+    ensure!(
+        fs::read_to_string(blocked_dir_edit.join("config.json"))
+            .map_err(|error| format!("read blocked candidate: {error}"))?
+            == blocked_dir_before,
+        "read-only workspace refusal changed candidate edit content"
+    );
+    set_mode(&workspace, 0o700)?;
+    assert_workspace_unchanged(ctx, &workspace, &baseline, "read-only workspace")?;
+
+    // Unreadable broker lock: even read-only commands fail explicitly.
+    set_mode(&lock_path, 0o400)?;
+    let lock_status = cli_output(ctx, &workspace, &["status".to_owned()])?;
+    let lock_stderr = String::from_utf8_lossy(&lock_status.stderr).to_string();
+    ensure!(
+        lock_status.status.code() == Some(1)
+            && lock_stderr.contains("Permission denied")
+            && lock_stderr.contains("broker.lock"),
+        "unreadable broker lock status exit {:?}: {lock_stderr}",
+        lock_status.status.code()
+    );
+    let connect_error = match connect_tui(ctx, &workspace) {
+        Ok(_) => {
+            return Err(ScenarioError::Failed(
+                "TUI connect accepted an unreadable broker lock".into(),
+            ))
+        }
+        Err(error) => error,
+    };
+    ensure!(
+        connect_error.contains("Permission denied") && connect_error.contains("broker.lock"),
+        "TUI connect error for unreadable broker lock unexpected: {connect_error}"
+    );
+    set_mode(&lock_path, 0o600)?;
+    tui.refresh()?;
+    ensure!(
+        tui.generation == baseline.generation
+            && tui.main_head.as_deref() == Some(baseline.main_head.as_str())
+            && tui.draft == draft,
+        "TUI state changed after permission refusals: gen {} main {:?}",
+        tui.generation,
+        tui.main_head
+    );
+    assert_workspace_unchanged(ctx, &workspace, &baseline, "permission refusal cleanup")?;
+    kernel.stop();
+    Ok("read-only state, read-only workspace, and unreadable broker lock refused with EACCES; draft and committed state unchanged".to_owned())
+}
+
+fn scenario_export_permission_refusal(ctx: &Ctx) -> ScenarioResult {
+    let workspace = ctx.root.join("ws-perm-export");
+    init_workspace(ctx, &workspace, &ctx.kernel)?;
+    let mut kernel = start_kernel(ctx, &workspace, &ctx.kernel, &[], "perm-export")?;
+    let tool = "{\"tool\":\"echo\",\"output_format\":\"config\"}\n";
+    let edit_one = write_edit(
+        &ctx.root,
+        "e-perm-export-1",
+        "{\"reply_format\":\"plain\",\"prefix\":\"perm-export-one: \"}\n",
+        tool,
+    )?;
+    let first = commit_files(
+        ctx,
+        &workspace,
+        &edit_one,
+        0,
+        None,
+        "export permission first commit",
+    )?;
+    let snapshot_one = pointer_str(&first, "/snapshot")?.to_owned();
+    let edit_two = write_edit(
+        &ctx.root,
+        "e-perm-export-2",
+        "{\"reply_format\":\"plain\",\"prefix\":\"perm-export-two: \"}\n",
+        tool,
+    )?;
+    let second = commit_files(
+        ctx,
+        &workspace,
+        &edit_two,
+        1,
+        Some(&snapshot_one),
+        "export permission second commit",
+    )?;
+    let snapshot_two = pointer_str(&second, "/snapshot")?.to_owned();
+    let baseline = workspace_baseline(ctx, &workspace)?;
+    let mut tui = connect_tui(ctx, &workspace)?;
+
+    // Direct CLI export refuses a non-private destination and creates nothing.
+    let ro_parent = ctx.root.join("perm-export-ro");
+    fs::create_dir(&ro_parent)
+        .map_err(|error| format!("create {}: {error}", ro_parent.display()))?;
+    set_mode(&ro_parent, 0o500)?;
+    let export = cli_output(
+        ctx,
+        &workspace,
+        &[
+            "export".to_owned(),
+            snapshot_two.clone(),
+            "--into".to_owned(),
+            ro_parent.display().to_string(),
+        ],
+    )?;
+    let export_stderr = String::from_utf8_lossy(&export.stderr).to_string();
+    ensure!(
+        export.status.code() == Some(2)
+            && export_stderr.contains("export parent must be a private directory with mode 0700"),
+        "read-only export parent exit {:?}: {export_stderr}",
+        export.status.code()
+    );
+    ensure!(
+        fs::read_dir(&ro_parent)
+            .map_err(|error| format!("read {}: {error}", ro_parent.display()))?
+            .count()
+            == 0,
+        "refused export left files in {}",
+        ro_parent.display()
+    );
+    set_mode(&ro_parent, 0o700)?;
+    assert_workspace_unchanged(ctx, &workspace, &baseline, "refused CLI export")?;
+
+    // TUI private export fails with EACCES when its temporary parent root is
+    // read-only; diff, reader, and recovery all refuse without writing.
+    let ro_tmp = ctx.root.join("perm-export-tmp");
+    fs::create_dir(&ro_tmp).map_err(|error| format!("create {}: {error}", ro_tmp.display()))?;
+    set_mode(&ro_tmp, 0o500)?;
+    tui.pin_reader()?;
+    ensure!(
+        tui.pinned_reader.as_deref() == Some(snapshot_two.as_str()),
+        "reader pin did not record active snapshot"
+    );
+    {
+        let _guard = TempDirOverride::install(&ro_tmp);
+        let diff = tui.load_diff();
+        match diff.status {
+            LiveDiffStatus::Error(detail) => ensure!(
+                detail.contains("prepare private export")
+                    && detail.to_ascii_lowercase().contains("permission denied"),
+                "TUI diff did not report export EACCES: {detail}"
+            ),
+            other => {
+                return Err(ScenarioError::Failed(format!(
+                    "TUI diff with read-only temp root returned {other:?}"
+                )))
+            }
+        }
+        ensure!(
+            diff.cleanup.is_none(),
+            "failed diff export reported cleanup: {:?}",
+            diff.cleanup
+        );
+        let read_error = match tui.read_pinned() {
+            Ok(()) => {
+                return Err(ScenarioError::Failed(
+                    "TUI reader export succeeded with read-only temp root".into(),
+                ))
+            }
+            Err(error) => format!("{error:#}"),
+        };
+        ensure!(
+            read_error
+                .to_ascii_lowercase()
+                .contains("permission denied"),
+            "TUI reader export error did not report permission refusal: {read_error}"
+        );
+        ensure!(
+            tui.reader_parent.is_none()
+                && tui.reader_snapshot.is_none()
+                && tui.reader_files.is_empty(),
+            "failed TUI reader export left reader state: parent {:?} snapshot {:?}",
+            tui.reader_parent,
+            tui.reader_snapshot
+        );
+        let report = tui.file_recovery();
+        ensure!(
+            report.outcome == FileRecoveryOutcome::Rejected
+                && report.request_id.is_none()
+                && report
+                    .lines
+                    .iter()
+                    .any(|line| line == "stage prepare export")
+                && report
+                    .lines
+                    .iter()
+                    .any(|line| line.to_ascii_lowercase().contains("permission denied")),
+            "TUI recovery with read-only temp root unexpected: {:?} {:?}",
+            report.outcome,
+            report.lines
+        );
+    }
+    set_mode(&ro_tmp, 0o700)?;
+    assert_workspace_unchanged(ctx, &workspace, &baseline, "refused TUI exports")?;
+
+    // Once the temporary root is writable again, reader and diff exports work
+    // and clean up without changing workspace state.
+    tui.read_pinned()?;
+    ensure!(
+        tui.reader_snapshot.as_deref() == Some(snapshot_two.as_str())
+            && tui.reader_preview.contains("perm-export-two"),
+        "TUI reader did not recover after permission restore: snapshot {:?} preview {:?}",
+        tui.reader_snapshot,
+        tui.reader_preview
+    );
+    let diff = tui.load_diff();
+    ensure!(
+        diff.cleanup.as_deref() == Some("private export removed")
+            && tui.retired_reader_parents.is_empty(),
+        "successful TUI diff export cleanup unexpected: {:?} retired {:?}",
+        diff.cleanup,
+        tui.retired_reader_parents
+    );
+    match diff.status {
+        LiveDiffStatus::Ready(diff) => ensure!(
+            diff.parent == snapshot_one
+                && diff.active == snapshot_two
+                && diff.files.len() == 1
+                && diff.files[0].path == "config.json"
+                && diff.hunk_count() >= 1,
+            "TUI diff after permission restore unexpected: {diff:?}"
+        ),
+        other => {
+            return Err(ScenarioError::Failed(format!(
+                "TUI diff after permission restore returned {other:?}"
+            )))
+        }
+    }
+    assert_workspace_unchanged(
+        ctx,
+        &workspace,
+        &baseline,
+        "successful read-only TUI exports",
+    )?;
+    kernel.stop();
+    Ok("CLI export to non-private parent and TUI exports under read-only temp root refused clearly; read/diff recovered without mutating workspace".to_owned())
+}
+
+fn scenario_audit_digest_fallback(ctx: &Ctx) -> ScenarioResult {
+    let workspace = ctx.root.join("ws-audit-digest");
+    init_workspace(ctx, &workspace, &ctx.kernel)?;
+    let mut kernel = start_kernel(ctx, &workspace, &ctx.kernel, &[], "audit-digest")?;
+    let tool = "{\"tool\":\"echo\",\"output_format\":\"config\"}\n";
+    let edit = write_edit(
+        &ctx.root,
+        "e-audit-digest",
+        "{\"reply_format\":\"plain\",\"prefix\":\"audit-digest: \"}\n",
+        tool,
+    )?;
+    let first = commit_files(
+        ctx,
+        &workspace,
+        &edit,
+        0,
+        None,
+        "digest fallback base commit",
+    )?;
+    let event = pointer_str(&first, "/event")?.to_owned();
+    let snapshot = pointer_str(&first, "/snapshot")?.to_owned();
+    let baseline = workspace_baseline(ctx, &workspace)?;
+    let pending = cli_json(ctx, &workspace, &["audit".to_owned(), event.clone()])?;
+    ensure!(
+        pointer_str(&pending, "/digest_status")? == "pending"
+            && pending["digests"].as_array().map(Vec::len) == Some(0)
+            && pointer_str(&pending, "/evidence/reason/text")? == "digest fallback base commit"
+            && pending["projection"]["after"]["files"]["config.json"]["sha256"].is_string(),
+        "pending audit did not keep raw evidence readable: {pending}"
+    );
+    let mut tui = connect_tui(ctx, &workspace)?;
+    tui.audit_last()?;
+    ensure!(
+        tui.detail.iter().any(|line| line == "digest pending")
+            && tui
+                .detail
+                .iter()
+                .any(|line| line == "reason digest fallback base commit")
+            && tui
+                .detail
+                .iter()
+                .any(|line| line.starts_with("after file config.json sha256:")),
+        "TUI pending audit did not show fallback evidence: {:?}",
+        tui.detail
+    );
+
+    let bad_model = ctx.root.join("not-a-model.bin");
+    fs::write(&bad_model, b"not a gguf model")
+        .map_err(|error| format!("write bad model: {error}"))?;
+    let failed = cli_output(
+        ctx,
+        &workspace,
+        &[
+            "digest".to_owned(),
+            event.clone(),
+            "--model".to_owned(),
+            bad_model.display().to_string(),
+            "--model-id".to_owned(),
+            "bad-model".to_owned(),
+        ],
+    )?;
+    let failed_stderr = String::from_utf8_lossy(&failed.stderr).to_string();
+    ensure!(
+        failed.status.code() == Some(2) && failed_stderr.contains("GGUF"),
+        "failed digest exit {:?}: {failed_stderr}",
+        failed.status.code()
+    );
+    let failed_audit = cli_json(ctx, &workspace, &["audit".to_owned(), event.clone()])?;
+    ensure!(
+        pointer_str(&failed_audit, "/digest_status")? == "pending"
+            && failed_audit["digests"].as_array().map(Vec::len) == Some(0)
+            && pointer_str(&failed_audit, "/evidence/reason/text")?
+                == "digest fallback base commit",
+        "failed digest did not leave pending audit readable: {failed_audit}"
+    );
+    assert_workspace_unchanged(ctx, &workspace, &baseline, "failed digest worker")?;
+    tui.audit_last()?;
+    ensure!(
+        tui.detail.iter().any(|line| line == "digest pending")
+            && tui
+                .detail
+                .iter()
+                .any(|line| line == "reason digest fallback base commit"),
+        "TUI audit after failed digest did not stay pending: {:?}",
+        tui.detail
+    );
+
+    let digest = cli_json(ctx, &workspace, &["digest".to_owned(), event.clone()])?;
+    ensure!(
+        pointer_str(&digest, "/digest/generator")? == "deterministic"
+            && pointer_str(&digest, "/digest/model")? == "none"
+            && pointer_str(&digest, "/digest/inputs/0")? == event
+            && pointer_u64(&digest, "/current/generation")? == baseline.generation + 1,
+        "deterministic digest response unexpected: {digest}"
+    );
+    let available = cli_json(ctx, &workspace, &["audit".to_owned(), event.clone()])?;
+    let digests = available["digests"]
+        .as_array()
+        .ok_or_else(|| ScenarioError::Failed("available audit omitted digests array".into()))?;
+    ensure!(
+        pointer_str(&available, "/digest_status")? == "available"
+            && digests.len() == 1
+            && pointer_str(&digests[0], "/generator")? == "deterministic"
+            && digests[0]["inputs"][0].as_str() == Some(event.as_str())
+            && pointer_str(&available, "/evidence/reason/text")? == "digest fallback base commit"
+            && available["projection"]["after"]["files"]["config.json"]["sha256"].is_string(),
+        "available audit lost raw evidence or digest detail: {available}"
+    );
+    let status = cli_json(ctx, &workspace, &["status".to_owned()])?;
+    ensure!(
+        pointer_u64(&status, "/generation")? == baseline.generation + 1
+            && pointer_str(&status, "/active")? == snapshot
+            && pointer_str(&status, "/branches/main")? == snapshot
+            && pointer_str(&status, "/last_event")? == event
+            && status["pending_request"].is_null(),
+        "digest publish changed pointers or event unexpectedly: {status}"
+    );
+    let history = cli_json(ctx, &workspace, &["history".to_owned()])?;
+    ensure!(
+        history.as_array().map(Vec::len) == Some(1),
+        "digest publish unexpectedly added history event: {history}"
+    );
+    tui.refresh()?;
+    tui.audit_last()?;
+    ensure!(
+        tui.generation == baseline.generation + 1
+            && tui.detail.iter().any(|line| line == "digest available")
+            && tui
+                .detail
+                .iter()
+                .any(|line| line == "reason digest fallback base commit")
+            && tui
+                .detail
+                .iter()
+                .any(|line| line.starts_with("after file config.json sha256:")),
+        "TUI audit did not show available digest with raw evidence: {:?}",
+        tui.detail
+    );
+    kernel.stop();
+    Ok(format!(
+        "audit stayed readable as digest pending when unavailable/failed and showed deterministic digest available while keeping raw event evidence (generation {})",
+        baseline.generation + 1
+    ))
 }
 
 fn scenario_rollback_fixed_reads(ctx: &Ctx) -> ScenarioResult {
@@ -1651,6 +2273,15 @@ fn tui_version_acceptance_matrix() {
         ("history_audit", scenario_history_audit),
         ("conflict_stale", scenario_conflict_stale),
         ("input_integrity_refusal", scenario_input_integrity_refusal),
+        (
+            "state_permission_refusal",
+            scenario_state_permission_refusal,
+        ),
+        (
+            "export_permission_refusal",
+            scenario_export_permission_refusal,
+        ),
+        ("audit_digest_fallback", scenario_audit_digest_fallback),
         ("rollback_fixed_reads", scenario_rollback_fixed_reads),
         (
             "unknown_pending_precommit",
