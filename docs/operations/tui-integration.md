@@ -74,4 +74,23 @@ Live 模式下的 Settings 面板只展示 TUI 已解析的 provider 配置，�
 - 脚本默认离线构建 `molt-tui`，并按 `--molt-bin` / `MOLT_BIN`、当前工作树 `.venv/bin/molt`、主工作树 `.venv/bin/molt` 的顺序发现 `molt` 入口。可显式指向路由环境，例如 `PYTHONDONTWRITEBYTECODE=1 python3 scripts/tui_pty_acceptance.py --molt-bin /path/to/router/.venv/bin/molt`。`--bin` 指定已有 `molt-tui`，`--no-build` 复用已构建的 `target/debug/molt-tui`。
 - 子进程使用临时 `HOME` / XDG 目录、`PYTHONDONTWRITEBYTECODE=1`、无 API 凭据和关闭的 loopback endpoint；`molt tui` 场景通过 `MOLT_TUI_BIN` 指向受测二进制，并把 `PYTHONPATH` 固定到当前 checkout（仍使用入口所在 Python 解释器）。运行结束后删除全部临时状态。
 - 覆盖 80x24 与 120x40 启动、Tab 循环 `Chat -> Tree -> Settings -> Diff -> Chat`、帮助开关、Ctrl+Q 恢复终端并以 0 退出、`TERM=dumb` 和非 TTY 的明确提示且不进入 raw/alt-screen、Live 离线模式不把 mock 展示为真实状态，以及运行中 `TIOCSWINSZ` 在 80x24 与 120x40 之间调整大小（Chat 侧栏重排、Diff split 要求 ≥120、缩回后恢复 unified）。
-- 当前限制：该脚本是独立验收入口，不随 `cargo test` 自动运行；PTY 场景不调用真实模型或网络。入口覆盖依赖项目 Python 环境或显式 `--molt-bin`，不替代候选包的安装验收。
+- 当前限制：该脚本不随 `cargo test` 自动运行，由 `scripts/tui_gate.sh` 和 CI 的 TUI 质量门禁步骤调用；PTY 场景不调用真实模型或网络。入口覆盖依赖项目 Python 环境或显式 `--molt-bin`，不替代候选包的安装验收。
+
+## 单一 TUI 质量门禁
+
+`scripts/tui_gate.sh` 是 TUI 变更的统一离线回归入口，从当前仓库工作树运行，并按以下顺序执行五项检查。任一项失败都会让脚本以非零退出码结束，同时继续执行其余步骤并打印汇总。
+
+| 步骤 | 命令 |
+| --- | --- |
+| 格式 | `cargo fmt --all -- --check` |
+| TUI 测试 | `cargo test -p molt-tui --offline` |
+| TUI lint | `cargo clippy -p molt-tui --all-targets --offline -- -D warnings` |
+| 真实 PTY 与 launcher | `scripts/tui_pty_acceptance.py --molt-bin <PATH>` |
+| 验收矩阵 | `scripts/tui_acceptance.py --molt-bin <PATH>` |
+
+- 入口解析顺序为 `--molt-bin PATH`、`MOLT_BIN`、当前工作树 `.venv/bin/molt`、主工作树 `.venv/bin/molt`。工作树缺少本地 `.venv` 时，脚本会自动使用主工作树或 router 环境的 launcher，例如 `scripts/tui_gate.sh --molt-bin /path/to/router/.venv/bin/molt`。
+- Python 解释器解析顺序为 `PYTHON_BIN`、当前工作树 `.venv/bin/python`、主工作树 `.venv/bin/python`、`python3`。脚本固定 `PYTHONPATH` 指向当前 checkout，使其他工作树或 router 的 launcher 也执行当前分支的 Python 代码。
+- 所有 cargo 步骤离线运行。PTY 的 Live 场景移除模型凭据并把 endpoint 指向关闭的 loopback 端口，验收矩阵使用临时合成工作区与临时 fault-injection kernel，不调用真实模型、外部网络或正式用户服务。
+- 每次运行在 `/tmp/molt-tui-gate.*` 创建私有 `TMPDIR`，退出时删除；两个验收脚本各自清理临时状态，脚本在退出前检查门禁临时目录是否残留并计入失败。
+- CI 的 `kernel` 作业在 `uv sync` 之后运行 `bash scripts/tui_gate.sh`，作为 TUI 回归门禁步骤。该入口不修改、不替代正式 C1 门禁与 C1 证据，也不替代候选包在仓库外的安装验收。
+- 全工作区 `cargo clippy --workspace --all-targets --offline -- -D warnings` 过去会在未启用 `fault-injection` 特性时报告 `crates/molt-kernel/tests/ipc_e2e.rs` 的 `wait_for_marker` 为 dead code。该 helper 仅由故障注入崩溃矩阵调用，现已加测试专用的 `cfg_attr(not(feature = "fault-injection"), allow(dead_code))`，不改变 kernel 行为。
