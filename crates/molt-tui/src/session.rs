@@ -43,6 +43,24 @@ pub struct SessionSummary {
     pub preview: String,
 }
 
+/// One stored JSONL event with its original timestamp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEvent {
+    pub role: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+/// All readable events for one session, plus malformed-line diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEvents {
+    pub id: String,
+    /// ISO-8601 UTC mtime.
+    pub modified_at: String,
+    pub events: Vec<SessionEvent>,
+    pub skipped_lines: usize,
+}
+
 /// Directory-backed store for JSONL sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStore {
@@ -170,22 +188,29 @@ impl SessionStore {
 
     /// Load a session selected from [`Self::list`].
     pub fn load_by_id(&self, id: &str) -> Result<Session> {
-        if !valid_session_id(id) {
-            anyhow::bail!("invalid session id");
-        }
+        let (path, modified) = self.verified_session_file(id)?;
+        read_session(&path, id.to_string(), modified)
+    }
 
-        let path = self.session_path(id);
-        let metadata = fs::symlink_metadata(&path)
-            .with_context(|| format!("inspect session {}", path.display()))?;
-        if !metadata.file_type().is_file() {
-            anyhow::bail!("session {} is not a regular file", path.display());
-        }
-
-        read_session(
-            &path,
-            id.to_string(),
-            metadata.modified().unwrap_or(UNIX_EPOCH),
-        )
+    /// Load every stored event for a session with its timestamp; malformed
+    /// lines are skipped and counted instead of being guessed or rewritten.
+    pub fn load_events(&self, id: &str) -> Result<SessionEvents> {
+        let (path, modified) = self.verified_session_file(id)?;
+        let (records, skipped_lines) = read_records(&path)?;
+        let events = records
+            .into_iter()
+            .map(|record| SessionEvent {
+                role: record.role,
+                content: record.content,
+                created_at: record.created_at,
+            })
+            .collect();
+        Ok(SessionEvents {
+            id: id.to_string(),
+            modified_at: format_utc(modified),
+            events,
+            skipped_lines,
+        })
     }
 
     /// List sessions newest first, with a preview of the first user message.
@@ -207,6 +232,19 @@ impl SessionStore {
 
     fn session_path(&self, id: &str) -> PathBuf {
         self.root.join(format!("{id}.jsonl"))
+    }
+
+    fn verified_session_file(&self, id: &str) -> Result<(PathBuf, SystemTime)> {
+        if !valid_session_id(id) {
+            anyhow::bail!("invalid session id");
+        }
+        let path = self.session_path(id);
+        let metadata = fs::symlink_metadata(&path)
+            .with_context(|| format!("inspect session {}", path.display()))?;
+        if !metadata.file_type().is_file() {
+            anyhow::bail!("session {} is not a regular file", path.display());
+        }
+        Ok((path, metadata.modified().unwrap_or(UNIX_EPOCH)))
     }
 
     fn session_files(&self) -> Result<Vec<(PathBuf, SystemTime)>> {
@@ -259,9 +297,26 @@ struct StoredMessage {
 }
 
 fn read_session(path: &Path, id: String, modified: SystemTime) -> Result<Session> {
+    let (records, skipped_lines) = read_records(path)?;
+    let messages = records
+        .into_iter()
+        .map(|record| ChatMessage {
+            role: record.role,
+            content: record.content,
+        })
+        .collect();
+    Ok(Session {
+        id,
+        created_at: format_utc(modified),
+        messages,
+        skipped_lines,
+    })
+}
+
+fn read_records(path: &Path) -> Result<(Vec<StoredMessage>, usize)> {
     let file = File::open(path).with_context(|| format!("open session {}", path.display()))?;
     let mut reader = BufReader::new(file);
-    let mut messages = Vec::new();
+    let mut records = Vec::new();
     let mut skipped_lines = 0_usize;
     let mut buffer = Vec::new();
 
@@ -282,20 +337,11 @@ fn read_session(path: &Path, id: String, modified: SystemTime) -> Result<Session
             continue;
         }
         match serde_json::from_str::<StoredMessage>(text) {
-            Ok(record) => messages.push(ChatMessage {
-                role: record.role,
-                content: record.content,
-            }),
+            Ok(record) => records.push(record),
             Err(_) => skipped_lines += 1,
         }
     }
-
-    Ok(Session {
-        id,
-        created_at: format_utc(modified),
-        messages,
-        skipped_lines,
-    })
+    Ok((records, skipped_lines))
 }
 
 #[cfg(unix)]
@@ -683,5 +729,44 @@ mod tests {
         assert_eq!(contents.lines().count(), 2);
         assert!(contents.lines().next().unwrap().contains("\"one\""));
         assert!(contents.lines().nth(1).unwrap().contains("\"two\""));
+    }
+
+    #[test]
+    fn load_events_returns_timestamps_and_counts_malformed_lines() {
+        let temp = TempDir::new("events");
+        let store = SessionStore::new(temp.path().join("sessions"));
+        let session = store.new_session().expect("new session");
+        store
+            .append(&session, &message("user", "hello"))
+            .expect("append user");
+        store
+            .append(&session, &message("assistant", "hi"))
+            .expect("append assistant");
+        let path = store.root().join(format!("{}.jsonl", session.id));
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open session file");
+        writeln!(file, "not json").expect("write bad line");
+
+        let events = store.load_events(&session.id).expect("load events");
+
+        assert_eq!(events.id, session.id);
+        assert_eq!(events.skipped_lines, 1);
+        assert!(!events.modified_at.is_empty());
+        assert_eq!(events.events.len(), 2);
+        assert_eq!(events.events[0].role, "user");
+        assert_eq!(events.events[0].content, "hello");
+        assert!(events.events[0].created_at.ends_with('Z'));
+        assert_eq!(events.events[1].role, "assistant");
+        assert_eq!(events.events[1].content, "hi");
+    }
+
+    #[test]
+    fn load_events_rejects_path_like_ids() {
+        let temp = TempDir::new("events-invalid-id");
+        let store = SessionStore::new(temp.path().join("sessions"));
+
+        assert!(store.load_events("../outside").is_err());
     }
 }

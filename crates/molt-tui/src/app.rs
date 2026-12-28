@@ -532,6 +532,7 @@ impl App {
                 self.usage = None;
                 self.scroll = 0;
                 self.set_status(StatusLevel::Success, "new session");
+                self.refresh_live_tree();
             }
             Err(error) => {
                 self.set_status(StatusLevel::Danger, format!("new session failed: {error}"));
@@ -603,6 +604,7 @@ impl App {
                         self.usage = None;
                         self.session_picker = None;
                         self.scroll_chat_to_bottom();
+                        self.refresh_live_tree();
                         if skipped_lines == 0 {
                             self.set_status(StatusLevel::Success, format!("loaded session {id}"));
                         } else {
@@ -722,6 +724,9 @@ impl App {
             {
                 self.refresh_live_diff();
             }
+            if self.screen == Screen::Tree && self.uses_live_session_tree() {
+                self.refresh_live_tree();
+            }
             return;
         }
         if key.code == KeyCode::Char('?') {
@@ -732,9 +737,15 @@ impl App {
             self.handle_composer_key(key);
             return;
         }
-        if self.screen == Screen::Tree && self.uses_managed_tree() {
-            self.handle_version_tree_key(key);
-            return;
+        if self.screen == Screen::Tree {
+            if self.uses_managed_tree() {
+                self.handle_version_tree_key(key);
+                return;
+            }
+            if self.uses_live_session_tree() {
+                self.handle_live_tree_key(key);
+                return;
+            }
         }
         // Live mode has no real backend for the demo-only panels. Reject the
         // action at dispatch time so a visual label alone cannot be bypassed.
@@ -792,16 +803,24 @@ impl App {
         self.version_workspace.is_some()
     }
 
+    /// Live mode without a Versions workspace reads the existing local JSONL
+    /// session store as a real, read-only tree source.
+    pub(crate) fn uses_live_session_tree(&self) -> bool {
+        self.mode == DataMode::Live && !self.uses_managed_tree() && self.store.is_some()
+    }
+
     /// The current screen when Live mode has no real backend for it. `None`
     /// means the screen is Mock (where the demo is explicit) or has a real
-    /// backend (Chat, Settings provider view, or Tree with a connected
-    /// Versions workspace).
+    /// backend (Chat, Settings provider view, Tree with a connected Versions
+    /// workspace or live JSONL session store).
     pub fn unavailable_panel(&self) -> Option<Screen> {
         if self.mode != DataMode::Live {
             return None;
         }
         match self.screen {
-            Screen::Tree if !self.uses_managed_tree() => Some(Screen::Tree),
+            Screen::Tree if !self.uses_managed_tree() && !self.uses_live_session_tree() => {
+                Some(Screen::Tree)
+            }
             Screen::Diff if self.version_workspace.is_none() => Some(Screen::Diff),
             Screen::Approval => Some(Screen::Approval),
             _ => None,
@@ -1208,6 +1227,9 @@ impl App {
             Screen::Tree if self.uses_managed_tree() => {
                 "j/k browse · PgUp/PgDn · Ctrl+V Versions · read-only"
             }
+            Screen::Tree if self.uses_live_session_tree() => {
+                "j/k · h/l fold · / search · p/Space · R refresh · read-only"
+            }
             Screen::Diff if self.mode == DataMode::Live && self.version_workspace.is_some() => {
                 "n/N hunk · s split · R reload · read-only snapshot diff"
             }
@@ -1363,6 +1385,10 @@ impl App {
             (DataMode::Live, Screen::Chat, true) => "live chat · molt connected",
             (DataMode::Live, Screen::Chat, false) => "live chat · demo panels unavailable",
             (DataMode::Live, Screen::Settings, _) => "live · settings read-only",
+            (DataMode::Live, Screen::Tree, true) => "live · version tree read-only",
+            (DataMode::Live, Screen::Tree, false) if self.uses_live_session_tree() => {
+                "live · session tree read-only"
+            }
             (DataMode::Live, _, _) => "live · demo panels unavailable",
             (DataMode::Mock, _, true) => "molt connected · mock panels",
             (DataMode::Mock, _, false) => "mock",
@@ -1638,6 +1664,9 @@ impl App {
                     .as_ref()
                     .and_then(|workspace| workspace.reader_snapshot.clone())
                     .unwrap_or_else(|| "no tree".to_owned()),
+                Screen::Tree if self.uses_live_session_tree() => {
+                    format!("live JSONL · {} sessions", self.tree.live.sessions.len())
+                }
                 Screen::Tree => self.tree_context_id(),
                 Screen::Settings if self.mode == DataMode::Live => self
                     .provider
@@ -1695,6 +1724,8 @@ impl App {
             Screen::Tree => {
                 if self.uses_managed_tree() {
                     self.render_managed_tree(frame, body);
+                } else if self.uses_live_session_tree() {
+                    self.render_live_session_tree(frame, body);
                 } else {
                     self.render_tree(frame, body);
                 }
@@ -1738,7 +1769,7 @@ impl App {
         }
         if screen == Screen::Tree {
             for line in wrap_text(
-                "start with --version-workspace for the read-only Versions tree",
+                "session store unavailable · start with --version-workspace for the read-only Versions tree",
                 width,
             ) {
                 lines.push(styled_line(line, width, self.theme.muted()));
@@ -2136,6 +2167,17 @@ impl App {
                 ));
                 lines.push(styled_line(
                     "Approval unavailable in live",
+                    inner.width,
+                    self.theme.text(),
+                ));
+            } else if self.uses_live_session_tree() {
+                lines.push(styled_line(
+                    "Tree JSONL sessions read-only; Settings provider read-only",
+                    inner.width,
+                    self.theme.text(),
+                ));
+                lines.push(styled_line(
+                    "Diff/Approval unavailable in live",
                     inner.width,
                     self.theme.text(),
                 ));

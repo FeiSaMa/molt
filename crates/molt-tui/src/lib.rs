@@ -3,8 +3,9 @@
 //! The interactive loop, layout, theme, and selftest are real. The default
 //! Chat is a live DeepSeek stream backed by JSONL sessions ([`provider`] and
 //! [`session`]); `--mock` keeps the deterministic embedded demo, and
-//! `--selftest` always renders against mock data. W-21 still leaves tools,
-//! approvals, MCP and tree rollback on mock data.
+//! `--selftest` always renders against mock data. Live Tree reads the local
+//! JSONL session store read-only; tools, approvals, MCP and tree rollback/fork
+//! still remain on mock data or explicit unavailable states.
 
 pub mod app;
 pub mod approval;
@@ -224,7 +225,8 @@ Keys:
 Screen keys:
   Chat     type to compose · Ctrl+N new · Ctrl+O sessions · a approval
            (--mock: t streams a 1.5s mock turn)
-  Tree     j/k move · h/l fold · f fork · r rollback · p pin
+  Tree     live: JSONL sessions read-only · j/k · h/l · / · R refresh
+           --mock: j/k move · h/l fold · f fork · r rollback · p pin
            Space mark · / search
   Settings j/k select · a apply · d diff · r routing · Enter detail
   Diff     n/N hunk · s split (>=120) · R reload in live workspace (read-only)

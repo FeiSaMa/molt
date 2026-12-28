@@ -633,6 +633,190 @@ fn live_tree_without_a_workspace_hides_demo_nodes_and_blocks_mock_actions() {
     assert!(!text.contains("f fork"), "{text}");
 }
 
+fn temp_session_store(label: &str) -> (std::path::PathBuf, molt_tui::session::SessionStore) {
+    let directory = std::env::temp_dir().join(format!(
+        "molt-tui-live-tree-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&directory).expect("create temp session root");
+    let store = molt_tui::session::SessionStore::new(directory.join("sessions"));
+    (directory, store)
+}
+
+fn append_message(
+    store: &molt_tui::session::SessionStore,
+    session: &molt_tui::session::Session,
+    role: &str,
+    content: &str,
+) {
+    store
+        .append(
+            session,
+            &molt_tui::provider::ChatMessage {
+                role: role.to_owned(),
+                content: content.to_owned(),
+            },
+        )
+        .expect("append session message");
+}
+
+fn live_tree_app(store: molt_tui::session::SessionStore) -> App {
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Tree);
+    application.mode = DataMode::Live;
+    application.store = Some(store);
+    application.refresh_live_tree();
+    application
+}
+
+#[test]
+fn live_tree_shows_real_jsonl_sessions_and_events_without_mock_content() {
+    let (directory, store) = temp_session_store("real");
+    let session_a = store.new_session().expect("session a");
+    append_message(&store, &session_a, "user", "alpha prompt");
+    append_message(&store, &session_a, "assistant", "alpha answer");
+    let session_b = store.new_session().expect("session b");
+    append_message(&store, &session_b, "user", "beta prompt");
+
+    let summaries = store.list().expect("list sessions");
+    assert_eq!(summaries.len(), 2);
+    let newest_id = summaries[0].id.clone();
+    let newest_preview = summaries[0].preview.clone();
+    let newest_content = if newest_id == session_a.id {
+        "alpha prompt"
+    } else {
+        "beta prompt"
+    };
+    let newest_events = store.load_events(&newest_id).expect("load newest events");
+    let first_time = newest_events.events[0].created_at.clone();
+    let expected_rows = 2 + newest_events.events.len();
+
+    let mut application = live_tree_app(store.clone());
+    assert!(application.unavailable_panel().is_none());
+    assert_eq!(application.live_tree_rows().len(), expected_rows);
+
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains("live · session tree read-only"), "{text}");
+    assert!(text.contains("LIVE JSONL · 2 sessions"), "{text}");
+    assert!(text.contains("TREE · live JSONL · 2 sessions"), "{text}");
+    assert!(text.contains(&session_a.id), "{text}");
+    assert!(text.contains(&session_b.id), "{text}");
+    assert!(text.contains(newest_preview.as_str()), "{text}");
+    assert!(text.contains(newest_content), "{text}");
+    for mock_marker in ["demo-6", "auto/config-B", "NODE n", "fork from"] {
+        assert!(!text.contains(mock_marker), "{text}");
+    }
+    let narrow = render(&application, 80, 24).join("\n");
+    assert!(narrow.contains("live · session tree read-only"), "{narrow}");
+    assert!(narrow.contains("LIVE JSONL · 2 sessions"), "{narrow}");
+
+    // j moves from the session header to its first real JSONL event.
+    press(&mut application, KeyCode::Char('j'));
+    let event_text = render(&application, 120, 40).join("\n");
+    assert!(event_text.contains("EVENT #1 · user"), "{event_text}");
+    assert!(event_text.contains(newest_content), "{event_text}");
+    assert!(event_text.contains(&first_time), "{event_text}");
+    assert!(
+        event_text.contains("read-only · JSONL event"),
+        "{event_text}"
+    );
+
+    // Local view-only marks work on real events without touching mock state.
+    let mock_sessions = application.mock.sessions.len();
+    press(&mut application, KeyCode::Char('p'));
+    assert_eq!(application.tree.pinned.len(), 1);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("pinned")));
+    press(&mut application, KeyCode::Char(' '));
+    assert_eq!(application.tree.marks.len(), 1);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("marked")));
+    let marked = render(&application, 120, 40).join("\n");
+    assert!(marked.contains("*pin"), "{marked}");
+    assert!(marked.contains('✓'), "{marked}");
+
+    // Fork and rollback are real-backend gaps and must not mutate mock state.
+    press(&mut application, KeyCode::Char('r'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("rollback unavailable")));
+    press(&mut application, KeyCode::Char('f'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("fork unavailable")));
+    assert_eq!(application.mock.sessions.len(), mock_sessions);
+    assert!(application.tree.rollback.is_none());
+
+    // Search filters real sessions/events and Esc restores the full tree.
+    press(&mut application, KeyCode::Char('/'));
+    assert!(application.tree.live.search_input);
+    for character in "alpha answer".chars() {
+        press(&mut application, KeyCode::Char(character));
+    }
+    let filtered = application.live_tree_rows();
+    assert!(!filtered.is_empty(), "search should match a real event");
+    for row in &filtered {
+        let session = &application.tree.live.sessions[row.session];
+        assert_eq!(session.id, session_a.id);
+    }
+    let filtered_text = render(&application, 80, 24).join("\n");
+    assert!(
+        filtered_text.contains("search: alpha answer"),
+        "{filtered_text}"
+    );
+    press(&mut application, KeyCode::Esc);
+    assert!(!application.tree.live.search_input);
+    assert!(application.tree.live.query.is_empty());
+
+    // h/l folds preserve selection and reload real events on expand.
+    press(&mut application, KeyCode::Char('k'));
+    press(&mut application, KeyCode::Char('k'));
+    press(&mut application, KeyCode::Char('h'));
+    assert_eq!(application.live_tree_rows().len(), 2);
+    press(&mut application, KeyCode::Char('l'));
+    assert_eq!(application.live_tree_rows().len(), expected_rows);
+
+    // R re-reads disk rather than serving stale in-memory events.
+    let newest_session = if newest_id == session_a.id {
+        &session_a
+    } else {
+        &session_b
+    };
+    append_message(&store, newest_session, "assistant", "fresh disk answer");
+    press(&mut application, KeyCode::Char('R'));
+    let reloaded = render(&application, 120, 40).join("\n");
+    assert!(reloaded.contains("fresh disk answer"), "{reloaded}");
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("refreshed live JSONL")));
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn live_tree_reports_session_store_errors_without_showing_mock_data() {
+    let (directory, _store) = temp_session_store("error");
+    let bad_root = directory.join("not-a-directory");
+    std::fs::write(&bad_root, "file").expect("write file as store root");
+    let broken = molt_tui::session::SessionStore::new(&bad_root);
+
+    let application = live_tree_app(broken);
+    assert!(application.unavailable_panel().is_none());
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains("live · session tree read-only"), "{text}");
+    assert!(text.contains("SESSION STORE ERROR"), "{text}");
+    assert!(text.contains("read session directory"), "{text}");
+    assert!(!text.contains("demo-6"), "{text}");
+    assert!(!text.contains("NODE n"), "{text}");
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 fn live_settings_with_provider() -> App {
     let mut application = App::with_screen(ColorMode::Ansi256, Screen::Settings);
     application.mode = DataMode::Live;

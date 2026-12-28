@@ -48,6 +48,16 @@ TUI 的 Live 模式在通过 `--version-workspace <path>` 连接已配置工作�
 - 每次导出使用独立 0700 临时父目录，先校验快照回显、绝对树路径、导出树位于私有父目录内、权限/文件集合/大小与符号链接约束，再读取；结束后删除导出并记录清理结果，删除失败会 fail closed 并留待退出重试。
 - 无连接工作区、未加载、generation 0 空工作区、不支持、CLI/校验/导出不匹配错误均显式显示对应状态，不展示 mock 内容，也不保留上次或部分 diff。Diff 面板只提供只读操作（`n/N` hunk、`s` 分栏、`R` 重新读取）；`a` apply、`r` restore 与 `o` pager 在 Live 下明确拒绝，不声称写入成功，也不声称从 git HEAD 恢复。
 
+## Live Tree（只读 JSONL 会话与版本树）
+
+Live 模式下的 Tree 面板按实际连接的数据源展示真实数据，不把 Mock 节点显示为真实状态；`--mock` 与 `--selftest` 继续使用完整演示树。
+
+- **Live + 未连接 `--version-workspace`**：读取现有本地会话存储（默认 `$HOME/.local/share/molt/sessions/<id>.jsonl`），按修改时间列出真实会话与首条用户消息预览；`l` 展开真实事件（`role`、`created_at`、content），`h` 折叠，`/` 同时过滤会话与已读取事件内容，`R` 重新读取磁盘。JSONL 是本地聊天记录，不是 kernel 事务历史，也不能作为外部事实证据；Tree 不创建、改写或删除会话文件。
+- 格式错误行会跳过并在会话详情中计数；会话目录或文件读取失败显式显示 `SESSION STORE ERROR` / `load failed`，不回落展示 Mock 节点。
+- `p` / `Space` 只标记或固定当前真实事件，状态保存在 TUI 进程内、不写入会话文件；`f` fork 与 `r` rollback 在 Live Tree 明确拒绝并说明没有对应后端（JSONL 是 append-only 会话日志，现有接口没有会话 fork/rollback 事务），且不修改 Mock 状态。
+- **Live + `--version-workspace`**：Tree 继续展示固定 snapshot 的只读导出文件树（由 Versions 面板固定并读取），不展示 Mock 节点；版本提交、历史与审计仍通过 Versions 面板完成。
+- 既没有会话存储也没有连接版本工作区的 Live 调用方显示显式 unavailable，说明没有真实 session-tree store；不展示 Mock 数据。
+
 ## Live Settings（只读 provider 信息）
 
 Live 模式下的 Settings 面板只展示 TUI 已解析的 provider 配置，不读取或修改 config DAG。
