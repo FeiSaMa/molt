@@ -18,6 +18,11 @@ deterministic keystrokes. It verifies:
 * live mode never presents mock/demo data as real state.
 * `molt tui` forwards arguments, starts the same TUI, honors TERM=dumb and
   non-TTY checks, and works offline without network/model access.
+* `molt tui --version-workspace <temp-workspace>` against a temporary kernel
+  workspace covers Versions (Ctrl+V), draft editing, synthetic commits,
+  receipt/request ID, history/audit, fixed pin/read snapshots across commits,
+  stale conflict with draft preservation, `b` file recovery, pending request
+  `u` recovery through a fault-injection kernel, and 120x40 -> 80x24 resize.
 
 No network or model call is made: the live check removes DEEPSEEK_API_KEY and
 MOLT_API_KEY_HELPER and points --base-url at a closed loopback port. All
@@ -29,8 +34,11 @@ from __future__ import annotations
 import argparse
 import codecs
 import fcntl
+import hashlib
+import json
 import os
 import pty
+import re
 import select
 import signal
 import struct
@@ -410,6 +418,10 @@ class PtySession:
                 select.select([], [self.master], [], 0.05)
                 continue
             view = view[written:]
+
+    def settle(self, seconds: float = 0.15) -> None:
+        """Drain output for a short fixed interval after a key sequence."""
+        self._drain(seconds)
 
     def wait_for(self, predicate, description: str, timeout: float = DEFAULT_TIMEOUT) -> str:
         deadline = time.monotonic() + timeout
@@ -966,6 +978,359 @@ def launcher_env(tui_binary: Path) -> dict[str, str]:
     }
 
 
+class KernelProcess:
+    """A temporary `molt version serve` kernel process."""
+
+    def __init__(self, process: subprocess.Popen[bytes], log_path: Path) -> None:
+        self.process = process
+        self.log_path = log_path
+
+    def stop(self, *, force: bool = False) -> None:
+        if self.process.poll() is not None:
+            return
+        try:
+            if force:
+                self.process.kill()
+            else:
+                self.process.terminate()
+            self.process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            try:
+                self.process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def file_tail(path: Path, limit: int = 2000) -> str:
+    try:
+        data = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return data[-limit:]
+
+
+def workspace_cli_env(home: Path, molt_bin: Path) -> dict[str, str]:
+    env = child_env(home, "xterm-256color")
+    env["MOLT_NO_TUI"] = "1"
+    env["PYTHONPATH"] = str(REPO_ROOT)
+    env["PATH"] = os.pathsep.join(
+        [str(molt_bin.parent), env.get("PATH", "")]
+    )
+    return env
+
+
+def version_cli(
+    molt_bin: Path,
+    env: dict[str, str],
+    workspace: Path,
+    arguments: list[str],
+    timeout: float = 20.0,
+) -> subprocess.CompletedProcess[str]:
+    command = [
+        str(molt_bin),
+        "version",
+        "--workspace",
+        str(workspace),
+        *arguments,
+    ]
+    try:
+        return subprocess.run(
+            command,
+            cwd=REPO_ROOT,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AcceptanceError(
+            f"molt version {' '.join(arguments)} timed out after {timeout:.1f}s"
+        ) from exc
+    except OSError as exc:
+        raise AcceptanceError(
+            f"molt version {' '.join(arguments)} failed to start: {exc}"
+        ) from exc
+
+
+def version_json(
+    molt_bin: Path,
+    env: dict[str, str],
+    workspace: Path,
+    arguments: list[str],
+    context: str,
+) -> dict[str, object]:
+    completed = version_cli(molt_bin, env, workspace, arguments)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise AcceptanceError(
+            f"{context}: molt version {' '.join(arguments)} exited "
+            f"{completed.returncode}: {detail}"
+        )
+    try:
+        result = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise AcceptanceError(
+            f"{context}: invalid JSON from molt version {' '.join(arguments)}: "
+            f"{completed.stdout!r}"
+        ) from exc
+    if not isinstance(result, dict):
+        raise AcceptanceError(
+            f"{context}: expected JSON object from molt version "
+            f"{' '.join(arguments)}, got {result!r}"
+        )
+    return result
+
+
+def mapping_field(
+    data: dict[str, object], key: str, context: str
+) -> dict[str, object]:
+    value = data.get(key)
+    if not isinstance(value, dict):
+        raise AcceptanceError(f"{context}: expected object field {key!r}: {data!r}")
+    return value
+
+
+def string_field(data: dict[str, object], key: str, context: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise AcceptanceError(f"{context}: expected string field {key!r}: {data!r}")
+    return value
+
+
+def init_temp_workspace(
+    molt_bin: Path, env: dict[str, str], workspace: Path, kernel: Path
+) -> dict[str, object]:
+    result = version_json(
+        molt_bin,
+        env,
+        workspace,
+        ["init", "--synthetic", "--kernel", str(kernel)],
+        "initialize temporary workspace",
+    )
+    if not isinstance(result, dict) or result.get("provenance") != "synthetic":
+        raise AcceptanceError(f"workspace init did not record synthetic provenance: {result}")
+    return result
+
+
+def start_temp_kernel(
+    molt_bin: Path,
+    env: dict[str, str],
+    workspace: Path,
+    kernel: Path,
+    log_path: Path,
+    extra_env: dict[str, str] | None = None,
+) -> KernelProcess:
+    command = [
+        str(molt_bin),
+        "version",
+        "--workspace",
+        str(workspace),
+        "serve",
+        "--kernel",
+        str(kernel),
+    ]
+    process_env = dict(env)
+    if extra_env:
+        process_env.update(extra_env)
+    log = log_path.open("ab")
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=REPO_ROOT,
+            env=process_env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    finally:
+        log.close()
+    kernel_process = KernelProcess(process, log_path)
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise AcceptanceError(
+                f"kernel server {log_path.name} exited early with code "
+                f"{process.returncode}\n{file_tail(log_path)}"
+            )
+        try:
+            status = version_cli(
+                molt_bin, env, workspace, ["status"], timeout=2.0
+            )
+        except AcceptanceError:
+            status = None
+        if status is not None and status.returncode == 0:
+            return kernel_process
+        time.sleep(0.05)
+    kernel_process.stop(force=True)
+    raise AcceptanceError(
+        f"kernel server {log_path.name} was not ready within 15s\n{file_tail(log_path)}"
+    )
+
+
+def write_managed_edit(
+    directory: Path, config_text: str, tool_text: str = '{"tool":"echo","output_format":"config"}'
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=False)
+    (directory / "config.json").write_text(config_text, encoding="utf-8")
+    (directory / "tool.json").write_text(tool_text, encoding="utf-8")
+    (directory / "manifest.json").write_text(
+        '["config.json","tool.json"]', encoding="utf-8"
+    )
+    return directory
+
+
+def commit_files_cli(
+    molt_bin: Path,
+    env: dict[str, str],
+    workspace: Path,
+    edit: Path,
+    expect_generation: int,
+    expect_head: str | None,
+    reason: str,
+    context: str,
+) -> dict[str, object]:
+    arguments = [
+        "commit-files",
+        "--root",
+        str(edit),
+        "--manifest",
+        str(edit / "manifest.json"),
+        "--branch",
+        "main",
+        "--expect-generation",
+        str(expect_generation),
+        "--activate",
+        "--reason",
+        reason,
+        "--reason-source",
+        "PTY acceptance operator",
+        "--include-request-id",
+    ]
+    if expect_head is not None:
+        arguments.extend(["--expect-head", expect_head])
+    result = version_json(molt_bin, env, workspace, arguments, context)
+    if not isinstance(result, dict) or result.get("changed") is not True:
+        raise AcceptanceError(f"{context}: commit-files did not report changed: {result}")
+    return result
+
+
+def build_fault_kernel(root: Path) -> tuple[Path | None, str | None]:
+    target_dir = root / "kernel-target"
+    command = [
+        "cargo",
+        "build",
+        "--offline",
+        "--locked",
+        "-q",
+        "-p",
+        "molt-kernel",
+        "--features",
+        "fault-injection",
+        "--target-dir",
+        str(target_dir),
+    ]
+    print(f"+ {' '.join(command)}", flush=True)
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=REPO_ROOT,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, str(exc)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        return None, detail[-1200:]
+    kernel = target_dir / "debug" / "molt-kernel"
+    if not is_executable(kernel):
+        return None, f"build did not produce {kernel}"
+    return kernel, None
+
+
+def replace_editor_draft(session: PtySession, draft: str, label: str) -> None:
+    """Open the Versions draft editor and replace its content with `draft`."""
+    session.send(b"e")
+    session.wait_for(
+        lambda t: "editing config.json" in t and "draft bytes " not in t,
+        f"{label}: open draft editor",
+    )
+    # One Backspace makes the editor render the current byte count. The
+    # default or previous draft is always nonempty, so this is deterministic.
+    session.send(b"\x7f")
+    text = session.wait_for(
+        lambda t: "draft bytes " in t and "editing config.json" in t,
+        f"{label}: editor draft byte count",
+    )
+    match = re.search(r"draft bytes (\d+)", text)
+    if match is None:
+        raise AcceptanceError(f"{label}: editor omitted draft byte count\n{text}")
+    remaining = int(match.group(1))
+    session.send(b"\x7f" * remaining + draft.encode("utf-8"))
+    expected = len(draft.encode("utf-8"))
+    session.wait_for(
+        lambda t: f"draft bytes {expected}" in t and draft in t,
+        f"{label}: draft replaced",
+    )
+    session.send(b"\x1b")
+    session.settle(0.2)
+
+
+def save_and_wait(session: PtySession, generation: int, label: str) -> str:
+    session.send(b"s")
+    return session.wait_for(
+        lambda t: (
+            f"saved generation {generation}" in t
+            and f"generation {generation}" in t
+            and "LAST SUCCESSFUL SAVE" not in t
+        ),
+        f"{label}: saved generation {generation}",
+        timeout=10.0,
+    )
+
+
+def receipt_value(text: str, label: str) -> str:
+    lines = [line.replace("│", "").strip() for line in text.splitlines()]
+    for index, line in enumerate(lines):
+        if line == label:
+            for value in lines[index + 1 :]:
+                if value:
+                    return value
+    raise AcceptanceError(f"receipt field {label!r} missing\n{text}")
+
+
+def connector_env(molt_bin: Path, binary: Path) -> dict[str, str]:
+    env = launcher_env(binary)
+    env["PATH"] = os.pathsep.join(
+        [str(molt_bin.parent), os.environ.get("PATH", "")]
+    )
+    return env
+
+
+def version_panel_text(session: PtySession) -> str:
+    width = max(1, min(88, session.cols - 8))
+    height = max(1, min(16, session.rows - 6))
+    left = (session.cols - width) // 2
+    top = (session.rows - height) // 2
+    rows = session.screen.lines()[top : top + height]
+    return "\n".join(row[left : left + width] for row in rows)
+
+
+def assert_no_tui_temp_dirs(home: Path, label: str) -> None:
+    temp = home / "tmp"
+    leftovers = sorted(temp.glob("molt-tui-*")) if temp.is_dir() else []
+    if leftovers:
+        names = ", ".join(str(path.name) for path in leftovers)
+        raise AcceptanceError(f"{label}: TUI temporary directories remained: {names}")
+
+
 def scenario_launcher_mock(molt_bin: Path, binary: Path, root: Path) -> str:
     home = root / "home-launcher-mock"
     home.mkdir()
@@ -1128,6 +1493,844 @@ def scenario_launcher_terminal_rejections(
     return "molt tui TERM=dumb and non-TTY print clear messages and exit without raw mode"
 
 
+def scenario_workspace_session(
+    molt_bin: Path,
+    binary: Path,
+    kernel: Path | None,
+    kernel_error: str | None,
+    root: Path,
+) -> str:
+    if kernel is None:
+        raise AcceptanceError(
+            f"temporary kernel unavailable: {kernel_error or 'unknown build failure'}"
+        )
+    home = root / "h1"
+    home.mkdir()
+    env = workspace_cli_env(home, molt_bin)
+    workspace = root / "ws1"
+    kernel_process: KernelProcess | None = None
+    try:
+        init_temp_workspace(molt_bin, env, workspace, kernel)
+        kernel_process = start_temp_kernel(
+            molt_bin, env, workspace, kernel, root / "kernel-ws1.log"
+        )
+        status0 = version_json(
+            molt_bin, env, workspace, ["status"], "initial workspace status"
+        )
+        state_id = string_field(status0, "state_id", "initial workspace status")
+        if (
+            status0.get("provenance") != "synthetic"
+            or status0.get("generation") != 0
+            or status0.get("pending_request") is not None
+        ):
+            raise AcceptanceError(f"unexpected fresh workspace status: {status0}")
+
+        draft_one = '{"reply_format":"plain","prefix":"pty-one"}'
+        draft_two = '{"reply_format":"plain","prefix":"pty-two"}'
+        with PtySession(
+            molt_bin,
+            [
+                "tui",
+                "--version-workspace",
+                str(workspace),
+                "--base-url",
+                "http://127.0.0.1:9",
+            ],
+            120,
+            40,
+            home,
+            env_extra=connector_env(molt_bin, binary),
+        ) as session:
+            text = session.wait_for(
+                lambda t: "molt connected" in t and "CHAT" in t,
+                "workspace TUI connects in live mode",
+                timeout=10.0,
+            )
+            require(
+                ["molt · v3 · live chat · molt connected", "CHAT", "SESSIONS"],
+                text,
+                "workspace TUI initial Chat",
+            )
+
+            session.send(b"\x16")
+            text = session.wait_for(
+                lambda t: " VERSIONS " in t and f"state_id {state_id}" in t,
+                "Ctrl+V opens Versions workspace",
+            )
+            require(
+                [
+                    " VERSIONS ",
+                    f"state_id {state_id}",
+                    "generation 0",
+                    "active none",
+                    "main head none",
+                    "pending none",
+                    "e edit",
+                    "s save",
+                ],
+                text,
+                "fresh Versions panel",
+            )
+
+            replace_editor_draft(session, draft_one, "first commit")
+            text = save_and_wait(session, 1, "first commit")
+            require(
+                [
+                    "saved generation 1 · v view receipt",
+                    f"state_id {state_id}",
+                    "generation 1",
+                    "pending none",
+                ],
+                text,
+                "first commit panel",
+            )
+
+            session.send(b"v")
+            text = session.wait_for(
+                lambda t: (
+                    "LAST SUCCESSFUL SAVE" in t
+                    and "snapshot ID" in t
+                    and "request ID" in t
+                ),
+                "save receipt overlay",
+            )
+            require(
+                [
+                    "LAST SUCCESSFUL SAVE",
+                    "generation 1",
+                    "snapshot ID",
+                    "event ID",
+                    "request ID",
+                    "Esc back",
+                ],
+                text,
+                "save receipt overlay",
+            )
+            panel = version_panel_text(session)
+            snapshot_one = receipt_value(panel, "snapshot ID")
+            event_one = receipt_value(panel, "event ID")
+            request_one = receipt_value(panel, "request ID")
+            if not re.fullmatch(r"[0-9a-f]{64}", snapshot_one):
+                raise AcceptanceError(
+                    f"unexpected snapshot ID in receipt: {snapshot_one!r}"
+                )
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", event_one):
+                raise AcceptanceError(f"unexpected event ID in receipt: {event_one!r}")
+            if not request_one.startswith("synthetic-versions-"):
+                raise AcceptanceError(f"unexpected request ID in receipt: {request_one!r}")
+
+            status_one = version_json(
+                molt_bin, env, workspace, ["status"], "status after first TUI commit"
+            )
+            branches_one = mapping_field(
+                status_one, "branches", "status after first TUI commit"
+            )
+            if (
+                status_one.get("generation") != 1
+                or status_one.get("active") != snapshot_one
+                or branches_one.get("main") != snapshot_one
+                or status_one.get("last_event") != event_one
+                or status_one.get("pending_request") is not None
+            ):
+                raise AcceptanceError(
+                    f"CLI status does not match TUI save receipt: {status_one}"
+                )
+            request_status = version_json(
+                molt_bin,
+                env,
+                workspace,
+                ["request-status", request_one],
+                "request ID receipt",
+            )
+            request_result = mapping_field(
+                request_status, "result", "request ID receipt"
+            )
+            if (
+                request_status.get("status") != "committed"
+                or request_result.get("generation") != 1
+            ):
+                raise AcceptanceError(
+                    f"request-status did not confirm the TUI save: {request_status}"
+                )
+            audit_one = version_json(
+                molt_bin,
+                env,
+                workspace,
+                ["audit", event_one],
+                "audit first TUI commit",
+            )
+            evidence_one = mapping_field(audit_one, "evidence", "audit first commit")
+            reason_one = mapping_field(evidence_one, "reason", "audit first commit")
+            projection_one = mapping_field(
+                audit_one, "projection", "audit first commit"
+            )
+            after_one = mapping_field(projection_one, "after", "audit first commit")
+            files_one = mapping_field(after_one, "files", "audit first commit")
+            if (
+                reason_one.get("text")
+                != "Saved from the TUI synthetic Versions panel"
+                or "config.json" not in files_one
+                or audit_one.get("digest_status") != "pending"
+            ):
+                raise AcceptanceError(
+                    f"TUI commit audit evidence unexpected: {audit_one}"
+                )
+
+            session.send(b"\x1b")
+            session.wait_for(
+                lambda t: "LAST SUCCESSFUL SAVE" not in t and " VERSIONS " in t,
+                "leave save receipt",
+            )
+            session.send(b"h")
+            text = session.wait_for(
+                lambda t: "history 1-1 of 1" in t and "g1 commit" in t,
+                "history loaded",
+            )
+            require(
+                ["history 1-1 of 1", "g1 commit", event_one[:20]],
+                text,
+                "history page",
+            )
+            session.send(b"a")
+            text = session.wait_for(
+                lambda t: f"event {event_one}" in t and "digest pending" in t,
+                "audit receipt",
+            )
+            require(
+                [
+                    f"event {event_one}",
+                    "action commit",
+                    "reason Saved from the TUI synthetic Versions panel",
+                    "digest pending",
+                    "after file config.json sha256:",
+                    "after file tool.json sha256:",
+                ],
+                text,
+                "audit receipt",
+            )
+
+            session.send(b"p")
+            text = session.wait_for(
+                lambda t: f"reader ID to load {snapshot_one}" in t,
+                "pin reader at snapshot one",
+            )
+            require(
+                [f"reader ID to load {snapshot_one}", "displayed tree none"],
+                text,
+                "pin snapshot one",
+            )
+            session.send(b"l")
+            session.wait_for(
+                lambda t: "reader snapshot displayed" in t and "managed files 2" in t,
+                "read pinned snapshot one",
+            )
+            panel = version_panel_text(session)
+            require([snapshot_one, "managed files 2"], panel, "read snapshot one")
+
+            session.send(b"t")
+            text = session.wait_for(
+                lambda t: (
+                    f"TREE · snapshot {snapshot_one}" in t
+                    and "FILES 2" in t
+                    and "pty-one" in t
+                ),
+                "managed tree shows pinned snapshot one",
+            )
+            require(
+                ["TREE · snapshot ", "FILES 2", "config.json", "tool.json", "pty-one"],
+                text,
+                "managed tree snapshot one",
+            )
+
+            session.send(b"\x16")
+            session.wait_for(
+                lambda t: " VERSIONS " in t and "generation 1" in t,
+                "reopen Versions at generation 1",
+            )
+            replace_editor_draft(session, draft_two, "second commit")
+            save_and_wait(session, 2, "second commit")
+            status_two = version_json(
+                molt_bin, env, workspace, ["status"], "status after second TUI commit"
+            )
+            snapshot_two = string_field(
+                mapping_field(status_two, "branches", "status after second TUI commit"),
+                "main",
+                "status after second TUI commit",
+            )
+            if status_two.get("generation") != 2 or snapshot_two == snapshot_one:
+                raise AcceptanceError(
+                    f"second TUI commit did not advance generation 2: {status_two}"
+                )
+
+            session.send(b"l")
+            session.wait_for(
+                lambda t: "reader snapshot displayed" in t and "managed files 2" in t,
+                "old pinned reader after second commit",
+            )
+            panel = version_panel_text(session)
+            require([snapshot_one, "managed files 2"], panel, "old pinned reader")
+            forbid([snapshot_two], panel, "old pinned reader stayed on snapshot one")
+            session.send(b"t")
+            text = session.wait_for(
+                lambda t: (
+                    f"TREE · snapshot {snapshot_one}" in t
+                    and "pty-one" in t
+                    and "pty-two" not in t
+                ),
+                "tree still shows pinned snapshot one",
+            )
+            require(
+                [f"TREE · snapshot {snapshot_one}", "pty-one"],
+                text,
+                "fixed snapshot one after second commit",
+            )
+
+            session.send(b"\x16")
+            session.wait_for(
+                lambda t: " VERSIONS " in t and "generation 2" in t,
+                "reopen Versions at generation 2",
+            )
+            session.send(b"p")
+            session.wait_for(
+                lambda t: f"reader ID to load {snapshot_two}" in t,
+                "pin reader at snapshot two",
+            )
+            session.send(b"l")
+            session.wait_for(
+                lambda t: "reader snapshot displayed" in t and "managed files 2" in t,
+                "read pinned snapshot two",
+            )
+            panel = version_panel_text(session)
+            require([snapshot_two, "managed files 2"], panel, "read snapshot two")
+            session.send(b"t")
+            text = session.wait_for(
+                lambda t: (
+                    f"TREE · snapshot {snapshot_two}" in t
+                    and "pty-two" in t
+                    and "pty-one" not in t
+                ),
+                "tree shows newly pinned snapshot two",
+            )
+            require(
+                [f"TREE · snapshot {snapshot_two}", "pty-two"],
+                text,
+                "new pinned snapshot two",
+            )
+
+            session.send(b"\x16")
+            session.wait_for(
+                lambda t: " VERSIONS " in t and "generation 2" in t,
+                "Versions panel before resize",
+            )
+            session.resize(80, 24)
+
+            def panel_80(visible: str) -> bool:
+                rows = visible.splitlines()
+                return (
+                    len(rows) == 24
+                    and len(rows[0]) == 80
+                    and " VERSIONS " in visible
+                    and "generation 2" in visible
+                )
+
+            text = session.wait_for(panel_80, "Versions panel resized to 80x24")
+            require(
+                [" VERSIONS ", "state_id", "generation 2"],
+                text,
+                "Versions panel at 80x24",
+            )
+            session.send(b"\x1b")
+            text = session.wait_for(
+                lambda t: (
+                    " VERSIONS " not in t
+                    and "TREE · snapshot" in t
+                    and "FILES 2" in t
+                ),
+                "close Versions panel at 80x24",
+            )
+            require(["TREE · snapshot", "FILES 2"], text, "managed tree at 80x24")
+            session.send(b"\x11")
+            assert_clean_exit(session, "workspace session")
+
+        final_status = version_json(
+            molt_bin, env, workspace, ["status"], "final workspace status"
+        )
+        final_branches = mapping_field(
+            final_status, "branches", "final workspace status"
+        )
+        if (
+            final_status.get("generation") != 2
+            or final_status.get("active") != snapshot_two
+            or final_branches.get("main") != snapshot_two
+            or final_status.get("pending_request") is not None
+        ):
+            raise AcceptanceError(f"workspace changed after TUI exit: {final_status}")
+        assert_no_tui_temp_dirs(home, "workspace session")
+        return (
+            "Ctrl+V workspace commit g1 receipt/request ID g2 history/audit, "
+            "fixed pin/read across commits, resize 80x24, clean exit"
+        )
+    finally:
+        if kernel_process is not None:
+            kernel_process.stop(force=True)
+
+
+def scenario_workspace_conflict_recovery(
+    molt_bin: Path,
+    binary: Path,
+    kernel: Path | None,
+    fault_kernel: Path | None,
+    kernel_error: str | None,
+    root: Path,
+) -> str:
+    if kernel is None or fault_kernel is None:
+        raise AcceptanceError(
+            f"temporary kernel unavailable: {kernel_error or 'unknown build failure'}"
+        )
+    home = root / "h2"
+    home.mkdir()
+    env = workspace_cli_env(home, molt_bin)
+    workspace = root / "ws2"
+    kernels: list[KernelProcess] = []
+    try:
+        init_temp_workspace(molt_bin, env, workspace, kernel)
+        kernels.append(
+            start_temp_kernel(molt_bin, env, workspace, kernel, root / "kernel-ws2.log")
+        )
+        draft_one = '{"reply_format":"plain","prefix":"pty-one"}'
+        draft_two = '{"reply_format":"plain","prefix":"pty-two"}'
+        draft_keep = '{"reply_format":"plain","prefix":"pty-keep-draft"}'
+        pending_config = '{"reply_format":"plain","prefix":"pending-pty"}'
+
+        with PtySession(
+            molt_bin,
+            [
+                "tui",
+                "--version-workspace",
+                str(workspace),
+                "--base-url",
+                "http://127.0.0.1:9",
+            ],
+            120,
+            40,
+            home,
+            env_extra=connector_env(molt_bin, binary),
+        ) as session:
+            session.wait_for(
+                lambda t: "molt connected" in t and "CHAT" in t,
+                "conflict TUI connects in live mode",
+                timeout=10.0,
+            )
+            session.send(b"\x16")
+            session.wait_for(
+                lambda t: " VERSIONS " in t and "generation 0" in t,
+                "open Versions for conflict scenario",
+            )
+            replace_editor_draft(session, draft_one, "conflict baseline g1")
+            save_and_wait(session, 1, "conflict baseline g1")
+            replace_editor_draft(session, draft_two, "conflict baseline g2")
+            save_and_wait(session, 2, "conflict baseline g2")
+
+            status_two = version_json(
+                molt_bin, env, workspace, ["status"], "baseline generation 2"
+            )
+            snapshot_two = string_field(
+                mapping_field(status_two, "branches", "baseline generation 2"),
+                "main",
+                "baseline generation 2",
+            )
+            if status_two.get("generation") != 2:
+                raise AcceptanceError(f"baseline did not reach generation 2: {status_two}")
+
+            replace_editor_draft(session, draft_keep, "stale draft")
+            edit_three = write_managed_edit(
+                root / "edit-external-three",
+                '{"reply_format":"plain","prefix":"external-three"}',
+            )
+            third = commit_files_cli(
+                molt_bin,
+                env,
+                workspace,
+                edit_three,
+                2,
+                snapshot_two,
+                "external commit while TUI panel was open",
+                "external generation 3 commit",
+            )
+            snapshot_three = string_field(
+                third, "snapshot", "external generation 3 commit"
+            )
+            event_three = string_field(third, "event", "external generation 3 commit")
+
+            session.send(b"s")
+            text = session.wait_for(
+                lambda t: (
+                    "operation failed" in t
+                    and "stale" in t
+                    and "draft bytes" in t
+                    and draft_keep in t
+                ),
+                "stale conflict preserves draft",
+                timeout=10.0,
+            )
+            require(
+                ["operation failed", "stale", "draft bytes", draft_keep],
+                text,
+                "stale conflict panel",
+            )
+            status_after_conflict = version_json(
+                molt_bin, env, workspace, ["status"], "status after stale conflict"
+            )
+            if (
+                status_after_conflict.get("generation") != 3
+                or status_after_conflict.get("last_event") != event_three
+                or status_after_conflict.get("active") != snapshot_three
+            ):
+                raise AcceptanceError(
+                    f"stale TUI save changed workspace: {status_after_conflict}"
+                )
+
+            session.send(b"r")
+            text = session.wait_for(
+                lambda t: (
+                    "generation 3" in t
+                    and f"main head {snapshot_three}" in t
+                    and "pending none" in t
+                ),
+                "refresh to external generation 3",
+            )
+            require(
+                [
+                    "generation 3",
+                    f"active {snapshot_three}",
+                    f"main head {snapshot_three}",
+                    "pending none",
+                ],
+                text,
+                "refreshed external generation 3 panel",
+            )
+
+            session.send(b"b")
+            text = session.wait_for(
+                lambda t: (
+                    "file recovery committed · generation 4" in t
+                    and "stage commit-files" in t
+                    and "request ID" in t
+                ),
+                "b restores previous main tree as generation 4",
+                timeout=10.0,
+            )
+            require(
+                ["file recovery committed · generation 4", "stage commit-files"],
+                text,
+                "file recovery report",
+            )
+            status_four = version_json(
+                molt_bin, env, workspace, ["status"], "status after b recovery"
+            )
+            snapshot_four = string_field(status_four, "active", "status after b recovery")
+            event_four = string_field(status_four, "last_event", "status after b recovery")
+            if (
+                status_four.get("generation") != 4
+                or status_four.get("pending_request") is not None
+            ):
+                raise AcceptanceError(f"b recovery did not reach generation 4: {status_four}")
+            show_four = version_json(
+                molt_bin,
+                env,
+                workspace,
+                ["show", snapshot_four],
+                "show recovered generation 4",
+            )
+            show_two = version_json(
+                molt_bin,
+                env,
+                workspace,
+                ["show", snapshot_two],
+                "show predecessor generation 2",
+            )
+            show_three = version_json(
+                molt_bin,
+                env,
+                workspace,
+                ["show", snapshot_three],
+                "show external generation 3",
+            )
+            if (
+                show_four.get("files") != show_two.get("files")
+                or show_four.get("files") == show_three.get("files")
+            ):
+                raise AcceptanceError(
+                    "b recovery did not restore the predecessor file tree as a forward commit"
+                )
+            audit_four = version_json(
+                molt_bin,
+                env,
+                workspace,
+                ["audit", event_four],
+                "audit b recovery",
+            )
+            if (
+                mapping_field(
+                    mapping_field(audit_four, "evidence", "audit b recovery"),
+                    "reason",
+                    "audit b recovery",
+                ).get("text")
+                != "TUI file recovery to the previous main tree"
+            ):
+                raise AcceptanceError(f"b recovery audit reason unexpected: {audit_four}")
+
+            # Leave the TUI panel open, stop the kernel, and leave a real pending
+            # request from a crash after the kernel journal was persisted.
+            kernels.pop().stop(force=True)
+            marker = root / "pending-ws2-marker"
+            if marker.exists():
+                marker.unlink()
+            fault_process = start_temp_kernel(
+                molt_bin,
+                env,
+                workspace,
+                fault_kernel,
+                root / "kernel-ws2-fault.log",
+                extra_env={
+                    "MOLT_KERNEL_PAUSE_AT": "journal.persisted",
+                    "MOLT_KERNEL_PAUSE_MARKER": str(marker),
+                },
+            )
+            kernels.append(fault_process)
+            edit_pending = write_managed_edit(root / "edit-pending", pending_config)
+            fault_args = [
+                "commit-files",
+                "--root",
+                str(edit_pending),
+                "--manifest",
+                str(edit_pending / "manifest.json"),
+                "--branch",
+                "main",
+                "--expect-generation",
+                "4",
+                "--expect-head",
+                snapshot_four,
+                "--activate",
+                "--reason",
+                "PTY pending recovery",
+                "--reason-source",
+                "PTY acceptance operator",
+                "--include-request-id",
+            ]
+            fault_command = [
+                str(molt_bin),
+                "version",
+                "--workspace",
+                str(workspace),
+                *fault_args,
+            ]
+            fault_cli = subprocess.Popen(
+                fault_command,
+                cwd=REPO_ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                deadline = time.monotonic() + 20.0
+                while not marker.exists():
+                    if fault_cli.poll() is not None:
+                        out, err = fault_cli.communicate()
+                        raise AcceptanceError(
+                            "faulted pending commit exited before pause marker: "
+                            f"code {fault_cli.returncode}; stdout {out.strip()}; "
+                            f"stderr {err.strip()}"
+                        )
+                    if time.monotonic() >= deadline:
+                        fault_cli.kill()
+                        fault_cli.wait()
+                        raise AcceptanceError(
+                            "timed out waiting for kernel journal.persisted pause marker"
+                        )
+                    time.sleep(0.05)
+                fault_process.stop(force=True)
+                kernels.remove(fault_process)
+                try:
+                    stdout, stderr = fault_cli.communicate(timeout=10.0)
+                except subprocess.TimeoutExpired:
+                    fault_cli.kill()
+                    stdout, stderr = fault_cli.communicate()
+                    raise AcceptanceError(
+                        "faulted pending commit did not exit after kernel kill"
+                    ) from None
+            finally:
+                if fault_cli.poll() is None:
+                    fault_cli.kill()
+                    fault_cli.wait()
+            if fault_cli.returncode != 4 or "needs recovery" not in stderr:
+                raise AcceptanceError(
+                    "faulted pending commit did not report recovery-required exit 4: "
+                    f"code {fault_cli.returncode}; stdout {stdout.strip()}; "
+                    f"stderr {stderr.strip()}"
+                )
+            broker = json.loads(
+                (workspace / "broker.json").read_text(encoding="utf-8")
+            )
+            pending = mapping_field(broker, "pending", "broker pending request")
+            request_id = string_field(
+                mapping_field(pending, "params", "broker pending request"),
+                "request_id",
+                "broker pending request",
+            )
+            if request_id not in stderr:
+                raise AcceptanceError(
+                    f"faulted commit stderr omitted pending request {request_id}: {stderr}"
+                )
+
+            kernels.append(
+                start_temp_kernel(
+                    molt_bin,
+                    env,
+                    workspace,
+                    kernel,
+                    root / "kernel-ws2-restart.log",
+                )
+            )
+            pending_status = version_json(
+                molt_bin, env, workspace, ["status"], "status with pending request"
+            )
+            if (
+                pending_status.get("generation") != 4
+                or pending_status.get("pending_request") != request_id
+            ):
+                raise AcceptanceError(
+                    f"restarted kernel did not preserve pending request: {pending_status}"
+                )
+
+            session.send(b"r")
+            text = session.wait_for(
+                lambda t: (
+                    f"pending {request_id}" in t and "generation 4" in t
+                ),
+                "panel shows pending request after refresh",
+                timeout=10.0,
+            )
+            require(
+                [f"pending {request_id}", "generation 4", "state_id"],
+                text,
+                "pending refresh panel",
+            )
+
+            session.send(b"u")
+            text = session.wait_for(
+                lambda t: (
+                    "generation 5" in t
+                    and "pending none" in t
+                    and "state_id" in t
+                ),
+                "u recovers pending request to generation 5",
+                timeout=10.0,
+            )
+            require(
+                ["generation 5", "pending none", "state_id"],
+                text,
+                "recovered generation 5 panel",
+            )
+            status_five = version_json(
+                molt_bin, env, workspace, ["status"], "status after u recovery"
+            )
+            snapshot_five = string_field(
+                status_five, "active", "status after u recovery"
+            )
+            event_five = string_field(
+                status_five, "last_event", "status after u recovery"
+            )
+            branches_five = mapping_field(
+                status_five, "branches", "status after u recovery"
+            )
+            if (
+                status_five.get("generation") != 5
+                or status_five.get("pending_request") is not None
+                or snapshot_five == snapshot_four
+                or branches_five.get("main") != snapshot_five
+            ):
+                raise AcceptanceError(
+                    f"u recovery did not commit generation 5: {status_five}"
+                )
+            request_five = version_json(
+                molt_bin,
+                env,
+                workspace,
+                ["request-status", request_id],
+                "request-status after u recovery",
+            )
+            if (
+                request_five.get("status") != "committed"
+                or mapping_field(
+                    request_five, "result", "request-status after u recovery"
+                ).get("generation")
+                != 5
+            ):
+                raise AcceptanceError(
+                    f"u recovery did not commit the original request ID: {request_five}"
+                )
+            show_five = version_json(
+                molt_bin,
+                env,
+                workspace,
+                ["show", snapshot_five],
+                "show recovered generation 5",
+            )
+            files_five = mapping_field(
+                show_five, "files", "show recovered generation 5"
+            )
+            config_entry = mapping_field(
+                files_five, "config.json", "show recovered generation 5"
+            )
+            if config_entry.get("sha256") != (
+                "sha256:" + hashlib.sha256(pending_config.encode("utf-8")).hexdigest()
+            ):
+                raise AcceptanceError(
+                    "u recovery did not apply the original pending edit content"
+                )
+            audit_five = version_json(
+                molt_bin,
+                env,
+                workspace,
+                ["audit", event_five],
+                "audit u recovery",
+            )
+            if (
+                mapping_field(
+                    mapping_field(audit_five, "evidence", "audit u recovery"),
+                    "reason",
+                    "audit u recovery",
+                ).get("text")
+                != "PTY pending recovery"
+            ):
+                raise AcceptanceError(f"u recovery audit reason unexpected: {audit_five}")
+
+            session.send(b"\x11")
+            assert_clean_exit(session, "workspace conflict and recovery")
+
+        final_status = version_json(
+            molt_bin, env, workspace, ["status"], "final conflict status"
+        )
+        if (
+            final_status.get("generation") != 5
+            or final_status.get("pending_request") is not None
+        ):
+            raise AcceptanceError(
+                f"workspace changed after recovery TUI exit: {final_status}"
+            )
+        assert_no_tui_temp_dirs(home, "workspace conflict and recovery")
+        return (
+            "stale conflict kept draft without writing, b restored predecessor at g4, "
+            "faulted pending request recovered with u at g5, clean exit"
+        )
+    finally:
+        for process in kernels:
+            process.stop(force=True)
+
+
 def is_executable(path: Path) -> bool:
     return path.is_file() and os.access(path, os.X_OK)
 
@@ -1196,6 +2399,29 @@ def resolve_launcher(args: argparse.Namespace) -> Path:
     )
 
 
+def resolve_kernels(
+    args: argparse.Namespace, root: Path
+) -> tuple[Path | None, Path | None, str | None]:
+    normal: Path | None = None
+    if args.kernel_bin:
+        normal = Path(args.kernel_bin).expanduser().resolve()
+        if not is_executable(normal):
+            raise SystemExit(f"molt-kernel is not executable: {normal}")
+    fault: Path | None = None
+    if args.fault_kernel_bin:
+        fault = Path(args.fault_kernel_bin).expanduser().resolve()
+        if not is_executable(fault):
+            raise SystemExit(f"fault-injection kernel is not executable: {fault}")
+    build_error: str | None = None
+    if fault is None:
+        fault, build_error = build_fault_kernel(root)
+        if build_error is not None:
+            print(f"fault-injection kernel build failed: {build_error}", flush=True)
+    if normal is None:
+        normal = fault
+    return normal, fault, build_error
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1214,6 +2440,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="reuse target/debug/molt-tui without running cargo build",
     )
+    parser.add_argument(
+        "--kernel-bin",
+        help=(
+            "molt-kernel executable for temporary workspace scenarios "
+            "(default: temp fault-injection build)"
+        ),
+    )
+    parser.add_argument(
+        "--fault-kernel-bin",
+        help=(
+            "fault-injection molt-kernel executable for pending-recovery "
+            "scenarios (default: temp offline build)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -1223,37 +2463,69 @@ def main(argv: list[str] | None = None) -> int:
     molt_bin = resolve_launcher(args)
     print(f"molt-tui binary: {binary}", flush=True)
     print(f"molt launcher: {molt_bin}", flush=True)
-    scenarios = [
-        (
-            "mock-80x24-startup-tabs-help-quit",
-            lambda root: scenario_mock_80x24(binary, root),
-        ),
-        ("mock-120x40-render", lambda root: scenario_mock_120x40(binary, root)),
-        ("mid-session-resize", lambda root: scenario_mid_session_resize(binary, root)),
-        ("term-dumb-and-non-tty", lambda root: scenario_terminal_rejections(binary, root)),
-        ("live-mode-hides-mock-as-real", lambda root: scenario_live_mode(binary, root)),
-        (
-            "launcher-molt-tui-mock",
-            lambda root: scenario_launcher_mock(molt_bin, binary, root),
-        ),
-        (
-            "launcher-molt-tui-live-offline",
-            lambda root: scenario_launcher_live_offline(molt_bin, binary, root),
-        ),
-        (
-            "launcher-term-dumb-and-non-tty",
-            lambda root: scenario_launcher_terminal_rejections(molt_bin, binary, root),
-        ),
-    ]
     failures = 0
     with tempfile.TemporaryDirectory(prefix="molt-tui-pty-") as temp:
         root = Path(temp)
+        kernel, fault_kernel, kernel_error = resolve_kernels(args, root)
+        print(f"kernel: {kernel or 'unavailable'}", flush=True)
+        print(f"fault kernel: {fault_kernel or 'unavailable'}", flush=True)
+        scenarios = [
+            (
+                "mock-80x24-startup-tabs-help-quit",
+                lambda root: scenario_mock_80x24(binary, root),
+            ),
+            ("mock-120x40-render", lambda root: scenario_mock_120x40(binary, root)),
+            (
+                "mid-session-resize",
+                lambda root: scenario_mid_session_resize(binary, root),
+            ),
+            (
+                "term-dumb-and-non-tty",
+                lambda root: scenario_terminal_rejections(binary, root),
+            ),
+            (
+                "live-mode-hides-mock-as-real",
+                lambda root: scenario_live_mode(binary, root),
+            ),
+            (
+                "launcher-molt-tui-mock",
+                lambda root: scenario_launcher_mock(molt_bin, binary, root),
+            ),
+            (
+                "launcher-molt-tui-live-offline",
+                lambda root: scenario_launcher_live_offline(molt_bin, binary, root),
+            ),
+            (
+                "launcher-term-dumb-and-non-tty",
+                lambda root: scenario_launcher_terminal_rejections(
+                    molt_bin, binary, root
+                ),
+            ),
+            (
+                "workspace-session-commit-receipt-history-pin-resize",
+                lambda root: scenario_workspace_session(
+                    molt_bin, binary, kernel, kernel_error, root
+                ),
+            ),
+            (
+                "workspace-conflict-b-recovery-pending-u",
+                lambda root: scenario_workspace_conflict_recovery(
+                    molt_bin, binary, kernel, fault_kernel, kernel_error, root
+                ),
+            ),
+        ]
         for name, scenario in scenarios:
             try:
                 detail = scenario(root)
             except AcceptanceError as error:
                 failures += 1
                 print(f"[FAIL] {name}: {error}", flush=True)
+            except Exception as error:  # noqa: BLE001 - keep reporting all scenarios
+                failures += 1
+                print(
+                    f"[FAIL] {name}: unexpected {type(error).__name__}: {error}",
+                    flush=True,
+                )
             else:
                 print(f"[PASS] {name}: {detail}", flush=True)
         temp_path = root
