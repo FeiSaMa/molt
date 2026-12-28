@@ -386,6 +386,73 @@ fn narrow_startup_falls_back_to_plain_text() {
 }
 
 #[test]
+fn startup_text_is_horizontally_centered() {
+    for (width, height) in [(120, 40), (80, 24)] {
+        let lines = render(Screen::Startup, width, height);
+        for needle in ["v3 · mock", "MOLT · press any key · Ctrl+Q quits · ? keys"] {
+            let row = lines
+                .iter()
+                .find(|line| line.trim() == needle)
+                .unwrap_or_else(|| panic!("startup {width}x{height} missing {needle:?}"));
+            assert_centered(row, width, needle);
+        }
+    }
+}
+
+#[test]
+fn narrow_startup_fallback_text_is_horizontally_centered() {
+    let lines = render(Screen::Startup, 40, 10);
+    for needle in ["MOLT", "v3 · mock"] {
+        let row = lines
+            .iter()
+            .find(|line| line.trim() == needle)
+            .unwrap_or_else(|| panic!("fallback startup missing {needle:?}"));
+        assert_centered(row, 40, needle);
+    }
+}
+
+fn assert_centered(row: &str, width: u16, needle: &str) {
+    let left = row
+        .chars()
+        .take_while(|character| *character == ' ')
+        .count();
+    let content_width = UnicodeWidthStr::width(needle);
+    let right = usize::from(width)
+        .checked_sub(left)
+        .and_then(|rest| rest.checked_sub(content_width))
+        .unwrap_or_else(|| panic!("{needle:?} overflows width {width}: {row:?}"));
+    assert!(
+        left.abs_diff(right) <= 1,
+        "{needle:?} is not centered at {width}: left={left} right={right} row={row:?}"
+    );
+}
+
+#[test]
+fn shell_sidebar_width_follows_the_spacing_breakpoints() {
+    use molt_tui::app::ShellLayout;
+    use ratatui::layout::Rect;
+
+    let narrow = ShellLayout::new(Rect::new(0, 0, 71, 24));
+    assert!(narrow.sidebar.is_none(), "sidebar must hide below 72");
+    assert_eq!(narrow.main.width, 71);
+
+    let standard = ShellLayout::new(Rect::new(0, 0, 80, 24));
+    let sidebar = standard.sidebar.expect("80x24 keeps the sidebar");
+    assert_eq!(sidebar.width, 20);
+    assert_eq!(standard.main.x, sidebar.right());
+
+    let wide = ShellLayout::new(Rect::new(0, 0, 120, 40));
+    let sidebar = wide.sidebar.expect("120x40 keeps the sidebar");
+    assert!(
+        (28..=34).contains(&sidebar.width),
+        "120-column sidebar width {} is outside 28-34",
+        sidebar.width
+    );
+    assert_eq!(wide.main.x, sidebar.right());
+    assert_eq!(wide.main.width, 120 - sidebar.width);
+}
+
+#[test]
 fn startup_has_no_ouroboros_mascot_or_legacy_candidates() {
     let application = App::new(ColorMode::Ansi256);
     for (width, height) in [(120, 40), (80, 24), (40, 10)] {
@@ -635,6 +702,24 @@ fn help_overlay_renders_over_chat() {
     let text = lines.join("\n");
     for marker in ["HELP", "quit", "approval screen"] {
         assert!(text.contains(marker), "missing `{marker}` in:\n{text}");
+    }
+}
+
+#[test]
+fn live_workspace_help_does_not_truncate_workspace_hint() {
+    let mut application = app_with_version_workspace();
+    application.show_help = true;
+    for (width, height) in [(80, 24), (120, 40)] {
+        let text = render_app(&application, width, height).join("\n");
+        assert!(text.contains("HELP"), "{width}x{height}:\n{text}");
+        assert!(
+            text.contains("Tree/Diff read-only"),
+            "{width}x{height}:\n{text}"
+        );
+        assert!(
+            text.contains("Settings/Approval unavailable"),
+            "{width}x{height}:\n{text}"
+        );
     }
 }
 

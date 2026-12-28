@@ -1425,16 +1425,22 @@ impl App {
         let tag_y = top.saturating_add(art_height).saturating_add(1);
         if tag_y < bottom {
             frame.render_widget(
-                Paragraph::new(Span::styled(fit(tagline, area.width), self.theme.muted()))
-                    .alignment(Alignment::Center),
+                Paragraph::new(Span::styled(
+                    centered_text(tagline, area.width),
+                    self.theme.muted(),
+                ))
+                .alignment(Alignment::Center),
                 Rect::new(area.x, tag_y, area.width, 1),
             );
         }
         let hint_y = tag_y.saturating_add(1);
         if hint_y < bottom {
             frame.render_widget(
-                Paragraph::new(Span::styled(fit(hint, area.width), self.theme.text()))
-                    .alignment(Alignment::Center),
+                Paragraph::new(Span::styled(
+                    centered_text(hint, area.width),
+                    self.theme.text(),
+                ))
+                .alignment(Alignment::Center),
                 Rect::new(area.x, hint_y, area.width, 1),
             );
         }
@@ -1450,7 +1456,7 @@ impl App {
         let top = area.y + (area.height - height) / 2;
         for (offset, (text, style)) in lines.iter().take(usize::from(height)).enumerate() {
             frame.render_widget(
-                Paragraph::new(Span::styled(fit(text, area.width), *style))
+                Paragraph::new(Span::styled(centered_text(text, area.width), *style))
                     .alignment(Alignment::Center),
                 Rect::new(area.x, top.saturating_add(offset as u16), area.width, 1),
             );
@@ -2115,7 +2121,7 @@ impl App {
             ));
             if self.version_workspace.is_some() {
                 lines.push(styled_line(
-                    "Tree/Diff read-only via workspace; Settings/Approval unavailable in live",
+                    "Tree/Diff read-only · Settings/Approval unavailable",
                     inner.width,
                     self.theme.text(),
                 ));
@@ -2243,7 +2249,13 @@ impl ShellLayout {
             .split(area);
 
         let (sidebar, main) = if area.width >= 72 {
-            let sidebar_width = if area.width >= 100 { 24 } else { 20 };
+            let sidebar_width = if area.width >= 120 {
+                28
+            } else if area.width >= 100 {
+                24
+            } else {
+                20
+            };
             let columns = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Length(sidebar_width), Constraint::Min(1)])
@@ -2301,6 +2313,12 @@ pub fn fit(text: &str, width: u16) -> String {
     }
     output.push_str(&" ".repeat(width.saturating_sub(used)));
     output
+}
+
+/// Fit text to width and drop the right padding so a centered `Paragraph`
+/// aligns the visible text instead of a full-width blank line.
+fn centered_text(text: &str, width: u16) -> String {
+    fit(text, width).trim_end_matches(' ').to_string()
 }
 
 /// Wrap by display width. Character-based wrapping keeps CJK text inside the
@@ -2418,7 +2436,6 @@ pub fn run_with_workspace(
     molt_bin: &str,
 ) -> Result<()> {
     if !terminal_available() {
-        eprintln!("molt-tui requires a TTY; use --selftest");
         return Ok(());
     }
     let mut app = App::with_options_theme(mode, logo_candidate, transparent);
@@ -2440,7 +2457,6 @@ pub fn run_live(
     molt_bin: &str,
 ) -> Result<()> {
     if !terminal_available() {
-        eprintln!("molt-tui requires a TTY; use --selftest");
         return Ok(());
     }
     let provider_result = provider::resolve_api_key().map(|api_key| ProviderConfig {
@@ -2461,8 +2477,27 @@ pub fn run_live(
 
 fn terminal_available() -> bool {
     use std::io::IsTerminal;
-    let dumb_terminal = std::env::var("TERM").is_ok_and(|term| term == "dumb");
-    std::io::stdout().is_terminal() && !dumb_terminal
+    let term = std::env::var("TERM").ok();
+    match terminal_support(std::io::stdout().is_terminal(), term.as_deref()) {
+        Ok(()) => true,
+        Err(message) => {
+            eprintln!("{message}");
+            false
+        }
+    }
+}
+
+/// Reject non-TTY output and `TERM=dumb` before raw mode or the alternate
+/// screen is touched. The message distinguishes the two cases so a dumb
+/// terminal is not told that it is not a TTY.
+fn terminal_support(is_tty: bool, term: Option<&str>) -> std::result::Result<(), &'static str> {
+    if !is_tty {
+        return Err("molt-tui requires a TTY; use --selftest");
+    }
+    if term.is_some_and(|value| value.eq_ignore_ascii_case("dumb")) {
+        return Err("molt-tui cannot run with TERM=dumb; use a real terminal or --selftest");
+    }
+    Ok(())
 }
 
 fn run_terminal(mut app: App) -> Result<()> {
@@ -2597,6 +2632,24 @@ mod tests {
 
         let workspace = app.version_workspace.as_ref().unwrap();
         assert_eq!(workspace.detail[2], "> g1 commit event-old");
+    }
+
+    #[test]
+    fn terminal_support_distinguishes_non_tty_and_dumb() {
+        assert_eq!(terminal_support(true, Some("xterm-256color")), Ok(()));
+        assert_eq!(terminal_support(true, None), Ok(()));
+        assert_eq!(
+            terminal_support(true, Some("DUMB")),
+            Err("molt-tui cannot run with TERM=dumb; use a real terminal or --selftest")
+        );
+        assert_eq!(
+            terminal_support(false, Some("xterm-256color")),
+            Err("molt-tui requires a TTY; use --selftest")
+        );
+        assert_eq!(
+            terminal_support(false, Some("dumb")),
+            Err("molt-tui requires a TTY; use --selftest")
+        );
     }
 
     #[test]
