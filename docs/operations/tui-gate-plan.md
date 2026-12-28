@@ -19,33 +19,33 @@
 | 能力 | 当前实现 | 真实源 / 写路径 | 已知限制 | 现有覆盖 |
 | --- | --- | --- | --- | --- |
 | `molt` / `molt tui` 入口 | 双 TTY 无参进入 TUI；显式 `molt tui`；`MOLT_NO_TUI=1` 关闭；仅 Linux x86_64 | 无（启动器） | 双 TTY 缺 `molt-tui` 当前为 help + exit 0；显式 `molt tui` 缺 binary 为 exit 2。Q11/X2 行为仍待确认 | `tests/test_cli_tui.py`、PTY launcher 场景 |
-| 终端与布局 | 80x24/120x40、启动居中、侧栏断点、`TERM=dumb`/非 TTY 提示、运行中 resize、Ctrl+Q 退出、`--selftest` | 无 | 无鼠标/主题 CLI；真交互仅由独立 PTY 脚本覆盖 | render/interaction 测试、`scripts/tui_pty_acceptance.py` 8 场景 |
+| 终端与布局 | 80x24/120x40、启动居中、侧栏断点、`TERM=dumb`/非 TTY 提示、运行中 resize、Ctrl+Q 退出、`--selftest` | 无 | 无鼠标/主题 CLI；真交互仅由独立 PTY 脚本覆盖 | render/interaction 测试、`scripts/tui_pty_acceptance.py` 10 场景 |
 | Chat | Live 直连 DeepSeek provider；Mock `t` 演示流；Ctrl+N/O 管理本地 JSONL 会话；`y` OSC 52 复制 | provider HTTP（当前仅内存 key）；`~/.local/share/molt/sessions/<id>.jsonl` | TUI 进程持 provider key（C1 边界现状）；无 agent loop、工具调用、审批、记忆、SSE | provider 单测、interaction/PTY 离线场景 |
-| Versions 工作区 | `--version-workspace` 经子进程 `molt version` → Python broker → kernel；Ctrl+V 面板：refresh、draft 编辑、`commit-files` 合成提交、回执、history/filter、audit、`p`/`l` pin/read、`b` 文件恢复（前向 commit）、`u` pending recover、`t` 切到固定树视图 | `molt version status/show/export/commit-files/history/audit/recover` 等现有 CLI | 无 TUI 发起的 active `switch`/`rollback`；draft 只编辑 `config.json`，`tool.json` 固定 echo；真实矩阵测试直接调用 `VersionWorkspace`，不是经 TUI 键位/渲染 | `tests/tui_acceptance.rs` 11 场景、fake-CLI interaction 测试、render 测试 |
+| Versions 工作区 | `--version-workspace` 经子进程 `molt version` → Python broker → kernel；Ctrl+V 面板：refresh、draft 编辑、`commit-files` 合成提交、回执、history/filter、audit、`p`/`l` pin/read、`b` 文件恢复（前向 commit）、`u` pending recover、`t` 切到固定树视图 | `molt version status/show/export/commit-files/history/audit/recover` 等现有 CLI | 无 TUI 发起的 active `switch`/`rollback`；draft 只编辑 `config.json`，`tool.json` 固定 echo；PTY 已覆盖真实工作区主闭环，但不替代 Rust 矩阵的故障与错误分支 | `tests/tui_acceptance.rs` 11 场景、`scripts/tui_pty_acceptance.py` 2 个真实工作区场景、fake-CLI interaction 测试、render 测试 |
 | Live Tree | 未连接工作区时只读本地 JSONL 会话/事件，支持展开、过滤、刷新、格式错误计数；连接 `--version-workspace` 时展示固定 snapshot 文件树 | 本地 JSONL（非事务）/ 固定 snapshot 导出 | JSONL append-only，`f` fork / `r` rollback 明确拒绝；不是 kernel 事务历史或外部事实证据 | interaction/render 测试、PTY 离线场景 |
 | Live Settings | 只读 provider 视图：model、脱敏 endpoint、配置状态、凭据已配置但隐藏；单独显示 WORKSPACE state/generation/active | TUI 已解析 provider 配置 + workspace `status` | 无 config backend；config DAG/diff/routing/apply 逐项声明不可用并拒绝按键；无字段编辑 | interaction/render 测试、PTY 离线场景 |
 | Live Diff | 只读比较活动受管快照与 descriptor 单父；hunk、unified/split、刷新；二进制/非文本/超限摘要；私有导出校验后清理 | `molt version status/show/export`（只读） | merge 多父/根/非受管快照显式不支持；apply/restore/pager 拒绝；当前 PTY 只覆盖“无工作区 unavailable”，未覆盖真实工作区 diff | interaction/render 测试、Diff 集成测试 |
 | Approval | Mock 完整 modal（once/always/reject、saved rules） | MockData | Live 无真实权限引擎，面板显式 unavailable 并拒绝决策；`a` 在 Live 不打开真实审批 | interaction/render 测试、Live fail-closed 测试 |
 | 帮助与恢复入口 | `?` 帮助覆盖；`u` recover pending、`b` 前向恢复；文档见 `version-cli.md`、`tui-integration.md` | 现有 CLI 恢复路径 | 帮助仍偏主键位；安装/快速开始、不可用原因、错误恢复和已知缺口未集中成单页；候选包 smoke 仅跑 `selftest` 而非真实交互 TUI | 单测、文档、CI packaging smoke |
-| 验收入口 | `scripts/tui_acceptance.py`（真实 CLI + fault-injection kernel，11 场景）；`scripts/tui_pty_acceptance.py`（真 PTY，8 场景）；cargo fmt/test/clippy | 均在仓库外临时目录运行 | 两个脚本都是独立入口，未接入 `cargo test`/CI 单一门禁；没有合并后的仓外证据；PTY 未跑真实 `--version-workspace` 内核工作区 | 脚本本身与 board 记录（本文不声明 PASS） |
+| 验收入口 | `scripts/tui_acceptance.py`（真实 CLI + fault-injection kernel，11 场景）；`scripts/tui_pty_acceptance.py`（真 PTY，10 场景，含 2 个临时 `--version-workspace` 工作区场景）；`scripts/tui_gate.sh` 统一门禁；cargo fmt/test/clippy | 均在仓库外临时目录运行 | 没有按门槛要求归档的合并后仓外证据；PTY 工作区场景未在候选包安装环境重复；未覆盖 TUI 内 active switch/rollback | 脚本本身与 board 记录（本文不声明 PASS） |
 
 ### 2.2 对 `tui-integration.md` 最小验收矩阵的对照
 
 | 矩阵项 | 已有覆盖路径 | 本轮门禁前缺口 |
 | --- | --- | --- |
-| 首次连接 | `first_connect_status_handshake`、`state_id_mismatch_rejected` 验证握手 `state_id`、篡改身份 exit 2、缺失工作区拒绝 | 未在真 PTY 中经 `molt tui --version-workspace` 显示握手/错误；Rust 测试直接调用 `VersionWorkspace::connect` |
-| 提交 | `commit_files_tui_save` 验证 draft + `commit-files`、generation/snapshot/request ID、回执 | 未在真 PTY 中经 `Ctrl+V`、编辑、`s`、`v` 对真实内核工作区完成提交 |
-| 固定读取 | `fixed_reader` 验证旧 pin 在后续提交后仍读旧树，新 pin 读新树 | 未经 TUI 键位/渲染在真终端验证 pin/read/Tree 展示 |
-| 回退 | `file_recovery` 验证 `b` 前向 commit 恢复 `main` 直接前任；`rollback_fixed_reads` 验证 CLI rollback 后新旧读者与 TUI 状态 | TUI 无 active `switch`/`rollback` 操作；若门槛要求“界面内完成回退”，需新增按键与测试，否则明确为 CLI 边界 |
-| 冲突 | `conflict_stale` 验证 stale generation/head exit 3、编辑保留、TUI 基线漂移拒绝且不写 | 未在真 PTY 中验证冲突原因与草稿保留的可见展示 |
-| unknown 恢复 | `unknown_pending_precommit`/`postcommit`（fault-injection kernel）验证原 request ID、重启后 `recover`、不追加 generation、禁止新 ID 盲重试 | 未在真 PTY 中验证 unknown 状态文案、按键恢复与重启后路径 |
-| 审计 | `history_audit` 验证 reason、after 文件哈希、digest pending、事件定位 | 未专门覆盖 digest 失败/不可用时原始记录仍可读；当前 v2 无模型推断可标未验证 |
+| 首次连接 | `first_connect_status_handshake`、`state_id_mismatch_rejected` 验证握手 `state_id`、篡改身份 exit 2、缺失工作区拒绝；PTY 工作区场景显示握手 `state_id` | state 不符/缺失工作区尚未在真 PTY 中覆盖退出与错误文案 |
+| 提交 | `commit_files_tui_save` 验证 draft + `commit-files`、generation/snapshot/request ID、回执；PTY 工作区场景经 `Ctrl+V`、编辑、`s`、`v` 完成提交并核对回执/request ID | 未在 PTY 中覆盖提交响应未知后的查询/恢复文案（由 unknown 场景与 Rust 矩阵覆盖） |
+| 固定读取 | `fixed_reader` 验证旧 pin 在后续提交后仍读旧树，新 pin 读新树；PTY 工作区场景在真终端验证 `p`/`l`/Tree 展示 | 无 |
+| 回退 | `file_recovery` 验证 `b` 前向 commit 恢复 `main` 直接前任；`rollback_fixed_reads` 验证 CLI rollback 后新旧读者与 TUI 状态；PTY 工作区场景验证 `r` 后 `b` 恢复前任树 | TUI 无 active `switch`/`rollback` 操作；若门槛要求“界面内完成回退”，需新增按键与测试（A+），否则明确为 CLI 边界 |
+| 冲突 | `conflict_stale` 验证 stale generation/head exit 3、编辑保留、TUI 基线漂移拒绝且不写；PTY 工作区场景验证 stale `s` 显示错误并保留草稿 | 无 |
+| unknown 恢复 | `unknown_pending_precommit`/`postcommit`（fault-injection kernel）验证原 request ID、重启后 `recover`、不追加 generation、禁止新 ID 盲重试；PTY 工作区场景以 `journal.persisted` 制造 pending 后重启并验证 `r` 显示与 `u` 恢复 | postcommit 丢响应的真 PTY 重启路径尚未单独覆盖（Rust 矩阵已覆盖） |
+| 审计 | `history_audit` 验证 reason、after 文件哈希、digest pending、事件定位；PTY 工作区场景经 `h`/`a` 展示 history 与 audit 回执 | 未专门覆盖 digest 失败/不可用时原始记录仍可读；当前 v2 无模型推断可标未验证 |
 | 权限/完整性错误 | `state_id_mismatch_rejected`、`input_integrity_refusal`、导出校验/清理失败测试 | 缺少显式文件系统权限（EACCES/只读 state/不可写目录）场景与对应 UI 文案验证；未在真 PTY 验证错误退出与修复入口 |
 
 ## 3. 明确缺口
 
 1. **证据门禁未收口**：两个脚本未形成单一命令，也未进入 CI；没有按门槛要求保存到仓库外的完整证据（精确命令、cwd、环境、退出码、日志、源码摘要/脏树标记）。现有 board 记录不等于正式门禁证据。
-2. **UI/API 覆盖断层**：Rust 矩阵主要驱动 `VersionWorkspace` API；PTY 脚本覆盖 mock 入口、离线 Live、不可用面板与 resize，但没有真实 `--version-workspace` 内核工作区的终端闭环。
+2. **UI/API 覆盖断层**：Rust 矩阵仍覆盖更多故障与错误分支；PTY 脚本现已覆盖 mock 入口、离线 Live、不可用面板、resize 与真实 `--version-workspace` 内核工作区主闭环（提交、回执、history/audit、固定读取、stale 冲突保留、`b` 恢复、pending `u` 恢复），但 TUI 内 active `switch`/`rollback` 与权限/完整性错误文案仍未覆盖。
 3. **TUI 核心操作边界未裁决**：TUI 可提交、审计、pin/read、前向文件恢复和 recover pending，但不能在界面内发起 active switch/rollback；Settings 不能编辑配置。需明确这是本轮 CLI 边界还是必须补齐。
 4. **P1 能力缺失且必须保持不可用**：无 `agent/`、TS、`package.json`、SQLite 会话树、权限引擎、bwrap 工具执行器、SSE/HTTP agent、config DAG/routing；Live Approval/fork/rollback/apply 等已 fail closed，但必须在文档与验收中持续声明。
 5. **C1 凭据边界现状**：Chat 直连把 provider key 放在 TUI 进程内存；INV-6 脱敏与 INV-2 不直连 kernel 保持不变，但本轮不能声称目标态密钥隔离。
@@ -90,7 +90,7 @@
 ## 6. 优先工作分解
 
 1. **W1（P0，门禁骨架）**：建立单一 TUI 门禁脚本/命令并产出仓库外证据目录；把 `scripts/tui_acceptance.py`、`scripts/tui_pty_acceptance.py` 及 cargo 检查串起来，记录环境与源码摘要。可在 CI 增加报告性步骤，但不替换或伪造正式 C-1 门禁。
-2. **W2（P0，真实工作区 PTY 闭环）**：扩展现有 PTY 脚本，在临时内核工作区上经 `molt tui --version-workspace` 驱动 `Ctrl+V`、draft 提交、回执、history/audit、pin/read、`b` 恢复、冲突/错误显示与 80x24/120x40 resize；不调用模型/网络。
+2. **W2（P0，真实工作区 PTY 闭环）**：扩展现有 PTY 脚本，在临时内核工作区上经 `molt tui --version-workspace` 驱动 `Ctrl+V`、draft 提交、回执、history/audit、pin/read、`b` 恢复、冲突/错误显示与 80x24/120x40 resize；不调用模型/网络。当前已在 `scripts/tui_pty_acceptance.py` 加入两个真实工作区 PTY 场景（覆盖至 pending `u` 恢复；详见 `tui-integration.md`），仍需在门禁运行中保存仓外证据并由维护者复核。
 3. **W3（P0，矩阵补齐）**：补显式权限（EACCES/只读 state）场景、PTY 冲突与错误文案、audit digest 失败回退（如 CLI 可构造）、unknown 重启后 TUI 路径；重跑矩阵并把结果落入 W1 证据。
 4. **W4（P0，fail-closed 与文档）**：审计 Live 下所有 Mock/演示标签与按键拒绝路径；集中更新安装/启动、键位/帮助、不可用原因、错误恢复、CLI-only 边界、已知缺口；保存候选包外仓库安装 smoke 记录。
 5. **W5（待确认，小决策）**：确认 Q11/X2（双 TTY 缺 binary 保持 help + exit 0 或改为 exit 2）；如选 A+，补 TUI switch/rollback 与活动 config.json 只读预览及测试。
