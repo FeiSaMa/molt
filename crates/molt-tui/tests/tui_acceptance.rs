@@ -778,6 +778,29 @@ fn scenario_commit_files_tui_save(ctx: &Ctx) -> ScenarioResult {
     ))
 }
 
+fn live_app(tui: VersionWorkspace) -> molt_tui::App {
+    use molt_tui::{App, ColorMode, DataMode, Screen};
+    let mut app = App::with_screen(ColorMode::Ansi256, Screen::Settings);
+    app.mode = DataMode::Live;
+    app.version_workspace = Some(tui);
+    app.version_panel_open = true;
+    app
+}
+
+fn press(app: &mut molt_tui::App, key: char) {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+}
+
+fn screen(app: &molt_tui::App) -> String {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))
+        .expect("infallible test backend");
+    terminal
+        .draw(|f| app.draw(f))
+        .expect("infallible test backend");
+    molt_tui::app::buffer_lines(terminal.backend().buffer()).join("\n")
+}
+
 fn scenario_fixed_reader(ctx: &Ctx) -> ScenarioResult {
     let workspace = ctx.root.join("ws-reader");
     init_workspace(ctx, &workspace, &ctx.kernel)?;
@@ -849,6 +872,61 @@ fn scenario_fixed_reader(ctx: &Ctx) -> ScenarioResult {
             && tui.reader_preview.contains("reader-two"),
         "new reader did not read snapshot two: preview {:?}",
         tui.reader_preview
+    );
+    let mut app = live_app(tui);
+    let mut stale = live_app(connect_tui(ctx, &workspace)?);
+    press(&mut stale, 'z');
+    press(&mut app, 'z');
+    ensure!(
+        screen(&app).contains("Confirm rollback"),
+        "rollback confirmation missing"
+    );
+    press(&mut app, 'n');
+    ensure!(
+        cli_json(ctx, &workspace, &["status".into()])?["generation"] == 2,
+        "cancel wrote state"
+    );
+    press(&mut app, 'z');
+    press(&mut app, 'y');
+    let ws = app.version_workspace.as_ref().unwrap();
+    ensure!(
+        ws.generation == 3
+            && ws.active_snapshot.as_ref() == Some(&snapshot_one)
+            && ws.main_head.as_ref() == Some(&snapshot_two)
+            && ws.reader_preview.contains("reader-two")
+            && ws.pinned_reader.as_ref() == Some(&snapshot_two),
+        "rollback or fixed reader failed: {:?}",
+        ws.detail
+    );
+    press(&mut stale, 'y');
+    ensure!(
+        screen(&stale).contains("stale target"),
+        "stale confirmation not rejected"
+    );
+    press(&mut app, 'q');
+    press(&mut app, 'g');
+    let preview = screen(&app);
+    ensure!(
+        preview.contains("config.json · read-only")
+            && preview.contains("g3")
+            && preview.contains("reply_format plain")
+            && !preview.contains("reader-one"),
+        "unexpected Settings preview: {preview}"
+    );
+    app.version_panel_open = true;
+    press(&mut app, 'x');
+    ensure!(
+        screen(&app).contains("Confirm switch"),
+        "switch confirmation missing"
+    );
+    press(&mut app, 'y');
+    let ws = app.version_workspace.as_ref().unwrap();
+    ensure!(
+        ws.generation == 4
+            && ws.active_snapshot.as_ref() == Some(&snapshot_two)
+            && ws.reader_snapshot.as_ref() == Some(&snapshot_two),
+        "switch failed: {:?}",
+        ws.detail
     );
     kernel.stop();
     Ok(format!(
@@ -2029,7 +2107,7 @@ fn scenario_unknown_pending_precommit(ctx: &Ctx) -> ScenarioResult {
         }
     };
     let tool = "{\"tool\":\"echo\",\"output_format\":\"config\"}\n";
-    let (workspace, output, request_id, mut tui) = trigger_faulted_pending(
+    let (workspace, output, request_id, tui) = trigger_faulted_pending(
         ctx,
         "ws-pre",
         "marker-pre",
@@ -2098,6 +2176,13 @@ fn scenario_unknown_pending_precommit(ctx: &Ctx) -> ScenarioResult {
             && pointer_str(&status_after_block, "/pending_request")? == request_id,
         "pending rejection changed workspace: {status_after_block}"
     );
+    let mut blocked = live_app(tui);
+    press(&mut blocked, 'z');
+    ensure!(
+        screen(&blocked).contains("u recover same request"),
+        "missing pending guidance"
+    );
+    let mut tui = blocked.version_workspace.take().unwrap();
     let report = tui.file_recovery();
     ensure!(
         report.outcome == FileRecoveryOutcome::Rejected

@@ -150,6 +150,8 @@ pub struct App {
     session_picker: Option<SessionPickerState>,
     pub version_workspace: Option<VersionWorkspace>,
     pub version_panel_open: bool,
+    active_choice: Option<crate::version_workspace::ActiveChoice>,
+    pub(crate) config_preview: Option<String>,
     version_receipt_scroll: Option<usize>,
     pub scroll: u16,
     pub quit: bool,
@@ -246,6 +248,8 @@ impl App {
             session_picker: None,
             version_workspace: None,
             version_panel_open: false,
+            active_choice: None,
+            config_preview: None,
             version_receipt_scroll: None,
             scroll: 0,
             quit: false,
@@ -632,6 +636,7 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return;
         }
+        self.config_preview = None;
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('Q'))
         {
@@ -884,6 +889,26 @@ impl App {
             self.version_receipt_scroll = None;
             return;
         };
+        if let Some(choice) = self.active_choice.as_mut() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => self.active_choice = None,
+                KeyCode::Char('j') | KeyCode::Down => choice.step(1),
+                KeyCode::Char('k') | KeyCode::Up => choice.step(-1),
+                KeyCode::Char('y') if key.modifiers.is_empty() => {
+                    let choice = self.active_choice.take().unwrap();
+                    if let Err(error) = workspace.activate(choice) {
+                        workspace
+                            .detail
+                            .insert(0, format!("activation failed: {error}"));
+                        self.set_status(StatusLevel::Danger, error.to_string());
+                    } else {
+                        self.set_status(StatusLevel::Success, "active snapshot updated");
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some(scroll) = self.version_receipt_scroll {
             let (width, height) = self.viewport.get();
             let panel = Self::version_panel_rect(Rect::new(0, 0, width, height));
@@ -930,6 +955,16 @@ impl App {
         let result = match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.version_panel_open = false;
+                return;
+            }
+            KeyCode::Char(action @ ('x' | 'z')) if key.modifiers.is_empty() => {
+                match workspace.active_choice(action == 'x') {
+                    Ok(choice) => self.active_choice = Some(choice),
+                    Err(error) => {
+                        workspace.detail.insert(0, error.to_string());
+                        self.set_status(StatusLevel::Warning, error.to_string());
+                    }
+                }
                 return;
             }
             KeyCode::Char('r') => workspace.refresh(),
@@ -1361,6 +1396,15 @@ impl App {
             .border_style(self.theme.border())
             .style(self.theme.base());
         frame.render_widget(Clear, panel);
+        if let Some(choice) = &self.active_choice {
+            frame.render_widget(
+                Paragraph::new(choice.lines().join("\n"))
+                    .wrap(Wrap { trim: true })
+                    .block(block.title(" VERSIONS ")),
+                panel,
+            );
+            return;
+        }
         if let (Some(scroll), Some(workspace)) = (self.version_receipt_scroll, workspace) {
             let inner = block.inner(panel);
             let lines = Self::save_receipt_lines(workspace, inner.width);
@@ -1376,6 +1420,7 @@ impl App {
                 "e edit · s save · p pin reader · l read pinned · t tree · b restore previous files",
             ),
             Line::from("u recover · h history · j/k move · PgUp/PgDn · a audit · Esc close"),
+            Line::from("x switch · z rollback · r refresh"),
         ];
         if let Some(workspace) = workspace {
             if let Some(draft) = workspace.history_filter_draft() {

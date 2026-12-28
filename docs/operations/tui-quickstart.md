@@ -100,7 +100,7 @@ alternate screen 之前退出 0。Ctrl+Q 退出并恢复终端；Ctrl+C 在流�
 | Chat | 直连 DeepSeek 流式 Chat；会话以 JSONL 保存到 `$HOME/.local/share/molt/sessions/` | 内置演示会话和消息；`t` 触发 1.5 秒假流 | 无凭据/发送失败时显示 `provider unavailable` / `not sent`，不把 mock 消息当真实 |
 | Versions（Ctrl+V） | 连接本地 `--version-workspace` 后经现有 `molt version` CLI 操作 | 未连接工作区时拒绝；连接后同样操作真实本地工作区 | 未连接时状态提示 `start with --version-workspace to connect molt`；写路径仍走 CLI/kernel |
 | Tree | 未连接工作区时读取本地 JSONL 会话（只读）；连接 `--version-workspace` 时显示固定 snapshot 文件树（只读） | 完整模拟 fork-aware 会话树和 rollback | 无真实会话存储且无工作区时显示不可用及原因；不展示 Mock 节点 |
-| Settings | 只读 provider 配置和本地 workspace 元数据 | 模拟 CONFIG DAG、diff、routing、apply | config DAG/diff/routing/apply 逐项显示不可用并拒绝按键 |
+| Settings | 只读 provider 配置和本地 workspace 元数据，A+ 可按 g 预览活动配置 | 模拟 CONFIG DAG、diff、routing、apply | config DAG/diff/routing/apply 逐项显示不可用并拒绝按键 |
 | Diff | 连接 `--version-workspace` 后只读对比活动 snapshot 与其 descriptor 单父 | 模拟 2 文件 / 3 hunk / restore modal | 无工作区或不可计算时显示不可用/不支持/错误原因；不显示 mock 或部分 diff |
 | Approval | 显式不可用面板（无真实权限引擎） | 完整模拟审批 modal 和 saved rules | 所有决策被拒绝，不修改 Mock 状态；`Esc` 返回 Chat |
 
@@ -155,7 +155,7 @@ Live 模式的顶部标题会说明当前视图的数据性质，例如 `molt ·
 
 | 模式 | 键位 |
 | --- | --- |
-| Live | 只读显示 provider（model、脱敏 endpoint、credential configured）和 workspace 元数据；`j/k`、`a`、`d`、`r`、`Enter` 均显示不可用原因并拒绝，不切换面板、不写配置 |
+| Live | 只读显示 provider（model、脱敏 endpoint、credential configured）和 workspace 元数据；连接工作区后按 `g` 只读预览活动受管 `config.json`；`j/k`、`a`、`d`、`r`、`Enter` 均显示不可用原因并拒绝，不切换面板、不写配置 |
 | Mock | `j/k` 选择，`a` apply，`d` 跳到 Diff，`r` 切换 routing，`Enter` 打开详情 |
 
 ### 3.5 Diff
@@ -184,12 +184,13 @@ Live 模式的顶部标题会说明当前视图的数据性质，例如 `molt ·
 | `l` | 将已固定快照只读导出为私有临时树并载入预览；旧 pin 在后续提交后仍读旧树 |
 | `t` | 在 Tree 面板显示已固定快照文件树 |
 | `b` | 通过前向 commit-files 恢复当前 `main` 的直接前任文件树；拒绝、无变化和结果未知分别显示对应 headline |
+| `x` / `z` | A+ 原型：选择分支头切换 active / 从历史选择快照回退 active；`j/k` 或方向键选目标，`y` 确认，`Esc` 或 `n` 取消 |
 | `u` | 使用原 request ID 查询/恢复 pending 请求，不追加新 generation |
 | `h` | 读取 history；`/` 输入 event ID/generation/action 过滤，`c` 清空过滤，`j/k` 与 `PgUp`/`PgDn`/`[`/`]` 移动 |
 | `a` | 读取选中事件的 audit，显示 reason、after 文件摘要与 digest 状态 |
 | `Esc` / `q` | 关闭面板返回原视图 |
 
-Versions 面板不会发起 active `switch` 或 `rollback`；这两个动作目前只在 CLI 中提供，例如：
+A+ 原型的目标列表排除当前 active；回退列表按最近事件倒序对目标快照去重，独立于 history 过滤。核对 generation、来源和目标 ID 后再确认。两项操作都追加事件、保留分支头和固定读者；`b` 仍是独立的前向文件恢复。遇到 stale/conflict 按 `r` 刷新后重新核对；pending/unknown 禁止盲重试，用 `r` 查询状态，按第 5 节用原请求恢复。对应 CLI 示例
 
 ```bash
 molt version --workspace "$workspace" switch main --expect-generation N --expect-head SNAPSHOT
@@ -197,6 +198,8 @@ molt version --workspace "$workspace" rollback SNAPSHOT --expect-generation N
 ```
 
 回退只改变本地活动版本；TUI 不声称取消任何外部业务。
+
+Live Settings 的 `g` 每次经 status/show/export 读取活动快照，使用私有临时导出并复查状态。只显示 generation、快照短 ID 和 `reply_format` 的 `plain` / `json` 枚举，其余字段（含 prefix）隐藏。下一次按键清除预览。无受管文件、超过 64 KiB、非 JSON 对象、pending、读取失败或状态变化时不展示内容。此入口不加载草稿或固定读者，不提供配置 DAG 编辑。
 
 ## 4. 不可用面板与拒绝原因
 
@@ -301,9 +304,7 @@ HOME="$tmp_home" MOLT_TUI_BIN="$bundle/bin/molt-tui" \
 - **P1 能力未交付**：没有 TypeScript agent/broker、真实权限/审批引擎、bwrap 工具执行器、MCP 客户端、
   子 agent、记忆、SSE/HTTP agent 或 config DAG/routing 后端。Live Approval、config DAG/diff/routing/apply、
   Tree fork/rollback、Diff apply/restore/pager 保持明确不可用，不得演示为真实能力。
-- **active switch/rollback 仅 CLI**：TUI 内可提交、固定读取、`b` 前向文件恢复、`u` recover pending 和
-  查看 history/audit；在界面内发起 active `switch`/`rollback` 和只读 `config.json` 预览仍是待确认的 A+ 项，
-  不是当前门槛的默认范围。
+- **A+ 原型范围**：Versions 的 active 操作仅作用于显式连接的本地工作区，Live Settings 仅提供脱敏摘要。是否纳入正式门槛待评审。
 - **草稿范围有限**：Versions 的 `e`/`s` 只编辑并提交 `config.json` 草稿，`tool.json` 固定为内置 echo；
   这不是通用配置编辑器。
 - **凭据边界是 C1 现状**：Live Chat 的 provider key 由 TUI 进程内存持有（`molt-tui` 直接调用 provider），

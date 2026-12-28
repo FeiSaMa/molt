@@ -1,4 +1,6 @@
 //! Calls the existing `molt version` CLI for an explicitly selected workspace.
+mod active;
+pub(crate) use active::ActiveChoice;
 
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
