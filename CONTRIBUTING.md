@@ -35,6 +35,20 @@ cargo fmt --all -- --check
 cargo clippy --locked -p molt-kernel --all-targets --features fault-injection -- -D warnings
 ```
 
+For TUI changes, run the offline TUI quality gate from the repository
+worktree:
+
+```bash
+bash scripts/tui_gate.sh
+```
+
+Pass `--molt-bin /path/to/molt` when the worktree has no `.venv/bin/molt` and
+the automatic worktree/main-worktree discovery cannot find one. The gate runs
+fmt, `cargo test -p molt-tui`, TUI clippy, the real-PTY acceptance script, and
+the version-workspace acceptance matrix. It uses synthetic data only, makes no
+real model or network call, and does not alter the formal C1 gate or evidence.
+See the [TUI integration guide](docs/operations/tui-integration.md) for details.
+
 When testing interrupted transactions, verify recovery with the original
 request ID. Do not infer that an external business action happened exactly once
 from a successful local transaction. Compatibility changes should include
