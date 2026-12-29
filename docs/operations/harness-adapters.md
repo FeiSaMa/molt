@@ -1,5 +1,7 @@
 # M2-01 OpenCode pinned-read adapter validation
 
+> **2026-12-29 当前状态：** Phase 1 已按 [ADR-0031](../decisions/0031-phase1-closure-2026-12-29.md) 收口（C-1/C-3/C-4/C-5）；本文以下历史记录的 Phase 1/原生能力状态保留原貌，C1–C10 原生能力行仍未升级。
+
 **Status** — Scoped to reading a pinned snapshot with synthetic inputs. M1 and M2 acceptance remain open. The 2026-12-05 candidate rerun adds no-model pinned-input observations only; no capability row becomes `supported`, and native OpenCode submit/recovery and Codex model behavior remain unverified.
 
 ## OpenCode profile

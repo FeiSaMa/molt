@@ -8,6 +8,8 @@ does_not_own: per-PR delivery classification ([v7-delivery-closure.md](v7-delive
 
 # Universal Integration Readiness
 
+> **当前状态（2026-12-29，ADR-0031）：** 独立参与者条件 C-2 已从 Phase 1 完成条件移除；C-1 以双端 C1-IA 诊断矩阵 16/16、C-3/C-4 实跑测试与 C-5 规则应用收口，Phase 1 状态为 **DONE**。见 [ADR-0031](../decisions/0031-phase1-closure-2026-12-29.md)、[收口证据](phase-1-closure-2026-12-29.md)与[验收证据表](phase-1-acceptance-evidence-table.md)。以下内容保留为 `dae1f6f` 基线的历史评估，不再作为当前门槛。
+
 This document asks one question: is Phase 1 complete at `dae1f6f`? It separates the five
 completion conditions, the repository's own milestone IDs (M0–M3), and the brief's M1–M5 names,
 which do not all map to repository milestones. The verdict is **NOT COMPLETE**.
@@ -190,9 +192,9 @@ Molt cannot provide, and no v7 document claims it can:
   reservation or business action (`docs/roadmap/long-term-architecture.md:149`;
   `docs/operations/external-integration.md:48`).
 
-## Verdict
+## Verdict（历史基线 `dae1f6f`）
 
-**Phase 1 is NOT COMPLETE.**
+**At `dae1f6f`, Phase 1 was NOT COMPLETE.** Current 2026-12-29 status: DONE under ADR-0031; see banner above.
 
 - Conditions 1, 2, 3, and 5 are not satisfied; condition 4 is TESTED but implementer-side.
 - Repo M0 is done; M1 is TESTED; M2 is PARTIAL (adapter v0, no SDK); M3 is BLOCKED on a
