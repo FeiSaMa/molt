@@ -117,6 +117,12 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://123.example.test/x" }, numericRules).decision, "deny");
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "net:123.example.test" }, numericRules).decision, "deny");
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://127.0.0.1/x" }, numericRules).decision, "deny");
+  const wildcardRules: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-wild", action: "net.fetch", resource: "net:api?.example.test", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api1.example.test/" }, wildcardRules).decision, "deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.example.test/" }, wildcardRules).decision, "allow");
   for (const bad of ["net:", "net:example.test/path", "net:example.test?x=1", "net:example.test#frag", "net:user@example.test"]) {
     const out = evaluatePermission({ action: "net.fetch", resource: bad }, baseAllow);
     assert.equal(out.decision, "deny", bad);

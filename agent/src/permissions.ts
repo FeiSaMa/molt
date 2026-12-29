@@ -419,8 +419,19 @@ function canonicalHost(value: string): string | null {
 }
 
 function normalizeHostPattern(value: string): string {
-  const ascii = domainToASCII(value);
-  return (ascii.length > 0 ? ascii : value).toLowerCase();
+  if (!/[*?]/.test(value)) {
+    const ascii = domainToASCII(value);
+    return (ascii.length > 0 ? ascii : value).toLowerCase();
+  }
+  return value
+    .toLowerCase()
+    .split(".")
+    .map((label) => {
+      if (!/[^\x00-\x7f]/.test(label)) return label;
+      const ascii = domainToASCII(label);
+      return ascii.length > 0 ? ascii : label;
+    })
+    .join(".");
 }
 
 function parseNetworkResource(raw: string): { ok: true; canonical: string } | { ok: false; reason: string } {
