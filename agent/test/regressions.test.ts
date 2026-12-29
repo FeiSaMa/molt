@@ -74,6 +74,36 @@ test("P0-R2: URL default ports and net: forms normalize identically for rules an
   }
 });
 
+test("P0-R2b: URL rule queries and fragments are not glob wildcards", () => {
+  const rules: PermissionRule[] = [
+    { rule_id: "allow", action: "net.fetch", resource: "net:*", effect: "allow", network_allowlisted: true, order: 1 },
+    { rule_id: "deny", action: "net.fetch", resource: "https://example.test?token=abc", effect: "deny", order: 2 },
+    { rule_id: "deny-frag", action: "net.fetch", resource: "https://example.test/#frag", effect: "deny", order: 3 },
+  ];
+  for (const request of ["https://example.test/x?token=abc", "net:example.test", "https://example.test#frag"]) {
+    assert.equal(evaluatePermission({ action: "net.fetch", resource: request }, rules).decision, "deny", request);
+  }
+  const allowQuery: PermissionRule[] = [
+    { rule_id: "allow", action: "net.fetch", resource: "https://allowed.test/?token=x", effect: "allow", network_allowlisted: true, order: 1 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://allowed.test/x" }, allowQuery).decision, "allow");
+});
+
+test("P1-R3b: compound exec cannot save always via edited resource", () => {
+  const root = makeWorkspace();
+  try {
+    const rules: PermissionRule[] = [{ rule_id: "ask", action: "proc.exec", resource: "cmd:*", effect: "ask", order: 1 }];
+    const m = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: rules });
+    assert.equal(m.create(req("r1", { action: "proc.exec", resource: "cmd:git status; echo ok" }), T0).ok, true);
+    assert.equal(m.decide("r1", "always", T0, { rule: { resource: "cmd:git status" } }).ok, false);
+    assert.equal(m.create(req("r2", { action: "proc.exec", resource: "cmd:git status" }), T0).ok, true);
+    assert.equal(m.decide("r2", "always", T0, { rule: { resource: "cmd:echo changed" } }).ok, false);
+    assert.equal(m.decide("r2", "always", T0).ok, true);
+  } finally {
+    removeAll(root);
+  }
+});
+
 test("P0-R3: default always stores exact literal resources, not glob patterns", () => {
   const root = makeWorkspace();
   try {
@@ -607,6 +637,16 @@ test("P1-R7/R8: SQLite events cursor and approval/rule consistency", () => {
     }
   }, /constraint|rule|session/i);
 
+  // Updates cannot re-point an approval to an unrelated rule or move a rule across sessions.
+  runSavedRule({ id: "rule-free", approval_id: null, session_id: "s1" });
+  assert.throws(
+    () => db.prepare("UPDATE approvals SET saved_rule_id = ? WHERE id = ?").run("rule-free", "a-ok"),
+    /constraint|rule/i,
+  );
+  assert.throws(
+    () => db.prepare("UPDATE saved_rules SET session_id = ? WHERE id = ?").run("s2", "rule-ok"),
+    /constraint|rule|session/i,
+  );
   // Non-integer order and session rule without workspace fail.
   assert.throws(() => runSavedRule({ id: "rule-frac", approval_id: "a-ok", rule_order: 1.5 }), /constraint/i);
   assert.throws(() => runSavedRule({ id: "rule-nows", approval_id: "a-ok", workspace: null }), /constraint/i);

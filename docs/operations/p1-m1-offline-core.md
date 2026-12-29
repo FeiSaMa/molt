@@ -15,7 +15,7 @@
     祖先/末端 symlink 和越界路径。
   - 文件资源统一规范化为 `fs:<绝对路径>`（去掉尾斜杠，目录等价）；deny / ask / allow / saved rule
     使用同一表示匹配。请求与规则共用规范化，规则可用 `\*` / `\?` / `\\` 转义字面量。
-  - 网络资源统一为 `net:<host>`（host 小写、忽略端口与 URL 默认端口/查询）；规则和请求使用同一解析器。
+  - 网络资源统一为 `net:<host>`（host 小写、忽略端口与 URL 默认端口/查询/片段；URL 查询中的 `?` 不当作 glob）；规则和请求使用同一解析器。
   - 规则模型使用 `order` 做 last-match，`deny` 先扫描且不可被 allow / `always` 覆盖；
     同 `order` 的 allow/ask 冲突转 ask；glob 支持 `*` 与 `?`，正则元字符按字面量处理。
   - 多资源通过 `resources[]` 传入（可含多文件或 command 子命令拆分）；逐资源判定后按
@@ -47,14 +47,14 @@
   - 审批创建与实际决定都绑定可信 `existing_rules` 做 deny 门禁；`existing_rules` 缺省 order 按
     数组下标计算。新 `always` 规则 `order` 排在已有规则之后；默认保存精确字面资源（转义 glob
     元字符），显式编辑后才可扩大为模式；复合命令、无显式 allowlist 策略的网络/MCP 不允许写
-    `always`；网络/MCP `always` 继承已有显式 allowlist 资格且不得扩大资源。
+    `always`；网络/MCP `always` 继承已有显式 allowlist 资格且不得扩大资源；exec 复合命令即使编辑规则资源也不能写 `always`。
 - `contracts/{schema.sql,openapi-v3.json,events.schema.json}`
   - SQLite schema：审批终态 CHECK 用 CASE 避免 NULL 穿透；once/always/reject/timeout/cancelled
     与 `decision`、`decided_at`（相对 `expires_at` 的合法区间）、`saved_rule_id`、
     `allowed_tool_call_id` 一致；`approvals.session_id` 与 `payload_preview_json`、`expires_at`
     必填；`saved_rules` scope 为 `global|project|session`，session 规则强制 `session_id` +
     `expires_at` + `workspace`，并与 `sessions.workspace_id -> workspaces.state_root` 一致；
-    `saved_rules` 与 `approvals` 双向关联唯一且同 session（延迟外键 + 触发器）；`rule_order`
+    `saved_rules` 与 `approvals` 双向关联唯一且同 session（延迟外键 + INSERT/UPDATE 触发器）；`rule_order`
     为非负整数；`events.seq` 由持久化 `event_seq_cursor` 触发器保证全局整数、单调、删除/清理后
     不复用，且已分配序号不可 UPDATE。
   - OpenAPI：按 spec §8 对齐全部 29 条路径与模板 path 参数；fork/cancel/MCP/snapshot/SSE

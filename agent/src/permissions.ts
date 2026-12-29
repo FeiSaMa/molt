@@ -552,17 +552,12 @@ function ruleResourceMatcher(
   if (family === "net") {
     let body = pattern;
     if (/^https?:\/\//i.test(body)) {
-      if (!/[*?\\]/.test(body)) {
-        try {
-          body = new URL(body).hostname;
-        } catch {
-          body = stripHostPort(body.replace(/^https?:\/\//i, "").split("/")[0]);
-        }
-      } else {
-        body = body.replace(/^https?:\/\//i, "").split("/")[0];
-        body = body.replace(/^[^@]*@/, "");
-        body = stripHostPort(body);
-      }
+      // Host-level normalization: strip scheme, userinfo, path/query/fragment
+      // and port; a `?` in a URL query is not a glob wildcard.
+      body = body.replace(/^https?:\/\//i, "");
+      body = body.split(/[/?#]/)[0];
+      body = body.replace(/^[^@]*@/, "");
+      body = stripHostPort(body);
     } else if (body.startsWith("net:")) {
       body = stripHostPort(body.slice("net:".length));
     } else {

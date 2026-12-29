@@ -198,6 +198,19 @@ BEGIN
   SELECT RAISE(ABORT, 'constraint failed: approval must match owning saved rule and session');
 END;
 
+CREATE TRIGGER IF NOT EXISTS approvals_saved_rule_consistency_update AFTER UPDATE ON approvals
+WHEN NEW.saved_rule_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM saved_rules r WHERE r.id = NEW.saved_rule_id
+) AND NOT EXISTS (
+  SELECT 1 FROM saved_rules r
+  WHERE r.id = NEW.saved_rule_id
+    AND r.approval_id = NEW.id
+    AND r.session_id = NEW.session_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: approval must match owning saved rule and session');
+END;
+
 CREATE TRIGGER IF NOT EXISTS saved_rules_session_workspace_insert AFTER INSERT ON saved_rules
 WHEN NEW.scope = 'session' AND NOT EXISTS (
   SELECT 1 FROM sessions s JOIN workspaces w ON w.id = s.workspace_id

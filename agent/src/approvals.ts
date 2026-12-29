@@ -448,6 +448,14 @@ export class ApprovalManager {
     if (expiresMs <= referenceMs || expiresMs > referenceMs + TWENTY_FOUR_HOURS_MS) {
       return invalid("always rule TTL must be within 24 hours and in the future");
     }
+    if (record.action === "proc.exec") {
+      if (options.resource !== undefined && options.resource !== record.resource) {
+        return invalid("exec rule cannot change the approved command");
+      }
+      const approved = splitCommandResource(record.resource);
+      if (approved === null) return invalid("exec rule resource must be a cmd: resource");
+      if (approved.length > 1) return invalid("always cannot express a compound command");
+    }
     const resource = explicitResource ? (options.resource as string) : escapeGlob(record.resource);
     if (record.action === "proc.exec") {
       const subcommands = splitCommandResource(resource);
