@@ -107,6 +107,21 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     { rule_id: "allow-idn", action: "net.fetch", resource: "net:*.bücher.test", effect: "allow", network_allowlisted: true, order: 1 },
   ];
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.bücher.test/" }, idnAllow).decision, "allow");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "net:api.bücher.test" }, idnAllow).decision, "allow");
+
+  const numericRules: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-num", action: "net.fetch", resource: "https://123.example.test/", effect: "deny", order: 2 },
+    { rule_id: "deny-ip", action: "net.fetch", resource: "https://127.0.0.1/", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://123.example.test/x" }, numericRules).decision, "deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "net:123.example.test" }, numericRules).decision, "deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://127.0.0.1/x" }, numericRules).decision, "deny");
+  for (const bad of ["net:", "net:example.test/path", "net:example.test?x=1", "net:example.test#frag", "net:user@example.test"]) {
+    const out = evaluatePermission({ action: "net.fetch", resource: bad }, baseAllow);
+    assert.equal(out.decision, "deny", bad);
+    assert.equal(out.reason, "invalid_request", bad);
+  }
 });
 
 test("P1-R3b: compound exec cannot save always via edited resource", () => {
@@ -673,6 +688,17 @@ test("P1-R7/R8: SQLite events cursor and approval/rule consistency", () => {
       db
         .prepare("UPDATE approvals SET status = 'reject', decision = 'reject', saved_rule_id = NULL WHERE id = 'a-ok'")
         .run(),
+    /constraint|immutable/i,
+  );
+  insertApproval({
+    id: "a-reject",
+    request_id: "req-reject",
+    status: "reject",
+    decision: "reject",
+    decided_at: "2026-12-29T00:02:00Z",
+  });
+  assert.throws(
+    () => db.prepare("UPDATE approvals SET id = ? WHERE id = ?").run("renamed-approval", "a-reject"),
     /constraint|immutable/i,
   );
   // Non-integer order and session rule without workspace fail.

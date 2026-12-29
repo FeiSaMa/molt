@@ -419,15 +419,8 @@ function canonicalHost(value: string): string | null {
 }
 
 function normalizeHostPattern(value: string): string {
-  return value
-    .toLowerCase()
-    .split(".")
-    .map((label) => {
-      if (label.includes("*") || label.includes("?")) return label;
-      const ascii = domainToASCII(label);
-      return (ascii.length > 0 ? ascii : label).toLowerCase();
-    })
-    .join(".");
+  const ascii = domainToASCII(value);
+  return (ascii.length > 0 ? ascii : value).toLowerCase();
 }
 
 function parseNetworkResource(raw: string): { ok: true; canonical: string } | { ok: false; reason: string } {
@@ -443,9 +436,14 @@ function parseNetworkResource(raw: string): { ok: true; canonical: string } | { 
     host = url.hostname;
   } else if (raw.startsWith("net:")) {
     const authority = raw.slice("net:".length);
+    if (authority.length === 0 || /[/?#@\s\\*]/.test(authority)) {
+      return { ok: false, reason: "invalid_request" };
+    }
     const stripped = stripHostPort(authority);
-    const ascii = domainToASCII(stripped);
-    host = ascii.length > 0 ? ascii : stripped;
+    if (stripped.length === 0 || stripped.includes(":")) {
+      return { ok: false, reason: "invalid_request" };
+    }
+    host = normalizeHostPattern(stripped);
   } else {
     return { ok: false, reason: "resource_type_mismatch" };
   }

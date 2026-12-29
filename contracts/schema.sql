@@ -200,7 +200,8 @@ END;
 
 CREATE TRIGGER IF NOT EXISTS approvals_terminal_immutable_update BEFORE UPDATE ON approvals
 WHEN OLD.status <> 'pending' AND (
-  NEW.status IS NOT OLD.status
+  NEW.id IS NOT OLD.id
+  OR NEW.status IS NOT OLD.status
   OR NEW.decision IS NOT OLD.decision
   OR NEW.decided_at IS NOT OLD.decided_at
   OR NEW.saved_rule_id IS NOT OLD.saved_rule_id

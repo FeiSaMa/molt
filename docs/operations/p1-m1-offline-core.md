@@ -15,7 +15,7 @@
     祖先/末端 symlink 和越界路径。
   - 文件资源统一规范化为 `fs:<绝对路径>`（去掉尾斜杠，目录等价）；deny / ask / allow / saved rule
     使用同一表示匹配。请求与规则共用规范化，规则可用 `\*` / `\?` / `\\` 转义字面量。
-  - 网络资源统一为 `net:<host>`（host 小写、IDN 转 punycode、忽略端口与 URL 默认端口/查询/片段；URL 查询中的 `?` 不当作 glob）；规则和请求使用同一解析器。
+  - 网络资源统一为 `net:<host>`（host 小写、IDN 转 punycode、纯数字标签不被展开为 IPv4、忽略端口与 URL 默认端口/查询/片段；URL 查询中的 `?` 不当作 glob；`net:` 请求拒绝路径/查询/片段/userinfo）；规则和请求使用同一解析器。
   - 规则模型使用 `order` 做 last-match，`deny` 先扫描且不可被 allow / `always` 覆盖；
     同 `order` 的 allow/ask 冲突转 ask；glob 支持 `*` 与 `?`，正则元字符按字面量处理。
   - 多资源通过 `resources[]` 传入（可含多文件或 command 子命令拆分）；逐资源判定后按
