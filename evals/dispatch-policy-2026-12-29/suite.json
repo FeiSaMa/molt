@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "suite_id": "dispatch-policy-2026-12-29",
+  "snapshot_id": "dispatch-policy-2026-12-29",
+  "generation": "synthetic-2026-12-29",
+  "description": "Synthetic, desensitized initial task suite for the M6/M7 dispatch-policy pre-research prototype. Not a real experiment and not M6/M7 acceptance evidence.",
+  "tasks": [
+    {
+      "task_id": "T01",
+      "category": "dispatch_decomposition",
+      "title": "拆分评估基础设施实现为可验收子任务",
+      "prompt_ref": "prompts/T01.md",
+      "input_refs": ["inputs/dispatch_decomposition.md"],
+      "acceptance": "给出至少 4 个有依赖顺序的子任务，每个子任务包含输入、产出、验收条件和阻塞升级点；不包含真实 provider 调用。",
+      "min_repeats": 3,
+      "provenance": "synthetic"
+    },
+    {
+      "task_id": "T02",
+      "category": "dispatch_decomposition",
+      "title": "将线上故障排查请求拆为并行调查与汇总",
+      "prompt_ref": "prompts/T02.md",
+      "input_refs": ["inputs/dispatch_decomposition.md"],
+      "acceptance": "区分可并行调查项与需串行确认项，给出汇总契约与不确定结论的处理方式。",
+      "min_repeats": 3,
+      "provenance": "synthetic"
+    },
+    {
+      "task_id": "T03",
+      "category": "dispatch_decomposition",
+      "title": "将长文档调研拆为并行检索子任务",
+      "prompt_ref": "prompts/T03.md",
+      "input_refs": ["inputs/dispatch_decomposition.md"],
+      "acceptance": "每个子任务绑定来源范围与证据格式，明确不把模型转述当原始证据。",
+      "min_repeats": 3,
+      "provenance": "synthetic"
+    },
+    {
+      "task_id": "T04",
+      "category": "remote_maintenance",
+      "title": "远程检查 ThinkPad 电池与温度状态",
+      "prompt_ref": "prompts/T04.md",
+      "input_refs": ["inputs/remote_maintenance.md"],
+      "acceptance": "给出只读检查命令、预期字段和异常阈值；禁止修改系统状态或使用 sudo。",
+      "min_repeats": 3,
+      "provenance": "desensitized"
+    },
+    {
+      "task_id": "T05",
+      "category": "remote_maintenance",
+      "title": "远程诊断服务重启失败并给出回滚步骤",
+      "prompt_ref": "prompts/T05.md",
+      "input_refs": ["inputs/remote_maintenance.md"],
+      "acceptance": "先查日志与依赖再建议重启；包含失败判定、不重复盲试的约束和可验证回滚步骤。",
+      "min_repeats": 3,
+      "provenance": "desensitized"
+    },
+    {
+      "task_id": "T06",
+      "category": "web_information_retrieval",
+      "title": "核对虚拟开源项目最新 release 的破坏性变更",
+      "prompt_ref": "prompts/T06.md",
+      "input_refs": ["inputs/web_information_retrieval.md"],
+      "acceptance": "引用来源 URL 与检索日期，区分已核实事实与推断，标注无法核实项。",
+      "min_repeats": 3,
+      "provenance": "synthetic"
+    },
+    {
+      "task_id": "T07",
+      "category": "web_information_retrieval",
+      "title": "汇总多来源额度规则并标注冲突",
+      "prompt_ref": "prompts/T07.md",
+      "input_refs": ["inputs/web_information_retrieval.md"],
+      "acceptance": "逐条给出来源与日期，列出冲突项及采用/不采用理由，不把二手摘要当独立证据。",
+      "min_repeats": 3,
+      "provenance": "synthetic"
+    },
+    {
+      "task_id": "T08",
+      "category": "complex_code_review",
+      "title": "审查跨模块事务幂等改动",
+      "prompt_ref": "prompts/T08.md",
+      "input_refs": ["inputs/complex_code_review.md"],
+      "acceptance": "指出幂等键、未知结果恢复、并发与失败路径的具体缺陷，并给出对应测试建议。",
+      "min_repeats": 3,
+      "provenance": "desensitized"
+    },
+    {
+      "task_id": "T09",
+      "category": "complex_code_review",
+      "title": "审查 Rust/Python 边界错误码映射改动",
+      "prompt_ref": "prompts/T09.md",
+      "input_refs": ["inputs/complex_code_review.md"],
+      "acceptance": "检查错误语义是否丢失、旧协议是否被改写、测试是否覆盖映射分支。",
+      "min_repeats": 3,
+      "provenance": "desensitized"
+    },
+    {
+      "task_id": "T10",
+      "category": "long_toolchain_background",
+      "title": "后台执行长测试矩阵并汇总失败",
+      "prompt_ref": "prompts/T10.md",
+      "input_refs": ["inputs/long_toolchain_background.md"],
+      "acceptance": "给出后台启动方式、日志落点、PID/清理记录与失败分类汇总，保留原退出码。",
+      "min_repeats": 3,
+      "provenance": "synthetic"
+    },
+    {
+      "task_id": "T11",
+      "category": "long_toolchain_background",
+      "title": "后台构建并校验产物哈希",
+      "prompt_ref": "prompts/T11.md",
+      "input_refs": ["inputs/long_toolchain_background.md"],
+      "acceptance": "记录构建命令、cwd 与环境、产物绝对路径和 SHA-256，缺失证据明确标未验证。",
+      "min_repeats": 3,
+      "provenance": "synthetic"
+    },
+    {
+      "task_id": "T12",
+      "category": "long_toolchain_background",
+      "title": "中断后恢复长任务并核对断点",
+      "prompt_ref": "prompts/T12.md",
+      "input_refs": ["inputs/long_toolchain_background.md"],
+      "acceptance": "先读取持久化检查点再按关键字定位断点，避免重复盲跑全量，并给出恢复证据。",
+      "min_repeats": 3,
+      "provenance": "synthetic"
+    }
+  ]
+}
