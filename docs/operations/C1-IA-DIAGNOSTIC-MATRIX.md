@@ -1,6 +1,8 @@
 # C1-IA/1 诊断矩阵与证据索引
 
-本文仅采用诊断口径（`diagnostic=true, formal=false, synthetic=true`）。以下记录均不属于正式 C1-IA/1 证据。`tools/c1_equivalent/run.py` 仍固定返回 `BLOCKED`（退出码 3）。按 [ADR-0028 B2](../decisions/0028-c1-native-evidence-scope.md)，C-1 仍为 `unmet`。本矩阵不声称 native support 或满足严格 C-1。
+> **2026-12-29 当前状态：** 本矩阵的 16 项双端 PASS 记录已按 [ADR-0031](../decisions/0031-phase1-closure-2026-12-29.md) 接受为 Phase 1 C-1 收口依据（维护者 FeiSaMa 明确授权）。记录仍保持诊断口径（`diagnostic=true, formal=false, synthetic=true`），不是正式 C1-IA/1 seal 包，也不升级 C1–C10 原生能力行或声称 native support；`tools/c1_equivalent/run.py` 仍按原设计保持 `BLOCKED`，不作为本次收口入口。
+
+本文记录采用诊断口径（`diagnostic=true, formal=false, synthetic=true`）。以下记录不因被接受为 Phase 1 证据而改标为正式 C1-IA/1 证据。
 
 ## 快速索引
 
