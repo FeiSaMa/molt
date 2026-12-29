@@ -78,6 +78,16 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
   const baseAllow: PermissionRule[] = [
     { rule_id: "allow", action: "net.fetch", resource: "net:*", effect: "allow", network_allowlisted: true, order: 1 },
   ];
+  const expectExplicitDeny = (out: ReturnType<typeof evaluatePermission>, ruleId: string, message?: string) => {
+    assert.equal(out.decision, "deny", message);
+    assert.equal(out.reason, "explicit_deny", message);
+    assert.deepEqual(out.matched_rules, [ruleId], message);
+  };
+  const expectBaseAllow = (out: ReturnType<typeof evaluatePermission>, message?: string) => {
+    assert.equal(out.decision, "allow", message);
+    assert.equal(out.reason, "network_allowlisted", message);
+    assert.deepEqual(out.matched_rules, ["allow"], message);
+  };
   const queryDeny: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-query", action: "net.fetch", resource: "https://query.test?token=abc", effect: "deny", order: 2 },
@@ -128,106 +138,86 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     ...baseAllow,
     { rule_id: "deny-wild", action: "net.fetch", resource: "net:api?.example.test", effect: "deny", order: 2 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api1.example.test/" }, wildcardRules).decision, "deny");
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.example.test/" }, wildcardRules).decision, "allow");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://api1.example.test/" }, wildcardRules), "deny-wild");
+  expectBaseAllow(evaluatePermission({ action: "net.fetch", resource: "https://api.example.test/" }, wildcardRules));
   const idnWild: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-idn-wild", action: "net.fetch", resource: "net:bücher?.test", effect: "deny", order: 2 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, idnWild).decision, "deny");
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, idnWild).decision, "allow");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, idnWild), "deny-idn-wild");
+  expectBaseAllow(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, idnWild));
   const starIdn: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-star-idn", action: "net.fetch", resource: "net:bücher*.test", effect: "deny", order: 2 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, starIdn).decision, "deny");
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, starIdn).decision, "deny");
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher123.test/" }, starIdn).decision, "deny");
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://other.test/" }, starIdn).decision, "allow");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, starIdn), "deny-star-idn");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, starIdn), "deny-star-idn");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://bücher123.test/" }, starIdn), "deny-star-idn");
+  expectBaseAllow(evaluatePermission({ action: "net.fetch", resource: "https://other.test/" }, starIdn));
   const greek: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-greek", action: "net.fetch", resource: "https://ΟΣ.123.test/", effect: "deny", order: 2 },
   ];
-  const greekOut = evaluatePermission({ action: "net.fetch", resource: "https://ΟΣ.123.test/" }, greek);
-  assert.equal(greekOut.decision, "deny");
-  assert.equal(greekOut.reason, "explicit_deny");
-  assert.deepEqual(greekOut.matched_rules, ["deny-greek"]);
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://ΟΣ.123.test/" }, greek), "deny-greek");
   const ideographicDot: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-dot", action: "net.fetch", resource: "net:*.bücher。test", effect: "deny", order: 2 },
   ];
-  const dotOut = evaluatePermission({ action: "net.fetch", resource: "https://api.bücher。test/" }, ideographicDot);
-  assert.equal(dotOut.decision, "deny");
-  assert.equal(dotOut.reason, "explicit_deny");
-  assert.deepEqual(dotOut.matched_rules, ["deny-dot"]);
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://api.bücher。test/" }, ideographicDot), "deny-dot");
   const punyGlob: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-puny", action: "net.fetch", resource: "net:xn--bcher-kva*.test", effect: "deny", order: 2 },
   ];
-  const punyOut = evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, punyGlob);
-  assert.equal(punyOut.decision, "deny");
-  assert.equal(punyOut.reason, "explicit_deny");
-  assert.deepEqual(punyOut.matched_rules, ["deny-puny"]);
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, punyGlob).decision, "allow");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, punyGlob), "deny-puny");
+  expectBaseAllow(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, punyGlob));
   const mixedGlob: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-mixed", action: "net.fetch", resource: "net:xn--bcher-kva*.bücher.test", effect: "deny", order: 2 },
   ];
-  const mixedOut = evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher.test/" }, mixedGlob);
-  assert.equal(mixedOut.decision, "deny");
-  assert.equal(mixedOut.reason, "explicit_deny");
-  assert.deepEqual(mixedOut.matched_rules, ["deny-mixed"]);
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher.test/" }, mixedGlob), "deny-mixed");
   const punyUpper: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-upper", action: "net.fetch", resource: "net:XN--BCHER-KVA*.test", effect: "deny", order: 2 },
   ];
-  const punyUpperOut = evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, punyUpper);
-  assert.equal(punyUpperOut.decision, "deny");
-  assert.equal(punyUpperOut.reason, "explicit_deny");
-  assert.deepEqual(punyUpperOut.matched_rules, ["deny-upper"]);
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, punyUpper), "deny-upper");
   const mixedScoped1: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-scope1", action: "net.fetch", resource: "net:xn--bcher-kva*.x*.test", effect: "deny", order: 2 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher.test/" }, mixedScoped1).decision, "allow");
+  expectBaseAllow(evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher.test/" }, mixedScoped1));
   const mixedScoped2: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-scope2", action: "net.fetch", resource: "net:xn--bcher-kva*.bücher*.test", effect: "deny", order: 2 },
   ];
-  const mixedScoped2Out = evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher1.test/" }, mixedScoped2);
-  assert.equal(mixedScoped2Out.decision, "deny");
-  assert.equal(mixedScoped2Out.reason, "explicit_deny");
-  assert.deepEqual(mixedScoped2Out.matched_rules, ["deny-scope2"]);
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher1.test/" }, mixedScoped2), "deny-scope2");
   const xGlob: PermissionRule[] = [
     { rule_id: "allow-x", action: "net.fetch", resource: "net:x*.test", effect: "allow", network_allowlisted: true, order: 2 },
   ];
   const xMiss = evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, xGlob);
   assert.equal(xMiss.decision, "deny");
   assert.equal(xMiss.reason, "network_default_deny");
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://x1.test/" }, xGlob).decision, "allow");
+  const xHit = evaluatePermission({ action: "net.fetch", resource: "https://x1.test/" }, xGlob);
+  assert.equal(xHit.decision, "allow");
+  assert.equal(xHit.reason, "network_allowlisted");
+  assert.deepEqual(xHit.matched_rules, ["allow-x"]);
   const greekGlob: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-greek-glob", action: "net.fetch", resource: "net:ΟΣ*.test", effect: "deny", order: 2 },
   ];
-  const greekGlobOut = evaluatePermission({ action: "net.fetch", resource: "https://οσ1.test/" }, greekGlob);
-  assert.equal(greekGlobOut.decision, "deny");
-  assert.equal(greekGlobOut.reason, "explicit_deny");
-  assert.deepEqual(greekGlobOut.matched_rules, ["deny-greek-glob"]);
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://ος1.test/" }, greekGlob).decision, "allow");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://οσ1.test/" }, greekGlob), "deny-greek-glob");
+  expectBaseAllow(evaluatePermission({ action: "net.fetch", resource: "https://ος1.test/" }, greekGlob));
   const fullwidth: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-fw", action: "net.fetch", resource: "net:*.１２３.test", effect: "deny", order: 2 },
   ];
   for (const resource of ["https://api.１２３.test/", "https://api.123.test/"]) {
-    const fwOut = evaluatePermission({ action: "net.fetch", resource }, fullwidth);
-    assert.equal(fwOut.decision, "deny", resource);
-    assert.equal(fwOut.reason, "explicit_deny", resource);
-    assert.deepEqual(fwOut.matched_rules, ["deny-fw"], resource);
+    expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource }, fullwidth), "deny-fw", resource);
   }
   for (const bad of ["net:", "net:example.test/path", "net:example.test?x=1", "net:example.test#frag", "net:user@example.test", "net:example.test:65536"]) {
     const out = evaluatePermission({ action: "net.fetch", resource: bad }, baseAllow);
     assert.equal(out.decision, "deny", bad);
     assert.equal(out.reason, "invalid_request", bad);
+    assert.deepEqual(out.matched_rules, [], bad);
   }
   for (const badResource of [
     "net:example.test:65536",
@@ -241,41 +231,39 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
       ...baseAllow,
       { rule_id: "bad-port", action: "net.fetch", resource: badResource, effect: "deny", order: 2 },
     ];
-    assert.equal(
-      evaluatePermission({ action: "net.fetch", resource: "https://example.test/" }, badRulePort).reason,
-      "invalid_rule",
-      badResource,
-    );
+    const badRuleOut = evaluatePermission({ action: "net.fetch", resource: "https://example.test/" }, badRulePort);
+    assert.equal(badRuleOut.decision, "deny", badResource);
+    assert.equal(badRuleOut.reason, "invalid_rule", badResource);
+    assert.deepEqual(badRuleOut.matched_rules, [], badResource);
   }
-  assert.equal(
+  expectExplicitDeny(
     evaluatePermission(
       { action: "net.fetch", resource: "https://example.test/" },
       [...baseAllow, { rule_id: "leading-zero", action: "net.fetch", resource: "net:example.test:000443", effect: "deny", order: 2 }],
-    ).reason,
-    "explicit_deny",
+    ),
+    "leading-zero",
   );
   const exactShorthand: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-short", action: "net.fetch", resource: "https://127.1/", effect: "deny", order: 2 },
     { rule_id: "deny-pct", action: "net.fetch", resource: "https://b%C3%BCcher.test/", effect: "deny", order: 2 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://127.1/" }, exactShorthand).decision, "deny");
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://b%C3%BCcher.test/" }, exactShorthand).decision, "deny");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://127.1/" }, exactShorthand), "deny-short");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://b%C3%BCcher.test/" }, exactShorthand), "deny-pct");
   const questionGlob: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-qglob", action: "net.fetch", resource: "net:api.xn--bcher-kv?", effect: "deny", order: 2 },
   ];
-  assert.equal(
-    evaluatePermission({ action: "net.fetch", resource: "https://api.xn--bcher-kva/" }, questionGlob).decision,
-    "deny",
+  expectExplicitDeny(
+    evaluatePermission({ action: "net.fetch", resource: "https://api.xn--bcher-kva/" }, questionGlob),
+    "deny-qglob",
     "net: patterns treat ? as single-char glob, not a URL query delimiter",
   );
-  assert.equal(
+  expectBaseAllow(
     evaluatePermission({ action: "net.fetch", resource: "https://example.test/" }, [
       ...baseAllow,
       { rule_id: "q-only", action: "net.fetch", resource: "net:example.test?flag", effect: "deny", order: 2 },
-    ]).decision,
-    "allow",
+    ]),
   );
   const crossRules: PermissionRule[] = [
     { rule_id: "cross-cmd", action: "*", resource: "cmd:echo *", effect: "allow", order: 1 },
