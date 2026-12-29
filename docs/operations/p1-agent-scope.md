@@ -10,6 +10,20 @@
 
 > 非声明。本文只做范围、依赖、阶段与验收产物设计，不实现契约或代码，不声称 P1 已交付。不涉及 `tools/c1_equivalent/run.py`、正式门禁、既有证据或 kernel 语义。本文之后任何实现都必须先满足 §5 的 ADR / 决定门禁。
 
+## 0. 当前进度对照（2026-12-29，M1 首切片之后）
+
+历史基线（`368b9df`）的缺口描述保留在 §1–§5 中；当前状态如下，避免正文继续暗示
+`agent/`、`contracts/` 不存在。
+
+| 项目 | 当前状态（2026-12-29） |
+| --- | --- |
+| M0 决策 | 已批准（[M0 决策](p1-m0-decisions.md)）：Q1/Q2/Q5/Q7/Q8/Q9/Q12 等采用推荐值，Node 24 工具链实测。 |
+| M1 已实现子集 | `agent/src/permissions.ts`、`agent/src/approvals.ts`（离线权限判定 + 审批状态机）、`agent/test/*.test.ts`；见 [M1 离线核心](p1-m1-offline-core.md)。 |
+| 契约草案 | `contracts/schema.sql`、`contracts/openapi-v3.json`、`contracts/events.schema.json`、`contracts/README.md` 已存在并与 spec §8–§9 对齐；仅作 M0/M1 契约草案，未接真实存储/HTTP/SSE 实现。 |
+| 未实现（P 矩阵） | P-09 真实 bwrap 执行仍 BLOCKED；其余 P-01…P-12 仅完成离线判定用例，**没有**真实工具执行器、MCP stdio、TUI Approval 接线。 |
+| 未实现（P1 其余） | SQLite 会话服务与迁移、loopback HTTP / SSE agent、mock provider、bwrap 工具执行、TUI 真实接线、配置 DAG/路由、TS broker。 |
+| M1 验收 / P1 完成 | M1 仍需独立复核与验收；P1 未完成、未验收。正式 C-1 仍 `unmet`，`tools/c1_equivalent/run.py` 仍 `BLOCKED`。 |
+
 ## 1. 范围与结论
 
 ### 1.1 本文件覆盖的不可用能力
@@ -30,7 +44,7 @@
 ### 1.2 结论摘要
 
 1. 当前完整可用 GUI/TUI 门槛继续采用 G0 的 Option A，不以 P1 agent / 权限引擎为前置。上述能力在 Live 下继续显示不可用及原因，Mock 只作演示。
-2. 仓库当前没有可立即开工的 P1 实现项。全部能力受 Draft ADR、未决问题与缺失的 v3 契约共同阻塞，第一步必须是 M0 决策与契约包。
+2. 基线 `368b9df` 时仓库没有可立即开工的 P1 实现项；M0 决策与契约草案之后，M1 首个离线切片已落地（当前进度见 §0），但 P1 其余能力仍受 Draft ADR、未决问题与真实后端缺失阻塞。
 3. 最小首个编码切片推荐 **M1 纯离线权限判定核心 + 审批状态机**，在 ADR-0023 获得接受（或书面限范围启动决定）之后进行。它不接 kernel、不执行工具、不联网、不改 TUI。
 4. 实现顺序遵循 spec §17。P1 验收前不开启 P2 的 kernel 写入，因此 TS broker、配置 DAG / 路由、文件回退、Diff apply / restore 排在 P1 门禁之后。
 5. 本机 bwrap 执行探测失败。真实沙箱执行验收在此宿主上 BLOCKED，且不得降级为裸跑。宿主级修改需 FeiSaMa 批准。
@@ -42,7 +56,7 @@
 | TUI 现行可用路径 | Chat 直连 provider（TUI 进程持 key，C1 现状）、JSONL 会话、Versions 经 `molt version` → Python broker → kernel、Live Settings 只读 provider、Live Diff 只读、Live Tree 只读 | [架构](../architecture.md#tui-与版本工作区)、[TUI 集成契约](tui-integration.md)、[TUI 门槛计划](tui-gate-plan.md) |
 | 统一 TUI 门禁 | `scripts/tui_gate.sh` 串起 fmt、`cargo test -p molt-tui`、TUI clippy、PTY 与版本工作区验收矩阵 | 这是 TUI 开发回归门禁，不是 P1 门禁，也不替代正式 C1 门禁或候选包安装验收 |
 | C5 文档口径 | spec §5.6 将 2026-11-28 的 C5 验收记为自述、验收 SHA 未记录。2026-12-29 G 板块已有 `b` 前向恢复的 PTY / 矩阵证据记录 | 本文不重新裁决 C5，也不把 G 板块结果外推为 P1 或正式 C1 PASS |
-| P1 证据 | 无 | 无 `agent/`、无 `.ts`、无 `package.json`、无 `contracts/`、无 golden、无 P / G / E2E 用例实现 |
+| P1 证据 | 仅 M1 离线子集 | 基线 `368b9df` 时无 `agent/` 与 `contracts/`；当前已有 `agent/src/{permissions,approvals}.ts`、Node 24 测试与 `contracts/` 草案（见 [M1 离线核心](p1-m1-offline-core.md)），但无 golden、无真实执行器、无 SQLite/HTTP/SSE/TUI 接线，不构成 P1 验收 |
 | 验收非声明 | 不调用真实模型、网络、外部账号或正式用户 state。不伪造 PASS。不改 `tools/c1_equivalent/run.py`、正式门禁、既有证据或 kernel 语义 | AGENTS §二、§四，G / P 板块规则 |
 
 ## 3. 依赖与决定阻塞
@@ -82,9 +96,9 @@
 
 | 缺口 | 现状 | 影响 | 处理 |
 | --- | --- | --- | --- |
-| v3 契约文件 | spec §21 列为待补（W-06），`contracts/schema.sql`、`contracts/openapi-v3.json`、`contracts/events.schema.json`、`contracts/README.md` 均不存在 | M2 起的存储、HTTP、SSE 实现无冻结契约 | M0 起草并经契约 owner 评审接受。在此之前不实现持久化契约 |
+| v3 契约文件 | 基线 `368b9df` 时 `contracts/` 均不存在；当前已有 M0/M1 契约草案（`schema.sql`、`openapi-v3.json`、`events.schema.json`、`README.md`），但未冻结、未接实现 | M2 起的存储、HTTP、SSE 实现尚无冻结契约 | M0 草案已出；M2 前仍需评审/冻结并补迁移说明 |
 | Node / pnpm 版本 | ADR-0020 与 spec §4.2 硬约束为 Node 24 + pnpm 12，不依赖 Bun。本机探测为 `node v26.15.0`、`pnpm 12.29.0` | 运行时版本与 ADR 不一致，`node:sqlite` 行为不可比 | M0 决定工具链安装 / 锁定方式，并记录可复现的 Node 24 验证。不联网安装的验收环境需离线依赖 |
-| `agent/` 新包 | 目录不存在 | 新源码 / 新包必须独立验收 | M1 起新建 `agent/`，按 AGENTS §四记录精确路径、SHA-256、隔离安装位置与源码绑定 |
+| `agent/` 新包 | 基线 `368b9df` 时目录不存在；当前已有 M1 离线子集 `agent/src/`、`agent/test/` | 新源码 / 新包必须独立验收 | 继续按 AGENTS §四记录精确路径、SHA-256、隔离安装位置与源码绑定；M1 仍需独立复核 |
 | 本次宿主 bwrap | `/usr/bin/bwrap` 0.13.1。真实命令探测失败，见 §4.4 | 真实沙箱执行验收 BLOCKED | 不在本机降级。宿主级修改先经 FeiSaMa。在有可用 bwrap 的隔离环境完成 M3 真实执行验收 |
 
 ## 4. 安全与不变量
@@ -177,7 +191,7 @@
 
 ### 5.2 M1 权限判定核心 + 审批状态机（推荐最小切片）
 
-交付物（建议路径，尚未实现）
+交付物（基线 `368b9df` 时的建议路径；2026-12-29 首切片实际落在 `agent/src/{permissions,approvals}.ts`，未按建议拆分子目录，实现范围见 §0 与 [M1 离线核心](p1-m1-offline-core.md)）
 
 - `agent/package.json`、`agent/pnpm-lock.yaml`、`agent/tsconfig.json`，固定 Node 24 + pnpm 12，依赖限 MIT / Apache-2.0，不引入 provider SDK、HTTP 客户端或网络库。
 - `agent/src/permissions/rules.ts`、`engine.ts`、`approvals.ts`。实现 ADR-0023 D1–D4 的规则形状、last-match、多资源聚合、deny 先扫描、`saved_rules` 不得覆盖 deny、三态审批与超时 / 取消状态机。

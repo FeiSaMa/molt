@@ -26,6 +26,6 @@ FeiSaMa 于 2026-12-29 回复“均允许”，批准 G 板块 A+、Q11/X2、推
 
 ## 当前实现 / 非声明
 
-- M1 代码在 `agent/src/`，契约在 `contracts/`；Node 24 测试 10/10 通过。
+- M1 代码在 `agent/src/`，契约在 `contracts/`；首切片后 Node 24 测试覆盖扩展为权限 P 矩阵离线用例、审批超时/重放/隔离、SQLite 正负例、OpenAPI 语义与事件 schema 负例（测试数见执行记录）。
 - 仅纯离线判定与内存状态机；没有工具执行、bwrap、SQLite 会话服务、TS broker、SSE/HTTP agent、TUI 接线。
 - 正式 C-1 仍 `unmet`，`tools/c1_equivalent/run.py` 仍 `BLOCKED`；既有正式门禁/证据未改。
