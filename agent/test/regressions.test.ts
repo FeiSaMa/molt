@@ -74,19 +74,39 @@ test("P0-R2: URL default ports and net: forms normalize identically for rules an
   }
 });
 
-test("P0-R2b: URL rule queries and fragments are not glob wildcards", () => {
-  const rules: PermissionRule[] = [
+test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", () => {
+  const baseAllow: PermissionRule[] = [
     { rule_id: "allow", action: "net.fetch", resource: "net:*", effect: "allow", network_allowlisted: true, order: 1 },
-    { rule_id: "deny", action: "net.fetch", resource: "https://example.test?token=abc", effect: "deny", order: 2 },
-    { rule_id: "deny-frag", action: "net.fetch", resource: "https://example.test/#frag", effect: "deny", order: 3 },
   ];
-  for (const request of ["https://example.test/x?token=abc", "net:example.test", "https://example.test#frag"]) {
-    assert.equal(evaluatePermission({ action: "net.fetch", resource: request }, rules).decision, "deny", request);
-  }
+  const queryDeny: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-query", action: "net.fetch", resource: "https://query.test?token=abc", effect: "deny", order: 2 },
+  ];
+  assert.equal(
+    evaluatePermission({ action: "net.fetch", resource: "https://query.test/x?token=abc" }, queryDeny).decision,
+    "deny",
+  );
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "net:query.test" }, queryDeny).decision, "deny");
+  const fragDeny: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-frag", action: "net.fetch", resource: "https://frag.test/#frag", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://frag.test#frag" }, fragDeny).decision, "deny");
   const allowQuery: PermissionRule[] = [
     { rule_id: "allow", action: "net.fetch", resource: "https://allowed.test/?token=x", effect: "allow", network_allowlisted: true, order: 1 },
   ];
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://allowed.test/x" }, allowQuery).decision, "allow");
+
+  const idnRules: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-idn", action: "net.fetch", resource: "https://bücher.test/", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, idnRules).decision, "deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://xn--bcher-kva.test/x" }, idnRules).decision, "deny");
+  const idnAllow: PermissionRule[] = [
+    { rule_id: "allow-idn", action: "net.fetch", resource: "net:*.bücher.test", effect: "allow", network_allowlisted: true, order: 1 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.bücher.test/" }, idnAllow).decision, "allow");
 });
 
 test("P1-R3b: compound exec cannot save always via edited resource", () => {
@@ -646,6 +666,14 @@ test("P1-R7/R8: SQLite events cursor and approval/rule consistency", () => {
   assert.throws(
     () => db.prepare("UPDATE saved_rules SET session_id = ? WHERE id = ?").run("s2", "rule-ok"),
     /constraint|rule|session/i,
+  );
+  // Terminal approvals are immutable: cannot rewrite always into reject and orphan the rule.
+  assert.throws(
+    () =>
+      db
+        .prepare("UPDATE approvals SET status = 'reject', decision = 'reject', saved_rule_id = NULL WHERE id = 'a-ok'")
+        .run(),
+    /constraint|immutable/i,
   );
   // Non-integer order and session rule without workspace fail.
   assert.throws(() => runSavedRule({ id: "rule-frac", approval_id: "a-ok", rule_order: 1.5 }), /constraint/i);

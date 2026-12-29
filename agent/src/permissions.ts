@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { domainToASCII } from "node:url";
 
 export type Effect = "allow" | "deny" | "ask";
 export type ApprovalDecision = "once" | "always" | "reject" | "timeout" | "cancelled";
@@ -417,6 +418,18 @@ function canonicalHost(value: string): string | null {
   return value.toLowerCase();
 }
 
+function normalizeHostPattern(value: string): string {
+  return value
+    .toLowerCase()
+    .split(".")
+    .map((label) => {
+      if (label.includes("*") || label.includes("?")) return label;
+      const ascii = domainToASCII(label);
+      return (ascii.length > 0 ? ascii : label).toLowerCase();
+    })
+    .join(".");
+}
+
 function parseNetworkResource(raw: string): { ok: true; canonical: string } | { ok: false; reason: string } {
   let host: string;
   if (/^https?:\/\//i.test(raw)) {
@@ -430,7 +443,9 @@ function parseNetworkResource(raw: string): { ok: true; canonical: string } | { 
     host = url.hostname;
   } else if (raw.startsWith("net:")) {
     const authority = raw.slice("net:".length);
-    host = stripHostPort(authority);
+    const stripped = stripHostPort(authority);
+    const ascii = domainToASCII(stripped);
+    host = ascii.length > 0 ? ascii : stripped;
   } else {
     return { ok: false, reason: "resource_type_mismatch" };
   }
@@ -563,7 +578,8 @@ function ruleResourceMatcher(
     } else {
       body = stripHostPort(body);
     }
-    const regex = globToRegExp(`net:${body.toLowerCase()}`);
+    body = normalizeHostPattern(body);
+    const regex = globToRegExp(`net:${body}`);
     return (canonical) => regex.test(canonical);
   }
   if (family === "mcp") {

@@ -198,6 +198,27 @@ BEGIN
   SELECT RAISE(ABORT, 'constraint failed: approval must match owning saved rule and session');
 END;
 
+CREATE TRIGGER IF NOT EXISTS approvals_terminal_immutable_update BEFORE UPDATE ON approvals
+WHEN OLD.status <> 'pending' AND (
+  NEW.status IS NOT OLD.status
+  OR NEW.decision IS NOT OLD.decision
+  OR NEW.decided_at IS NOT OLD.decided_at
+  OR NEW.saved_rule_id IS NOT OLD.saved_rule_id
+  OR NEW.allowed_tool_call_id IS NOT OLD.allowed_tool_call_id
+  OR NEW.session_id IS NOT OLD.session_id
+  OR NEW.request_id IS NOT OLD.request_id
+  OR NEW.tool_call_id IS NOT OLD.tool_call_id
+  OR NEW.action IS NOT OLD.action
+  OR NEW.resource IS NOT OLD.resource
+  OR NEW.payload_fingerprint IS NOT OLD.payload_fingerprint
+  OR NEW.payload_preview_json IS NOT OLD.payload_preview_json
+  OR NEW.created_at IS NOT OLD.created_at
+  OR NEW.expires_at IS NOT OLD.expires_at
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: terminal approval is immutable');
+END;
+
 CREATE TRIGGER IF NOT EXISTS approvals_saved_rule_consistency_update AFTER UPDATE ON approvals
 WHEN NEW.saved_rule_id IS NOT NULL AND EXISTS (
   SELECT 1 FROM saved_rules r WHERE r.id = NEW.saved_rule_id

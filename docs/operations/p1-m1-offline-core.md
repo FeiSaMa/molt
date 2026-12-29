@@ -15,7 +15,7 @@
     祖先/末端 symlink 和越界路径。
   - 文件资源统一规范化为 `fs:<绝对路径>`（去掉尾斜杠，目录等价）；deny / ask / allow / saved rule
     使用同一表示匹配。请求与规则共用规范化，规则可用 `\*` / `\?` / `\\` 转义字面量。
-  - 网络资源统一为 `net:<host>`（host 小写、忽略端口与 URL 默认端口/查询/片段；URL 查询中的 `?` 不当作 glob）；规则和请求使用同一解析器。
+  - 网络资源统一为 `net:<host>`（host 小写、IDN 转 punycode、忽略端口与 URL 默认端口/查询/片段；URL 查询中的 `?` 不当作 glob）；规则和请求使用同一解析器。
   - 规则模型使用 `order` 做 last-match，`deny` 先扫描且不可被 allow / `always` 覆盖；
     同 `order` 的 allow/ask 冲突转 ask；glob 支持 `*` 与 `?`，正则元字符按字面量处理。
   - 多资源通过 `resources[]` 传入（可含多文件或 command 子命令拆分）；逐资源判定后按
@@ -54,7 +54,7 @@
     `allowed_tool_call_id` 一致；`approvals.session_id` 与 `payload_preview_json`、`expires_at`
     必填；`saved_rules` scope 为 `global|project|session`，session 规则强制 `session_id` +
     `expires_at` + `workspace`，并与 `sessions.workspace_id -> workspaces.state_root` 一致；
-    `saved_rules` 与 `approvals` 双向关联唯一且同 session（延迟外键 + INSERT/UPDATE 触发器）；`rule_order`
+    `saved_rules` 与 `approvals` 双向关联唯一且同 session（延迟外键 + INSERT/UPDATE 触发器，终态审批不可 UPDATE）；`rule_order`
     为非负整数；`events.seq` 由持久化 `event_seq_cursor` 触发器保证全局整数、单调、删除/清理后
     不复用，且已分配序号不可 UPDATE。
   - OpenAPI：按 spec §8 对齐全部 29 条路径与模板 path 参数；fork/cancel/MCP/snapshot/SSE
