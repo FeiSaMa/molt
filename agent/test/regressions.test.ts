@@ -164,8 +164,35 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     ...baseAllow,
     { rule_id: "deny-puny", action: "net.fetch", resource: "net:xn--bcher-kva*.test", effect: "deny", order: 2 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, punyGlob).decision, "deny");
+  const punyOut = evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, punyGlob);
+  assert.equal(punyOut.decision, "deny");
+  assert.equal(punyOut.reason, "explicit_deny");
+  assert.deepEqual(punyOut.matched_rules, ["deny-puny"]);
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, punyGlob).decision, "allow");
+  const mixedGlob: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-mixed", action: "net.fetch", resource: "net:xn--bcher-kva*.bücher.test", effect: "deny", order: 2 },
+  ];
+  assert.equal(
+    evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher.test/" }, mixedGlob).decision,
+    "deny",
+  );
+  const xGlob: PermissionRule[] = [
+    { rule_id: "allow-x", action: "net.fetch", resource: "net:x*.test", effect: "allow", network_allowlisted: true, order: 2 },
+  ];
+  const xMiss = evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, xGlob);
+  assert.equal(xMiss.decision, "deny");
+  assert.equal(xMiss.reason, "network_default_deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://x1.test/" }, xGlob).decision, "allow");
+  const greekGlob: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-greek-glob", action: "net.fetch", resource: "net:ΟΣ*.test", effect: "deny", order: 2 },
+  ];
+  const greekGlobOut = evaluatePermission({ action: "net.fetch", resource: "https://οσ1.test/" }, greekGlob);
+  assert.equal(greekGlobOut.decision, "deny");
+  assert.equal(greekGlobOut.reason, "explicit_deny");
+  assert.deepEqual(greekGlobOut.matched_rules, ["deny-greek-glob"]);
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://ος1.test/" }, greekGlob).decision, "allow");
   const fullwidth: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-fw", action: "net.fetch", resource: "net:*.１２３.test", effect: "deny", order: 2 },
@@ -177,11 +204,36 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     assert.equal(out.decision, "deny", bad);
     assert.equal(out.reason, "invalid_request", bad);
   }
-  const badRulePort: PermissionRule[] = [
-    ...baseAllow,
-    { rule_id: "bad-port", action: "net.fetch", resource: "net:example.test:65536", effect: "deny", order: 2 },
+  for (const badResource of [
+    "net:example.test:65536",
+    "https://example.test:65536/",
+    "net:example.test/path",
+    "net:example.test?x=1",
+    "net:example.test#frag",
+    "net:user@example.test",
+  ]) {
+    const badRulePort: PermissionRule[] = [
+      ...baseAllow,
+      { rule_id: "bad-port", action: "net.fetch", resource: badResource, effect: "deny", order: 2 },
+    ];
+    assert.equal(
+      evaluatePermission({ action: "net.fetch", resource: "https://example.test/" }, badRulePort).reason,
+      "invalid_rule",
+      badResource,
+    );
+  }
+  assert.equal(
+    evaluatePermission(
+      { action: "net.fetch", resource: "https://example.test/" },
+      [...baseAllow, { rule_id: "leading-zero", action: "net.fetch", resource: "net:example.test:000443", effect: "deny", order: 2 }],
+    ).reason,
+    "explicit_deny",
+  );
+  const crossRules: PermissionRule[] = [
+    { rule_id: "cross-cmd", action: "*", resource: "cmd:echo *", effect: "allow", order: 1 },
+    { rule_id: "cross-fs", action: "*", resource: "workspace:*.txt", effect: "allow", order: 1 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://example.test/" }, badRulePort).reason, "invalid_rule");
+  assert.equal(evaluatePermission({ action: "proc.exec", resource: "cmd:echo hi", sandbox_mode: "bwrap" }, crossRules).decision, "allow");
 });
 
 test("P1-R3b: compound exec cannot save always via edited resource", () => {

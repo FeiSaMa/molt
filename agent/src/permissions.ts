@@ -229,7 +229,10 @@ export function validateRule(rule: unknown): string | null {
     if (r.workspace.split("/").some((segment) => segment === ".." || segment === ".")) return "invalid_rule";
   }
   if (families.has("net") && pattern !== "*" && pattern !== "**") {
-    if (!validNetworkPatternAuthority(pattern)) return "invalid_rule";
+    const patternFamily = explicitFamily(pattern);
+    if (patternFamily === "net" || (patternFamily === null && families.size === 1)) {
+      if (!validNetworkPatternAuthority(pattern)) return "invalid_rule";
+    }
   }
   if (r.network_allowlisted === true) {
     if (matchedActions.length === 0) return "invalid_rule";
@@ -411,7 +414,7 @@ function parseCommandResource(raw: string): { ok: true; canonical: string[] } | 
 }
 
 function stripHostPort(value: string): string {
-  const match = /^(.*):\d{1,5}$/.exec(value);
+  const match = /^(.*):\d+$/.exec(value);
   return match ? match[1] : value;
 }
 
@@ -448,17 +451,7 @@ function normalizeRuleHostPattern(value: string): string {
     .split(".")
     .map((label) => {
       const folded = label.normalize("NFKC");
-      if (/[*?]/.test(folded)) {
-        if (!folded.includes("?") && folded.includes("*")) {
-          try {
-            const ascii = domainToASCII(folded);
-            if (ascii.length > 0) return toUnicodeHost(ascii);
-          } catch {
-            // fall through to loose mapping
-          }
-        }
-        return foldIdnaLoose(folded);
-      }
+      if (/[*?]/.test(folded)) return foldIdnaLoose(folded);
       if (/^[\x00-\x7f]+$/.test(folded)) {
         return folded.startsWith("xn--") ? toUnicodeHost(folded) : folded.toLowerCase();
       }
@@ -474,13 +467,16 @@ function normalizeRuleHostPattern(value: string): string {
 function networkRuleAuthority(pattern: string): string | null {
   if (/^https?:\/\//i.test(pattern)) {
     const rest = pattern.replace(/^https?:\/\//i, "");
-    const authority = rest.split(/[/?#]/)[0].replace(/^[^@]*@/, "");
-    return authority.length > 0 ? authority : null;
+    const rawAuthority = rest.split(/[/?#]/)[0];
+    if (rawAuthority.includes("@") || rawAuthority.length === 0) return null;
+    return rawAuthority;
   }
   if (pattern.startsWith("net:")) {
     const authority = pattern.slice("net:".length);
-    return authority.length > 0 ? authority : null;
+    if (authority.length === 0 || /[/#@\s\\=]/.test(authority)) return null;
+    return authority;
   }
+  if (/[/#@\s\\=]/.test(pattern) || pattern.length === 0) return null;
   return pattern;
 }
 
@@ -655,14 +651,27 @@ function ruleResourceMatcher(
     }
     const authority = stripHostPort(body);
     const unicodePattern = normalizeRuleHostPattern(authority);
-    const asciiPattern = authority
-      .normalize("NFKC")
-      .replace(/[\u3002\uff0e\uff61]/g, ".")
-      .toLowerCase();
     const unicodeRegex = globToRegExp(`net:${unicodePattern}`);
+    const mappedAuthority = authority.normalize("NFKC").replace(/[\u3002\uff0e\uff61]/g, ".");
+    const punyGlob = mappedAuthority
+      .split(".")
+      .some((label) => label.startsWith("xn--") && /[*?]/.test(label));
+    const asciiPattern = mappedAuthority
+      .split(".")
+      .map((label) => {
+        if (/[*?]/.test(label)) return label.toLowerCase();
+        if (/^[\x00-\x7f]+$/.test(label)) return label.toLowerCase();
+        try {
+          return (domainToASCII(label) || label).toLowerCase();
+        } catch {
+          return label.toLowerCase();
+        }
+      })
+      .join(".");
     const asciiRegex = globToRegExp(`net:${asciiPattern}`);
     return (canonical) => {
       if (unicodeRegex.test(canonical)) return true;
+      if (!punyGlob) return false;
       const host = canonical.startsWith("net:") ? canonical.slice("net:".length) : canonical;
       let asciiHost = host;
       try {
