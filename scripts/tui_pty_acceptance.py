@@ -1493,6 +1493,66 @@ def scenario_launcher_terminal_rejections(
     return "molt tui TERM=dumb and non-TTY print clear messages and exit without raw mode"
 
 
+def scenario_launcher_missing_tui_q11(
+    molt_bin: Path, root: Path
+) -> str:
+    """Q11/X2: dual-TTY bare `molt` with no molt-tui exits 2; non-TTY stays help+0."""
+    empty_bin = root / "empty-path"
+    empty_bin.mkdir()
+    env = {"PATH": str(empty_bin), "PYTHONPATH": str(REPO_ROOT)}
+
+    home = root / "home-launcher-missing-tui"
+    home.mkdir()
+    with PtySession(molt_bin, [], 80, 24, home, env_extra=env) as session:
+        code = session.wait_exit(DEFAULT_TIMEOUT)
+        raw = bytes(session.raw)
+        if code != 2:
+            raise AcceptanceError(
+                f"bare molt missing TUI dual-TTY exit code {code}\n{session.diagnostics()}"
+            )
+        message = raw.decode("utf-8", "replace")
+        require(
+            ["molt-tui not found; install it or set MOLT_TUI_BIN"],
+            message,
+            "bare molt missing TUI diagnostic",
+        )
+        forbid_bytes(
+            [b"\x1b[", b"panicked at", b"Traceback (most recent call last)"],
+            raw,
+            "bare molt missing TUI must exit cleanly without raw mode",
+        )
+
+    home = root / "home-launcher-missing-tui-non-tty"
+    home.mkdir()
+    run_env = child_env(home, "xterm-256color")
+    run_env.update(env)
+    try:
+        completed = subprocess.run(
+            [str(molt_bin)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=run_env,
+            cwd=REPO_ROOT,
+            timeout=DEFAULT_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise AcceptanceError(
+            "bare molt missing TUI non-TTY run did not exit within the timeout"
+        ) from None
+    if completed.returncode != 0:
+        raise AcceptanceError(
+            f"bare molt missing TUI non-TTY exit code {completed.returncode}: "
+            f"{completed.stderr!r}"
+        )
+    if b"usage: molt" not in completed.stdout or completed.stderr:
+        raise AcceptanceError(
+            f"bare molt missing TUI non-TTY expected help only; "
+            f"stdout={completed.stdout!r} stderr={completed.stderr!r}"
+        )
+    return "bare molt missing molt-tui: dual-TTY exit 2, non-TTY help exit 0"
+
+
 def scenario_workspace_session(
     molt_bin: Path,
     binary: Path,
@@ -2545,6 +2605,10 @@ def main(argv: list[str] | None = None) -> int:
                 lambda root: scenario_launcher_terminal_rejections(
                     molt_bin, binary, root
                 ),
+            ),
+            (
+                "launcher-missing-tui-q11-x2",
+                lambda root: scenario_launcher_missing_tui_q11(molt_bin, root),
             ),
             (
                 "workspace-session-commit-receipt-history-pin-resize",

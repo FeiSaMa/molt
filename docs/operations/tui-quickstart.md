@@ -314,8 +314,8 @@ HOME="$tmp_home" MOLT_TUI_BIN="$bundle/bin/molt-tui" \
 - **验收范围**：PTY 与验收矩阵不调用真实模型/网络；Live 场景使用关闭的 loopback 与缺失凭据。
   `scripts/tui_pty_acceptance.py` 由 `scripts/tui_gate.sh` 和 CI TUI 步骤调用，不随 `cargo test` 自动运行。
   候选包 smoke 验证 CLI/TUI/kernel 入口和 selftest，不等同于每个真实终端尺寸的人工试用记录。
-- **入口决策待确认（Q11/X2）**：当前裸 `molt` 在双 TTY 但缺失 `molt-tui` 时打印 help 并退出 0；
-  显式 `molt tui` 缺失二进制退出 2。该行为尚待维护者确认一次，不会在未确认前改变。
+- **入口行为（Q11/X2 已确认）**：裸 `molt` 在双 TTY 且缺失 `molt-tui` 时向 stderr 输出诊断并退出 2；
+  非 TTY 或 `MOLT_NO_TUI=1` 时打印 help 并退出 0；显式 `molt tui` 缺失二进制退出 2。
 - **平台与安装包**：TUI 仅支持 Linux x86_64；候选 tarball 与系统包安装器不同，原生 deb/rpm/Arch 包
   有各自安装说明和验证入口，不由此文档替代。
 

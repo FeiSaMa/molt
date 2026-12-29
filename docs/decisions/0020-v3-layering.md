@@ -122,7 +122,7 @@ truecolor 半块 → 256 色半块 → 16 色半块单/双色（非 ASCII）→ 
 | ID | 问题 | 状态 |
 |---|---|---|
 | X1 | ADR-0015 §M0「agent runtime 随 agent 归档」是否禁止 v3 agent | **已确认（用户，2026-11-21）**：M0 仅界定 v1 实验面，不禁止 v3 在 kernel 之外新建 agent |
-| X2 | 找不到 `molt-tui` 时 `exit 2` 还是回落 help | 待确认（建议 `exit 2`，与 D2 一致）。**收口条件（2026-11-27）**：B 批自然态 PTY 验收覆盖双 TTY 启动与 `molt-tui` 缺失分支——双 TTY 缺失时 `exit 2`、非 TTY 时 help + `exit 0`；证据留存并注明日期后关闭。未收口前按建议值评审，不改实现 |
+| X2 | 找不到 `molt-tui` 时 `exit 2` 还是回落 help | **已确认（FeiSaMa，2026-12-29）：双 TTY 缺失时 `exit 2`；非 TTY / `MOLT_NO_TUI=1` 时 help + `exit 0`**。自然态 PTY 场景 `launcher-missing-tui-q11-x2` 与 `tests/test_cli_tui.py` 已覆盖，行为与 D2 一致 |
 | X3 | 动效 / 鼠标默认值 | 可后调；不影响本 ADR 接受。**延期条件**：P1 动效 / 鼠标实现前再定 |
 | X4 | 是否拆出 0026 TUI 专篇 | 待评审。**本轮不拆（2026-11-27）**；延期触发条件：TUI 细节超出 spec §13 承载、TUI 需要独立验收/发布节奏、或 B 批通过后进入 P1 接线时重评。未触发前细节留在 spec §13 |
 

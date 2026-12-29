@@ -211,7 +211,7 @@ C4 / C5 在 A 批只记录状态，不在本轮修复；不得把「四面板 mo
 ### 6.1 启动
 
 1. 入口判定（`_tui_wanted`）：
-   - 无参 `molt`：`_tui_wanted` = stdin 与 stdout 都是 TTY 且 `MOLT_NO_TUI != "1"`；为真 → `execv` `molt-tui`（`MOLT_TUI_BIN` 覆盖 TUI 路径），否则打印 help 并 `exit 0`（非 TTY 时即使非 Linux 也不报平台错误）。
+   - 无参 `molt`：`_tui_wanted` = stdin 与 stdout 都是 TTY 且 `MOLT_NO_TUI != "1"`；为真时要求 Linux x86_64 并通过 `_run_tui` 启动 `molt-tui`（`MOLT_TUI_BIN` 覆盖 TUI 路径；缺失或非法时 stderr 诊断 + `exit 2`），否则打印 help 并 `exit 0`（非 TTY 时即使非 Linux 也不报平台错误）。
    - `molt tui`：显式子命令，只受 `MOLT_NO_TUI="1"` 限制（不看 TTY，便于 CI / `--selftest`）；被禁用 → stderr + `exit 2`。
    - 平台门禁：只作用于真正要启动 TUI 的路径（TTY 无参 / 显式 `molt tui`）；非 Linux x86_64 → `exit 2`（INV-9）。
 2. TUI 读 `$XDG_RUNTIME_DIR/molt/agent-<uid>.json` 获取 agent 地址与 token。
@@ -587,7 +587,7 @@ golden 只覆盖 managed 快照路径（`commit_file_contents` / `_record` / `_p
 | Q8 | provider 出网位置 / remote MCP 网络策略 | 推荐默认（待确认）：provider 在沙箱外；remote MCP 默认关，显式 allowlist |
 | Q9 | `always` 作用域 / TTL | 推荐默认（待确认）：session + 24 h |
 | Q10 | TUI 动效 / 鼠标默认 | 可后调；tmux 静态；鼠标 P1（默认关） |
-| Q11 | 无参 `molt` 找不到 `molt-tui` 时 exit 2 还是 help | 推荐默认（待确认）：exit 2。**收口条件（2026-11-27）**：B 批自然态 PTY 验收覆盖双 TTY 启动与 `molt-tui` 缺失分支——双 TTY 缺失时 exit 2、非 TTY 时 help + exit 0；证据留存并注明日期后关闭。未收口前按推荐默认评审，不改实现 |
+| Q11 | 无参 `molt` 找不到 `molt-tui` 时 exit 2 还是 help | **已确认（FeiSaMa，2026-12-29）：exit 2**。双 TTY 缺失时 stderr 诊断 + `exit 2`，非 TTY / `MOLT_NO_TUI=1` 时 help + `exit 0`。收口证据：`tests/test_cli_tui.py` 与 PTY 场景 `launcher-missing-tui-q11-x2`（已入 `scripts/tui_pty_acceptance.py` 与统一门禁） |
 | Q12 | 单 agent 多 TUI / 多 workspace 并发级别 | 推荐默认（待确认）：单 TUI 多 workspace；多客户端 P2 |
 
 | ID | 假设 | 影响 / 验证 |

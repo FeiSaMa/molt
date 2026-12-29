@@ -64,10 +64,10 @@ ADR-0019 将 v1 语义审计与迁移留在对应的历史发行归档。kernel 
 
 `crates/molt-tui` 是当前已交付的终端界面（P0 原型 + 部分现行路径）。现行路径与 v3 目标分层不同，不能把目标态当作现状：
 
-| 路径 | 现行（2026-11-28） |
+| 路径 | 现行（2026-12-29） |
 | --- | --- |
 | 入口 | `molt` 无参且 stdin/stdout 均为 TTY → `execv molt-tui`；`molt tui` 为显式子命令 |
-| 缺 `molt-tui` binary（现行行为） | 裸 `molt` + 双 TTY → help + `exit 0`（`molt/cli.py:282-288`）；显式 `molt tui` → `_run_tui(_tui_bin(), ...)`（`cli.py:299`）→ `exit 2`（`cli.py:50-56`）；非法 `MOLT_TUI_BIN` → `exit 2`（`cli.py:50-56`）。Q11/X2 的「双 TTY 缺失 → `exit 2`」是待收口的未来决策，不是当前行为 |
+| 缺 `molt-tui` binary（现行行为） | 裸 `molt` + 双 TTY → stderr 诊断 + `exit 2`；非 TTY / `MOLT_NO_TUI=1` → help + `exit 0`；显式 `molt tui` 缺 binary → `exit 2`；非法 `MOLT_TUI_BIN` → `exit 2`（Q11/X2 已于 2026-12-29 确认并收口） |
 | Chat | TUI 进程内直连 DeepSeek 流式 API，读取 `DEEPSEEK_API_KEY` 或 `MOLT_API_KEY_HELPER`；不经过 agent 中间层 |
 | 会话存储 | 本地 JSONL（`$HOME/.local/share/molt/sessions/<id>.jsonl`）；不是后端服务，也不是 SQLite |
 | Versions | `--version-workspace` → 子进程 `molt version` → Python broker → kernel；TUI 不直接接触 kernel socket；文件恢复（`b`）= 导出 `main` 直接前任文件树 + 前向提交，2026-11-28 独立 PTY / 真实 CLI 验收通过 |

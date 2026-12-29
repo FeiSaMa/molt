@@ -36,14 +36,14 @@ def test_no_args_non_tty_prints_help(monkeypatch, capsys) -> None:
     assert "usage:" in capsys.readouterr().out
 
 
-def test_no_args_tty_missing_binary_prints_help(monkeypatch, capsys) -> None:
+def test_no_args_tty_missing_binary_exits_2(monkeypatch, capsys) -> None:
     monkeypatch.delenv("MOLT_TUI_BIN", raising=False)
     monkeypatch.setattr(cli, "_tui_wanted", lambda: True)
     monkeypatch.setattr(cli, "_tui_bin", lambda: None)
-    assert cli.main([]) == 0
+    assert cli.main([]) == 2
     captured = capsys.readouterr()
-    assert "usage: molt" in captured.out
-    assert captured.err == ""
+    assert captured.out == ""
+    assert "molt-tui not found; install it or set MOLT_TUI_BIN" in captured.err
 
 
 def test_no_args_tty_execs_binary(monkeypatch) -> None:

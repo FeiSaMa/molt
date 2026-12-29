@@ -283,9 +283,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("unrecognized arguments: " + " ".join(forwarded))
     if not args.command:
         if _tui_wanted() and _tui_platform_ok():
-            binary = _tui_bin()
-            if binary is not None or "MOLT_TUI_BIN" in os.environ:
-                return _run_tui(binary, [])
+            return _run_tui(_tui_bin(), [])
         parser.print_help()
         return 0
     try:
