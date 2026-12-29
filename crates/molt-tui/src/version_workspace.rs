@@ -189,6 +189,8 @@ impl LiveDiffFile {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveDiff {
+    pub state_id: String,
+    pub generation: u64,
     pub parent: String,
     pub active: String,
     pub files: Vec<LiveDiffFile>,
@@ -1101,7 +1103,7 @@ impl VersionWorkspace {
         LiveDiffOutcome { status, cleanup }
     }
 
-    fn load_diff_inner(&self, cleanup_parent: &mut Option<PathBuf>) -> LiveDiffStatus {
+    fn load_diff_inner(&mut self, cleanup_parent: &mut Option<PathBuf>) -> LiveDiffStatus {
         let status = match self.read_status() {
             Ok(status) => status,
             Err(error) => return LiveDiffStatus::Error(format!("read status: {error:#}")),
@@ -1255,7 +1257,16 @@ impl VersionWorkspace {
                 body,
             });
         }
+        // Bind both views to the status that selected these exports.
+        self.state_id.clone_from(&status.state_id);
+        self.generation = status.generation;
+        self.active_snapshot = status.active;
+        self.last_event = status.last_event;
+        self.main_head = status.main_head;
+        self.pending_request = status.pending_request;
         LiveDiffStatus::Ready(LiveDiff {
+            state_id: status.state_id,
+            generation: status.generation,
             parent,
             active,
             files,

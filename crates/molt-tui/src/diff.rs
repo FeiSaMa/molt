@@ -170,8 +170,22 @@ impl App {
         }
     }
 
+    pub(crate) fn current_live_outcome(&self) -> Option<&LiveDiffOutcome> {
+        self.diff
+            .live
+            .as_ref()
+            .filter(|outcome| match &outcome.status {
+                LiveDiffStatus::Ready(diff) => self.version_workspace.as_ref().is_some_and(|ws| {
+                    diff.state_id == ws.state_id
+                        && diff.generation == ws.generation
+                        && Some(&diff.active) == ws.active_snapshot.as_ref()
+                }),
+                _ => true,
+            })
+    }
+
     fn live_diff(&self) -> Option<&LiveDiff> {
-        match self.diff.live.as_ref().map(|outcome| &outcome.status) {
+        match self.current_live_outcome().map(|outcome| &outcome.status) {
             Some(LiveDiffStatus::Ready(diff)) => Some(diff),
             _ => None,
         }
@@ -340,7 +354,7 @@ impl App {
 
     fn render_live_diff(&self, frame: &mut Frame, area: Rect) {
         let width = area.width;
-        let Some(outcome) = self.diff.live.as_ref() else {
+        let Some(outcome) = self.current_live_outcome() else {
             self.render_live_diff_message(
                 frame,
                 area,

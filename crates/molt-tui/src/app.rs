@@ -680,6 +680,9 @@ impl App {
             && matches!(key.code, KeyCode::Char('v') | KeyCode::Char('V'))
         {
             if self.version_workspace.is_some() {
+                // Versions owns the workspace until close, including writes
+                // with unknown outcomes. Never keep a Ready pair behind it.
+                self.diff.live = None;
                 self.version_panel_open = true;
                 self.refresh_version_status();
             } else {
@@ -955,6 +958,9 @@ impl App {
         let result = match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.version_panel_open = false;
+                if self.mode == DataMode::Live && self.screen == Screen::Diff {
+                    self.refresh_live_diff();
+                }
                 return;
             }
             KeyCode::Char(action @ ('x' | 'z')) if key.modifiers.is_empty() => {
@@ -1085,7 +1091,7 @@ impl App {
     }
 
     fn live_diff_context(&self) -> String {
-        match self.diff.live.as_ref().map(|outcome| &outcome.status) {
+        match self.current_live_outcome().map(|outcome| &outcome.status) {
             Some(LiveDiffStatus::Ready(diff)) => {
                 format!("{} changed · {} hunks", diff.files.len(), diff.hunk_count())
             }

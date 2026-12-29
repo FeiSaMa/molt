@@ -1069,6 +1069,89 @@ fn live_diff_enters_from_tab_with_a_connected_workspace() {
 }
 
 #[test]
+fn live_diff_reloads_after_versions_switch() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+    let fake = FakeMolt::new("diff-switch");
+    simple_diff_fixture(&fake);
+    let branches = |generation, active, event| {
+        status_json(generation, active, TO, event)
+            .replace(r#""main":"#, &format!(r#""side":"{FROM}","main":"#))
+    };
+    fake.respond("status", &branches(2, TO, EVENT_2));
+    fake.respond("switched", &branches(3, FROM, EVENT_3));
+    fake.respond("switch", &success_receipt(3, FROM, EVENT_3));
+    fake.respond(
+        &format!("show-{FROM}"),
+        &show_json_files(FROM, &[BEFORE], &[("config.json", &test_hash(1), 4)]),
+    );
+    fake.respond(
+        &format!("show-{BEFORE}"),
+        &show_json_files(BEFORE, &[], &[]),
+    );
+    let mut app = fake.diff_app(2, TO, TO, EVENT_2);
+    press(&mut app, KeyCode::Char('R'));
+    assert!(matches!(&app.diff.live.as_ref().unwrap().status,
+        LiveDiffStatus::Ready(diff) if diff.active == TO));
+    app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('y'));
+    assert!(fake
+        .argv()
+        .contains("switch side --expect-generation 2 --expect-head"));
+    assert_eq!(app.status_text(), Some("active snapshot updated"));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.version_panel_open);
+    assert_eq!(app.screen, Screen::Diff);
+    let ws = app.version_workspace.as_ref().unwrap();
+    assert_eq!(ws.generation, 3);
+    assert_eq!(ws.active_snapshot.as_deref(), Some(FROM));
+    let status = &app.diff.live.as_ref().unwrap().status;
+    let LiveDiffStatus::Ready(diff) = status else {
+        panic!("{status:?}")
+    };
+    assert_eq!(diff.state_id, STATE_ID);
+    assert_eq!(diff.generation, ws.generation);
+    assert_eq!(diff.active, FROM);
+    assert_eq!(diff.parent, BEFORE);
+    let frame = render(&app, 120, 30).join("\n");
+    assert!(frame.contains(&format!("active {FROM}")), "{frame}");
+    assert!(!frame.contains(&format!("active {TO}")));
+}
+
+#[test]
+fn live_diff_rejects_each_stale_key_and_discards_ready_on_failed_return() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+    let fake = FakeMolt::new("diff-stale");
+    simple_diff_fixture(&fake);
+    let mut app = fake.diff_app(2, TO, TO, EVENT_2);
+    app.refresh_live_diff();
+    let active = format!("active {TO}");
+    assert!(render(&app, 120, 30).join("\n").contains(&active));
+    for field in ["state", "generation", "active"] {
+        let mut ws = fake.workspace(2, TO, TO, EVENT_2);
+        match field {
+            "state" => ws.state_id.push_str("-replacement"),
+            "generation" => ws.generation += 1,
+            _ => ws.active_snapshot = Some(FROM.into()),
+        }
+        app.version_workspace = Some(ws);
+        assert!(
+            !render(&app, 120, 30).join("\n").contains(&active),
+            "{field}"
+        );
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    press(&mut app, KeyCode::Char('r'));
+    assert!(app.diff.live.is_none());
+    fake.exit("status", 2);
+    press(&mut app, KeyCode::Char('q'));
+    assert!(matches!(
+        app.diff.live.as_ref().expect("missing error").status,
+        LiveDiffStatus::Error(_)
+    ));
+}
+
+#[test]
 fn live_diff_reads_real_managed_snapshots_and_cleans_exports() {
     use molt_tui::version_workspace::{DiffFileStatus, LiveDiffFileBody, LiveDiffStatus};
 
@@ -1589,6 +1672,9 @@ case "$cmd" in
       exit 0
     fi
     ;;
+  switch)
+    cp "$DIR/switched.json" "$DIR/status.json"
+    resp="$DIR/switch.json"; codefile="$DIR/switch.exit"; errfile="$DIR/switch.err" ;;
   commit-files)
     resp="$DIR/commit.json"; codefile="$DIR/commit.exit"; errfile="$DIR/commit.err"
     prev=""
