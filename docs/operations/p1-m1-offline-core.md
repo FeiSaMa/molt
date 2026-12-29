@@ -13,7 +13,9 @@
   - workspace 只来自可信调用上下文 `options.workspace`；请求携带 `workspace` 字段直接拒绝；
     workspace 根必须真实存在且为目录，并检查祖先链 symlink；目标路径拒绝 `..`、反斜杠、
     祖先/末端 symlink 和越界路径。
-  - 文件资源统一规范化为 `fs:<绝对路径>`；deny / ask / allow / saved rule 使用同一表示匹配。
+  - 文件资源统一规范化为 `fs:<绝对路径>`（去掉尾斜杠，目录等价）；deny / ask / allow / saved rule
+    使用同一表示匹配。请求与规则共用规范化，规则可用 `\*` / `\?` / `\\` 转义字面量。
+  - 网络资源统一为 `net:<host>`（host 小写、忽略端口与 URL 默认端口/查询）；规则和请求使用同一解析器。
   - 规则模型使用 `order` 做 last-match，`deny` 先扫描且不可被 allow / `always` 覆盖；
     同 `order` 的 allow/ask 冲突转 ask；glob 支持 `*` 与 `?`，正则元字符按字面量处理。
   - 多资源通过 `resources[]` 传入（可含多文件或 command 子命令拆分）；逐资源判定后按
@@ -27,30 +29,46 @@
   - 统一 UTF-8 / C1 控制字符 / 严格 ISO 时间戳校验。
   - 已知边界：`lstat` 检查与真实使用之间存在检查-使用竞态；M1 没有执行器，不提供 OS 级隔离。
     真实执行器阶段必须用 `openat` / `O_NOFOLLOW` 等重新校验。
+  - 网络规则按 host 粒度匹配（忽略端口），不是 origin/路径级 allowlist；如需端口/路径级
+    隔离必须另行设计，不得把当前 host 规则当作完整网络边界。
 - `agent/src/approvals.ts`
-  - 构造时绑定可信 `session_id` 与 `workspace`；审批记录和 `always` 规则均带 session/workspace。
+  - 构造时绑定可信 `session_id` 与 `workspace`（与权限入口共用 workspace 解析，拒绝原始 `..`/
+    symlink）；审批记录和 `always` 规则均带 session/workspace。
   - 审批创建时确定 24 h 截止时间；`get`、`previewAlwaysRule`、`decide`、`expire`、`cancel`
     都检查真实截止时间，到期进入不可逆 `timeout`；未到期调用 `expire` 返回 `not_expired`。
-  - `payload_fingerprint` 为规范化 JSON 的 SHA-256 摘要；记录只返回脱敏后的 `payload_preview`，
-    不保存原始 payload；非法 JSON payload 拒绝。
+  - `payload_fingerprint` 为规范化 JSON（含 `__proto__` 自有字段）的 SHA-256 摘要；记录只返回
+    脱敏后的 `payload_preview` 深拷贝，字符串/URL/header 值也按敏感模式脱敏；资源对外展示使用
+    规范化/脱敏形式，不保存原始 payload；非法 JSON payload 拒绝。
   - 终态幂等绑定完整决策与编辑后的规则；同决策异规则、异 payload 返回 `409 request_conflict`；
-    规则 ID 唯一；空资源、非法 action/scope/TTL、非 session scope 拒绝。
-  - 预览与提交共用同一构造/校验函数；默认过期时间由审批创建时间确定，不再随调用时间漂移。
-  - 新 `always` 规则 `order` 排在调用方 `existing_rules` 与已有 saved rules 之后，可覆盖先前的
-    ask，但仍不能覆盖 deny。
+    规则 ID 与 `existing_rules` 也保持唯一；空/纯空白资源、非法 action/scope/TTL、非 session
+    scope 拒绝。`create()` 幂等重放也检查截止时间，时间倒退被拒绝。
+  - 预览与提交共用同一构造/校验函数并绑定预览指纹：预览后规则集合/顺序变化需要重新预览
+    （`409 preview_mismatch`）；默认过期时间由审批创建时间确定，不再随调用时间漂移。
+  - 审批创建与实际决定都绑定可信 `existing_rules` 做 deny 门禁；`existing_rules` 缺省 order 按
+    数组下标计算。新 `always` 规则 `order` 排在已有规则之后；默认保存精确字面资源（转义 glob
+    元字符），显式编辑后才可扩大为模式；复合命令、无显式 allowlist 策略的网络/MCP 不允许写
+    `always`；网络/MCP `always` 继承已有显式 allowlist 资格且不得扩大资源。
 - `contracts/{schema.sql,openapi-v3.json,events.schema.json}`
   - SQLite schema：审批终态 CHECK 用 CASE 避免 NULL 穿透；once/always/reject/timeout/cancelled
-    与 `decision`、`decided_at`、`saved_rule_id`、`allowed_tool_call_id` 一致；`approvals.session_id`
-    与 `payload_preview_json`、`expires_at` 必填；`saved_rules` scope 为
-    `global|project|session`，session 规则强制 `session_id` + `expires_at`；`events.seq`
-    全局唯一且触发器保证单调递增。
+    与 `decision`、`decided_at`（相对 `expires_at` 的合法区间）、`saved_rule_id`、
+    `allowed_tool_call_id` 一致；`approvals.session_id` 与 `payload_preview_json`、`expires_at`
+    必填；`saved_rules` scope 为 `global|project|session`，session 规则强制 `session_id` +
+    `expires_at` + `workspace`，并与 `sessions.workspace_id -> workspaces.state_root` 一致；
+    `saved_rules` 与 `approvals` 双向关联唯一且同 session（延迟外键 + 触发器）；`rule_order`
+    为非负整数；`events.seq` 由持久化 `event_seq_cursor` 触发器保证全局整数、单调、删除/清理后
+    不复用，且已分配序号不可 UPDATE。
   - OpenAPI：按 spec §8 对齐全部 29 条路径与模板 path 参数；fork/cancel/MCP/snapshot/SSE
-    （`since`、`Last-Event-ID`、`410`）对齐；审批决策/规则编辑与权限规则 schema 带约束。
+    （`since`、`Last-Event-ID`、`410` 单层错误体）对齐；变更操作声明 `Idempotency-Key` 头与
+    `Idempotent-Replay` 响应头，`request_id`/header 二选一；审批请求按 decision 分支限制 `rule`
+    仅用于 `always`；权限规则 `order` 为整数并为 session 规则加条件必填。契约测试覆盖语义与
+    正负例，但未执行第三方完整 OpenAPI 3.0 校验器，M2 前仍需评审冻结。
   - events schema：只允许 spec §9 的 12 类持久化事件，按类型约束必填 payload；`redacted`
     必填且必须为 `true`（脱敏必须在写事件前完成）。
 - `agent/test/*.test.ts`：Node 24 原生 TypeScript 测试，覆盖 P-01…P-12 离线矩阵映射
-  （P-09 真实 bwrap 除外）、P0 错误放行回归、审批超时/重放/脱敏/隔离、SQLite 正负例、
-  OpenAPI 语义校验、事件 schema 正负例与文件系统树摘要零写入测试。
+  （P-09 真实 bwrap 除外）、两轮审查反例回归（路径/网络规范化、可信 workspace、字面量
+  `always`、deny 门禁、24 h 入口、重放/预览绑定、脱敏深拷贝、SQLite 游标与审批-规则一致性、
+  OpenAPI 语义、事件 schema 全字段负例）、隔离 HOME/XDG/cwd/TMPDIR 的文件系统树摘要零写入
+  测试。当前测试数量见执行记录。
 
 ## P 矩阵覆盖映射（M1 离线部分）
 

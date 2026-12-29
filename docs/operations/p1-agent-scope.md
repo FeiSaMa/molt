@@ -19,7 +19,7 @@
 | --- | --- |
 | M0 决策 | 已批准（[M0 决策](p1-m0-decisions.md)）：Q1/Q2/Q5/Q7/Q8/Q9/Q12 等采用推荐值，Node 24 工具链实测。 |
 | M1 已实现子集 | `agent/src/permissions.ts`、`agent/src/approvals.ts`（离线权限判定 + 审批状态机）、`agent/test/*.test.ts`；见 [M1 离线核心](p1-m1-offline-core.md)。 |
-| 契约草案 | `contracts/schema.sql`、`contracts/openapi-v3.json`、`contracts/events.schema.json`、`contracts/README.md` 已存在并与 spec §8–§9 对齐；仅作 M0/M1 契约草案，未接真实存储/HTTP/SSE 实现。 |
+| 契约草案 | `contracts/schema.sql`、`contracts/openapi-v3.json`、`contracts/events.schema.json`、`contracts/README.md` 已存在，并通过离线语义/正负例测试覆盖 spec §8–§9 的主要边界；仍是 M0/M1 草案，未跑第三方完整 OpenAPI 校验器、未冻结，未接真实存储/HTTP/SSE 实现。 |
 | 未实现（P 矩阵） | P-09 真实 bwrap 执行仍 BLOCKED；其余 P-01…P-12 仅完成离线判定用例，**没有**真实工具执行器、MCP stdio、TUI Approval 接线。 |
 | 未实现（P1 其余） | SQLite 会话服务与迁移、loopback HTTP / SSE agent、mock provider、bwrap 工具执行、TUI 真实接线、配置 DAG/路由、TS broker。 |
 | M1 验收 / P1 完成 | M1 仍需独立复核与验收；P1 未完成、未验收。正式 C-1 仍 `unmet`，`tools/c1_equivalent/run.py` 仍 `BLOCKED`。 |

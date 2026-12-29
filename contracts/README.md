@@ -6,13 +6,16 @@ pure offline permission core and approval state machine (M1) are implemented in 
 No kernel/CLI/TUI contract is changed by these files, and these drafts are not frozen or wired
 to a real SQLite/HTTP/SSE implementation.
 
-- `schema.sql`: SQLite schema for sessions/tree, events (global monotonic `seq`), approvals
-  (terminal-state CHECK, trusted session, hashed fingerprint, redacted preview, 24 h deadline),
-  saved rules (session identity/expiry constraints, global/project/session scopes), tool calls,
-  memories/FTS5 (trigram), MCP servers, requests/idempotency and usage.
-- `openapi-v3.json`: `/v1` loopback HTTP surface aligned with spec §8 (29 paths with declared
-  path parameters, request_id/Idempotency-Key, error envelope, approval decision and SSE
-  `since` / `Last-Event-ID` / `410` semantics).
+- `schema.sql`: SQLite schema for sessions/tree (sessions require workspace), events (persistent
+  integer cursor: global, monotonic, immutable and non-reusable `seq`), approvals (terminal-state
+  CHECK, trusted session, hashed fingerprint, redacted preview, 24 h deadline, decided-at window),
+  saved rules (session identity/expiry/workspace constraints matching the session workspace,
+  unique bidirectional approval link, integer `rule_order`, global/project/session scopes),
+  tool calls, memories/FTS5 (trigram), MCP servers, requests/idempotency and usage.
+- `openapi-v3.json`: `/v1` loopback HTTP surface aligned with spec §8 by the offline semantic
+  tests (29 paths with declared path parameters, Idempotency-Key/Idempotent-Replay, error
+  envelope, approval decision/rule branching, SSE `since` / `Last-Event-ID` / `410` body).
+  This is still an M0/M1 draft: no third-party full OpenAPI 3.0 validator or M2 freeze yet.
 - `events.schema.json`: spec §9 persisted event set (12 types) with per-type required payload
   fields; `redacted` is required and must be true because redaction happens before persistence.
 

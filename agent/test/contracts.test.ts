@@ -113,6 +113,16 @@ function validate(schema: Record<string, unknown>, value: unknown, doc: Record<s
   return null;
 }
 
+function walk(node: unknown, visit: (value: Record<string, unknown>, path: string) => void, path = "$"): void {
+  if (Array.isArray(node)) {
+    node.forEach((item, index) => walk(item, visit, `${path}[${index}]`));
+  } else if (node && typeof node === "object") {
+    const obj = node as Record<string, unknown>;
+    visit(obj, path);
+    for (const [key, value] of Object.entries(obj)) walk(value, visit, `${path}.${key}`);
+  }
+}
+
 function checkRefs(node: unknown): void {
   if (Array.isArray(node)) {
     for (const item of node) checkRefs(item);
@@ -202,14 +212,46 @@ test("OpenAPI has all spec paths, methods, path parameters and expected semantic
 
   const approvals = openapi.paths["/v1/approvals/{id}"].post;
   const approvalBody = approvals.requestBody.content["application/json"].schema;
-  assert.deepEqual(approvalBody.properties.decision.enum, ["once", "always", "reject"]);
-  const rule = approvalBody.properties.rule;
-  assert.equal(rule.type, "object");
-  assert.equal(rule.additionalProperties, false);
-  assert.deepEqual(rule.properties.scope.enum, ["session"]);
-  assert.ok(rule.properties.expires_at);
+  assert.ok(Array.isArray(approvalBody.oneOf) && approvalBody.oneOf.length === 3);
+  const validateApproval = (body: unknown) => validate(approvalBody, body, openapi);
+  assert.equal(validateApproval({ request_id: "r", decision: "once" }), null);
+  assert.ok(validateApproval({ request_id: "r", decision: "once", rule: { resource: "x" } }));
+  assert.equal(validateApproval({ request_id: "r", decision: "reject" }), null);
+  assert.ok(validateApproval({ request_id: "r", decision: "reject", rule: {} }));
+  assert.equal(validateApproval({ request_id: "r", decision: "always", rule: { resource: "x", scope: "session" } }), null);
+  assert.ok(validateApproval({ request_id: "r", decision: "always", rule: { scope: "project" } }));
+  assert.ok(validateApproval({ request_id: "r", decision: "bogus" }));
   assert.ok(approvals.responses["404"]);
   assert.ok(approvals.responses["409"]);
+  assert.ok(approvals.responses["400"]);
+
+  const mutations: Array<[string, string]> = [];
+  for (const [route, item] of Object.entries(openapi.paths)) {
+    for (const method of ["post", "patch", "put"]) {
+      if (!(item as Record<string, unknown>)[method]) continue;
+      mutations.push([route, method]);
+      const operation = (item as Record<string, Record<string, unknown>>)[method];
+      const params = [
+        ...(((item as Record<string, unknown>).parameters as Record<string, unknown>[] | undefined) ?? []),
+        ...((operation.parameters as Record<string, unknown>[] | undefined) ?? []),
+      ];
+      assert.ok(params.some((param) => param.name === "Idempotency-Key" && param.in === "header"), `${method} ${route} header`);
+      assert.ok(operation.responses["400"], `${method} ${route} 400`);
+      assert.ok(operation.responses["409"], `${method} ${route} 409`);
+      const okResponse = operation.responses["200"];
+      assert.ok(okResponse.headers?.["Idempotent-Replay"], `${method} ${route} replay header`);
+      const bodySchema = operation.requestBody.content["application/json"].schema;
+      if (bodySchema && bodySchema.properties) {
+        assert.ok(!(bodySchema.required ?? []).includes("request_id"), `${method} ${route} body must allow header-only idempotency`);
+      }
+    }
+  }
+  assert.ok(mutations.length >= 14);
+  walk(openapi, (node, path) => {
+    if (Array.isArray(node.required)) {
+      assert.ok(node.required.length > 0, `${path} required must be non-empty`);
+    }
+  });
 
   const events = openapi.paths["/v1/events"].get;
   const params = events.parameters as Record<string, unknown>[];
@@ -217,7 +259,10 @@ test("OpenAPI has all spec paths, methods, path parameters and expected semantic
   assert.ok(params.some((param) => param.name === "Last-Event-ID" && param.in === "header"));
   assert.ok(events.responses["200"].content["text/event-stream"]);
   assert.ok(events.responses["410"]);
-  assert.ok(events.responses["410"].content["application/json"].schema);
+  const goneSchema = events.responses["410"].content["application/json"].schema;
+  assert.equal(validate(goneSchema, { error: { code: "gone", message: "resync" }, min_seq: 5 }, openapi), null);
+  assert.ok(validate(goneSchema, { error: { error: { code: "gone", message: "resync" } }, min_seq: 5 }, openapi));
+  assert.ok(validate(goneSchema, { error: { code: "gone", message: "resync" } }, openapi));
 
   const snapshots = openapi.paths["/v1/workspaces/{id}/snapshots"].post;
   assert.ok(snapshots.requestBody);
@@ -225,7 +270,21 @@ test("OpenAPI has all spec paths, methods, path parameters and expected semantic
   const rulesSchema = permissionsGet.responses["200"].content["application/json"].schema;
   const ruleItem = rulesSchema.properties.rules.items;
   assert.deepEqual(ruleItem.properties.scope.enum, ["global", "project", "session"]);
-  assert.ok(ruleItem.properties.order);
+  assert.equal(ruleItem.properties.order.type, "integer");
+  const baseRule = {
+    id: "r1",
+    action: "fs.read",
+    resource: "workspace:*",
+    effect: "allow",
+    scope: "session",
+    order: 1,
+  };
+  assert.equal(validate(ruleItem, { ...baseRule, session_id: "s1", expires_at: "2026-12-30T00:00:00Z", workspace: "/tmp/ws" }, openapi), null);
+  assert.ok(validate(ruleItem, baseRule, openapi));
+  assert.ok(validate(ruleItem, { ...baseRule, workspace: "/tmp/ws" }, openapi));
+  assert.ok(validate(ruleItem, { ...baseRule, session_id: "s1", workspace: "/tmp/ws" }, openapi));
+  assert.equal(validate(ruleItem, { ...baseRule, scope: "global" }, openapi), null);
+  assert.ok(validate(ruleItem, { ...baseRule, order: 1.5 }, openapi));
 });
 
 test("events schema enforces spec persisted event set, required payloads and completed redaction", () => {
@@ -265,14 +324,22 @@ test("events schema enforces spec persisted event set, required payloads and com
     "config.applied": { session_id: "s1", config_id: "c2", from_config_id: "c1" },
     "memory.written": { scope: "project", path: "memory.md", id: "mem1", action: "write" },
   };
+  const requiredByType: Record<string, string[]> = {};
+  for (const branch of eventsSchema.allOf as Record<string, unknown>[]) {
+    const type = branch.if.properties.type.const as string;
+    requiredByType[type] = branch.then.properties.payload.required as string[];
+  }
   for (const type of expectedTypes) {
     const event = { seq: 1, type, created_at: now, payload: validPayloads[type], redacted: true };
     assert.equal(validate(eventsSchema, event, eventsSchema), null, type);
-    const missing = { ...validPayloads[type] };
-    const firstKey = Object.keys(missing)[0];
-    delete missing[firstKey];
-    const bad = { ...event, payload: missing };
-    assert.ok(validate(eventsSchema, bad, eventsSchema), `${type} missing ${firstKey} should fail`);
+    const required = Object.keys(validPayloads[type]);
+    assert.deepEqual([...requiredByType[type]].sort(), [...required].sort(), `${type} required fields`);
+    for (const key of required) {
+      const missing = { ...validPayloads[type] };
+      delete missing[key];
+      const bad = { ...event, payload: missing };
+      assert.ok(validate(eventsSchema, bad, eventsSchema), `${type} missing ${key} should fail`);
+    }
   }
   const base = { seq: 1, type: "turn.cancelled", created_at: now, payload: { turn_id: "t1" } };
   assert.ok(validate(eventsSchema, base, eventsSchema), "missing redacted must fail");
@@ -352,6 +419,7 @@ test("SQLite approvals constraints reject illegal terminal states and NULL bypas
     decided_at: "2026-12-29T00:01:00Z",
     allowed_tool_call_id: "call-1",
   });
+  db.exec("BEGIN");
   insertApproval(db, {
     id: "a3",
     request_id: "req-3",
@@ -360,6 +428,10 @@ test("SQLite approvals constraints reject illegal terminal states and NULL bypas
     decided_at: "2026-12-29T00:02:00Z",
     saved_rule_id: "saved-req-3",
   });
+  db.prepare(
+    "INSERT INTO saved_rules(id, approval_id, session_id, workspace, action, resource, effect, scope, expires_at, rule_order, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+  ).run("saved-req-3", "a3", "s1", "/tmp/ws-synthetic", "fs.read", "notes.md", "allow", "session", "2026-12-30T00:00:00Z", 1, "2026-12-29T00:02:00Z");
+  db.exec("COMMIT");
   insertApproval(db, {
     id: "a4",
     request_id: "req-4",
@@ -379,6 +451,8 @@ test("SQLite approvals constraints reject illegal terminal states and NULL bypas
     { status: "once", decision: "once", decided_at: "2026-12-29T00:01:00Z" },
     { status: "once", decision: "once", decided_at: "2026-12-29T00:01:00Z", allowed_tool_call_id: "other-call" },
     { status: "once", decision: "once", allowed_tool_call_id: "call-1" },
+    { status: "once", decision: "once", decided_at: "2026-12-31T00:00:00Z", allowed_tool_call_id: "call-1" },
+    { status: "timeout", decision: "timeout", decided_at: "2026-12-29T00:01:00Z" },
     { status: "always", decision: "always", decided_at: "2026-12-29T00:01:00Z" },
     { status: "always", decision: "always", saved_rule_id: "saved-req-3" },
     { status: "reject", decision: "reject", decided_at: "2026-12-29T00:01:00Z", saved_rule_id: "saved-req-3" },
@@ -405,6 +479,7 @@ test("SQLite saved_rules enforces session identity/expiry and valid scopes", () 
       id: `rule-${Math.random()}`,
       approval_id: null,
       session_id: "s1",
+      workspace: "/tmp/ws-synthetic",
       action: "fs.read",
       resource: "notes.md",
       effect: "allow",
@@ -421,23 +496,26 @@ test("SQLite saved_rules enforces session identity/expiry and valid scopes", () 
     );
   };
   insertRule();
-  insertRule({ scope: "global", session_id: null, expires_at: null });
-  insertRule({ scope: "project", session_id: "s1", expires_at: null });
+  insertRule({ scope: "global", session_id: null, workspace: null, expires_at: null });
+  insertRule({ scope: "project", session_id: "s1", workspace: "/tmp/ws-synthetic", expires_at: null });
   for (const bad of [
     { scope: "session", session_id: null },
     { scope: "session", expires_at: null },
+    { scope: "session", workspace: null },
+    { scope: "session", workspace: "/tmp/wrong" },
     { scope: "user" },
     { effect: "bogus" },
     { network_allowlisted: 2 },
     { rule_order: -1 },
+    { rule_order: 1.5 },
   ]) {
     assert.throws(() => insertRule(bad), /constraint|NOT NULL/i, JSON.stringify(bad));
   }
 });
 
-test("SQLite events seq is globally unique and monotonically increasing", () => {
+test("SQLite events seq is globally unique, monotonic and immutable", () => {
   const db = freshDb();
-  const insertEvent = (id: string, session: string | null, seq: number, type = "turn.cancelled"): void => {
+  const insertEvent = (id: string, session: string | null, seq: number | string, type = "turn.cancelled"): void => {
     db.prepare(
       "INSERT INTO events(id, session_id, seq, type, payload_json, created_at) VALUES (?,?,?,?,?,?)",
     ).run(id, session, seq, type, "{}", "2026-12-29T00:00:00Z");
@@ -448,5 +526,10 @@ test("SQLite events seq is globally unique and monotonically increasing", () => 
   assert.throws(() => insertEvent("e4", "s1", 1), /constraint|monotonic/i);
   assert.throws(() => insertEvent("e5", "s1", 0), /constraint|monotonic/i);
   insertEvent("e6", null, 3);
-  assert.throws(() => db.prepare("UPDATE events SET seq = 2 WHERE id = 'e6'").run(), /constraint|monotonic/i);
+  assert.throws(() => db.prepare("UPDATE events SET seq = 4 WHERE id = 'e6'").run(), /immutable|constraint/i);
+  assert.throws(() => insertEvent("e7", "s1", 1.5), /constraint|monotonic|integer/i);
+  assert.throws(() => insertEvent("e8", "s1", "zz"), /constraint|monotonic|integer/i);
+  db.exec("DELETE FROM events");
+  assert.throws(() => insertEvent("e9", "s1", 1), /constraint|monotonic/i);
+  insertEvent("e10", "s1", 4);
 });

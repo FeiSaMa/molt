@@ -48,6 +48,26 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -64,7 +84,6 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true,
-                  "required": [],
                   "properties": {
                     "sessions": {
                       "type": "array",
@@ -73,6 +92,26 @@
                       }
                     }
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -89,9 +128,6 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "request_id"
-                ],
                 "properties": {
                   "request_id": {
                     "type": "string",
@@ -103,16 +139,69 @@
                   "workspace_id": {
                     "type": "string"
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/sessions/{id}": {
@@ -143,6 +232,26 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -156,9 +265,6 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "request_id"
-                ],
                 "properties": {
                   "request_id": {
                     "type": "string",
@@ -167,14 +273,26 @@
                   "title": {
                     "type": "string"
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -185,8 +303,49 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/sessions/{id}/tree": {
@@ -210,6 +369,26 @@
           },
           "404": {
             "description": "not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -258,6 +437,26 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -285,7 +484,6 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "request_id",
                   "boundary_node_id"
                 ],
                 "properties": {
@@ -297,14 +495,26 @@
                     "type": "string",
                     "minLength": 1
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -317,7 +527,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -326,7 +556,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/sessions/{id}/leaf": {
@@ -352,7 +593,6 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "request_id",
                   "node_id"
                 ],
                 "properties": {
@@ -364,14 +604,26 @@
                     "type": "string",
                     "minLength": 1
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -384,7 +636,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -393,7 +665,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/sessions/{id}/rollback": {
@@ -419,7 +702,6 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "request_id",
                   "targets"
                 ],
                 "properties": {
@@ -433,14 +715,26 @@
                   "node_id": {
                     "type": "string"
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -453,7 +747,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -462,7 +776,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/sessions/{id}/messages": {
@@ -488,7 +813,6 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "request_id",
                   "content"
                 ],
                 "properties": {
@@ -502,14 +826,26 @@
                   "node_id": {
                     "type": "string"
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -522,7 +858,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -531,7 +887,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/turns/{tid}/cancel": {
@@ -551,7 +918,18 @@
         "operationId": "cancelTurn",
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -564,7 +942,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -581,19 +979,28 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "request_id"
-                ],
                 "properties": {
                   "request_id": {
                     "type": "string",
                     "minLength": 1
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/events": {
@@ -649,7 +1056,7 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
             "content": {
               "application/json": {
                 "schema": {
@@ -664,19 +1071,43 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "error",
                     "min_seq"
                   ],
                   "properties": {
                     "error": {
-                      "$ref": "#/components/schemas/Error"
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
                     },
                     "min_seq": {
                       "type": "integer",
                       "minimum": 1
                     }
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -712,6 +1143,26 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -728,7 +1179,6 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true,
-                  "required": [],
                   "properties": {
                     "approvals": {
                       "type": "array",
@@ -737,6 +1187,26 @@
                       }
                     }
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -764,61 +1234,112 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "request_id",
-                  "decision"
-                ],
-                "properties": {
-                  "request_id": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "decision": {
-                    "type": "string",
-                    "enum": [
-                      "once",
-                      "always",
-                      "reject"
-                    ]
-                  },
-                  "rule": {
+                "description": "Either body request_id or Idempotency-Key header is required for mutations. rule is only allowed for decision=always.",
+                "oneOf": [
+                  {
                     "type": "object",
                     "additionalProperties": false,
+                    "required": [
+                      "decision"
+                    ],
                     "properties": {
-                      "rule_id": {
+                      "request_id": {
                         "type": "string",
                         "minLength": 1
                       },
-                      "action": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "resource": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "scope": {
+                      "decision": {
                         "type": "string",
                         "enum": [
-                          "session"
+                          "once"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "decision"
+                    ],
+                    "properties": {
+                      "request_id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "decision": {
+                        "type": "string",
+                        "enum": [
+                          "always"
                         ]
                       },
-                      "expires_at": {
+                      "rule": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "rule_id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "action": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "resource": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "scope": {
+                            "type": "string",
+                            "enum": [
+                              "session"
+                            ]
+                          },
+                          "expires_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "decision"
+                    ],
+                    "properties": {
+                      "request_id": {
                         "type": "string",
-                        "format": "date-time"
+                        "minLength": 1
+                      },
+                      "decision": {
+                        "type": "string",
+                        "enum": [
+                          "reject"
+                        ]
                       }
                     }
                   }
-                }
+                ]
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -831,7 +1352,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -840,7 +1381,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/configs": {
@@ -850,6 +1402,26 @@
         "responses": {
           "200": {
             "description": "ok"
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -864,7 +1436,6 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "request_id",
                   "config"
                 ],
                 "properties": {
@@ -878,16 +1449,69 @@
                   "parent_id": {
                     "type": "string"
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/configs/{id}": {
@@ -911,6 +1535,26 @@
           },
           "404": {
             "description": "not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -950,6 +1594,26 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -971,7 +1635,18 @@
         "operationId": "applyConfig",
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -984,7 +1659,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1001,19 +1696,28 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "request_id"
-                ],
                 "properties": {
                   "request_id": {
                     "type": "string",
                     "minLength": 1
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/workspaces/{id}/versions": {
@@ -1037,6 +1741,26 @@
           },
           "404": {
             "description": "not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1070,9 +1794,6 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "request_id"
-                ],
                 "properties": {
                   "request_id": {
                     "type": "string",
@@ -1087,14 +1808,26 @@
                       "type": "string"
                     }
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -1107,7 +1840,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1116,7 +1869,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/workspaces/{id}/recover": {
@@ -1141,21 +1905,30 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "request_id"
-                ],
                 "properties": {
                   "request_id": {
                     "type": "string"
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -1168,7 +1941,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1177,7 +1970,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/memories": {
@@ -1187,6 +1991,26 @@
         "responses": {
           "200": {
             "description": "ok"
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1209,6 +2033,26 @@
         "responses": {
           "200": {
             "description": "ok"
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1219,10 +2063,41 @@
         "operationId": "consolidateMemories",
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1239,19 +2114,28 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "request_id"
-                ],
                 "properties": {
                   "request_id": {
                     "type": "string",
                     "minLength": 1
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/mcp/servers": {
@@ -1261,6 +2145,26 @@
         "responses": {
           "200": {
             "description": "ok"
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1288,7 +2192,6 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "request_id",
                   "name"
                 ],
                 "properties": {
@@ -1308,14 +2211,26 @@
                       "type": "string"
                     }
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -1328,7 +2243,27 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1337,7 +2272,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/mcp/servers/{id}/reconnect": {
@@ -1357,7 +2303,18 @@
         "operationId": "reconnectMcpServer",
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok",
+            "headers": {
+              "Idempotent-Replay": {
+                "description": "Present as true when a same-id/same-payload replay returns the original response.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "not_found",
@@ -1370,7 +2327,7 @@
             }
           },
           "409": {
-            "description": "request_conflict or already_decided or stale state",
+            "description": "request_conflict or already_decided or rule_id_conflict or approval_expired or stale state",
             "content": {
               "application/json": {
                 "schema": {
@@ -1388,6 +2345,26 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -1397,19 +2374,28 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "request_id"
-                ],
                 "properties": {
                   "request_id": {
                     "type": "string",
                     "minLength": 1
                   }
-                }
+                },
+                "description": "Either request_id or Idempotency-Key header is required for mutations."
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias for body request_id; one of the two is required for mutations."
+          }
+        ]
       }
     },
     "/v1/tools": {
@@ -1419,6 +2405,26 @@
         "responses": {
           "200": {
             "description": "ok"
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1481,7 +2487,7 @@
                             ]
                           },
                           "order": {
-                            "type": "number",
+                            "type": "integer",
                             "minimum": 0
                           },
                           "expires_at": {
@@ -1499,10 +2505,56 @@
                           "network_allowlisted": {
                             "type": "boolean"
                           }
-                        }
+                        },
+                        "oneOf": [
+                          {
+                            "properties": {
+                              "scope": {
+                                "enum": [
+                                  "session"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "session_id",
+                              "expires_at",
+                              "workspace"
+                            ]
+                          },
+                          {
+                            "properties": {
+                              "scope": {
+                                "enum": [
+                                  "global",
+                                  "project"
+                                ]
+                              }
+                            }
+                          }
+                        ]
                       }
                     }
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request or invalid_decision or invalid_now or invalid_rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1615,7 +2667,7 @@
             ]
           },
           "order": {
-            "type": "number",
+            "type": "integer",
             "minimum": 0
           },
           "expires_at": {
@@ -1633,8 +2685,35 @@
           "network_allowlisted": {
             "type": "boolean"
           }
-        }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "scope": {
+                "enum": [
+                  "session"
+                ]
+              }
+            },
+            "required": [
+              "session_id",
+              "expires_at",
+              "workspace"
+            ]
+          },
+          {
+            "properties": {
+              "scope": {
+                "enum": [
+                  "global",
+                  "project"
+                ]
+              }
+            }
+          }
+        ]
       }
-    }
+    },
+    "responses": {}
   }
 }

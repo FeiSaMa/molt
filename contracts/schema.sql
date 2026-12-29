@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
 
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
-  workspace_id TEXT REFERENCES workspaces(id),
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
   generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0),
   title TEXT,
   created_at TEXT NOT NULL,
@@ -60,25 +60,35 @@ CREATE TABLE IF NOT EXISTS config_edges (
   CHECK (from_config <> to_config)
 );
 
+CREATE TABLE IF NOT EXISTS event_seq_cursor (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  last_seq INTEGER NOT NULL CHECK (typeof(last_seq) = 'integer' AND last_seq >= 0)
+);
+
+INSERT OR IGNORE INTO event_seq_cursor(id, last_seq) VALUES (1, 0);
+
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
   session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
-  seq INTEGER NOT NULL UNIQUE CHECK (seq > 0),
+  seq INTEGER NOT NULL UNIQUE CHECK (typeof(seq) = 'integer' AND seq > 0),
   type TEXT NOT NULL,
   payload_json TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
 
 CREATE TRIGGER IF NOT EXISTS events_seq_monotonic_insert BEFORE INSERT ON events
-WHEN NEW.seq <= COALESCE((SELECT MAX(seq) FROM events), 0)
 BEGIN
-  SELECT RAISE(ABORT, 'event seq must be globally monotonic');
+  SELECT CASE
+    WHEN typeof(NEW.seq) <> 'integer'
+      OR NEW.seq <= (SELECT last_seq FROM event_seq_cursor WHERE id = 1)
+    THEN RAISE(ABORT, 'event seq must be a globally monotonic integer')
+  END;
+  UPDATE event_seq_cursor SET last_seq = NEW.seq WHERE id = 1;
 END;
 
-CREATE TRIGGER IF NOT EXISTS events_seq_monotonic_update BEFORE UPDATE OF seq ON events
-WHEN NEW.seq <> OLD.seq AND EXISTS (SELECT 1 FROM events WHERE id <> OLD.id AND seq >= NEW.seq)
+CREATE TRIGGER IF NOT EXISTS events_seq_immutable_update BEFORE UPDATE OF seq ON events
 BEGIN
-  SELECT RAISE(ABORT, 'event seq must be globally monotonic');
+  SELECT RAISE(ABORT, 'event seq is immutable');
 END;
 
 CREATE TABLE IF NOT EXISTS approvals (
@@ -95,7 +105,7 @@ CREATE TABLE IF NOT EXISTS approvals (
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   decided_at TEXT,
-  saved_rule_id TEXT,
+  saved_rule_id TEXT UNIQUE REFERENCES saved_rules(id) DEFERRABLE INITIALLY DEFERRED,
   allowed_tool_call_id TEXT,
   CHECK (
     CASE
@@ -105,12 +115,23 @@ CREATE TABLE IF NOT EXISTS approvals (
         decision IS NOT NULL AND decision = 'once' AND decided_at IS NOT NULL
         AND saved_rule_id IS NULL AND allowed_tool_call_id IS NOT NULL
         AND allowed_tool_call_id = tool_call_id
+        AND julianday(decided_at) IS NOT NULL AND julianday(expires_at) IS NOT NULL
+        AND julianday(decided_at) <= julianday(expires_at)
       WHEN status = 'always' THEN
         decision IS NOT NULL AND decision = 'always' AND decided_at IS NOT NULL
         AND saved_rule_id IS NOT NULL AND allowed_tool_call_id IS NULL
-      WHEN status IN ('reject', 'timeout', 'cancelled') THEN
+        AND julianday(decided_at) IS NOT NULL AND julianday(expires_at) IS NOT NULL
+        AND julianday(decided_at) <= julianday(expires_at)
+      WHEN status IN ('reject', 'cancelled') THEN
         decision IS NOT NULL AND decision = status AND decided_at IS NOT NULL
         AND saved_rule_id IS NULL AND allowed_tool_call_id IS NULL
+        AND julianday(decided_at) IS NOT NULL AND julianday(expires_at) IS NOT NULL
+        AND julianday(decided_at) <= julianday(expires_at)
+      WHEN status = 'timeout' THEN
+        decision IS NOT NULL AND decision = 'timeout' AND decided_at IS NOT NULL
+        AND saved_rule_id IS NULL AND allowed_tool_call_id IS NULL
+        AND julianday(decided_at) IS NOT NULL AND julianday(expires_at) IS NOT NULL
+        AND julianday(decided_at) >= julianday(expires_at)
       ELSE 0
     END
   )
@@ -118,18 +139,73 @@ CREATE TABLE IF NOT EXISTS approvals (
 
 CREATE TABLE IF NOT EXISTS saved_rules (
   id TEXT PRIMARY KEY,
-  approval_id TEXT REFERENCES approvals(id),
+  approval_id TEXT UNIQUE REFERENCES approvals(id),
   session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+  workspace TEXT,
   action TEXT NOT NULL,
   resource TEXT NOT NULL,
   effect TEXT NOT NULL CHECK (effect IN ('allow', 'deny', 'ask')),
   scope TEXT NOT NULL CHECK (scope IN ('global', 'project', 'session')),
   expires_at TEXT,
-  rule_order REAL NOT NULL DEFAULT 0 CHECK (rule_order >= 0),
+  rule_order INTEGER NOT NULL DEFAULT 0 CHECK (typeof(rule_order) = 'integer' AND rule_order >= 0),
   network_allowlisted INTEGER NOT NULL DEFAULT 0 CHECK (network_allowlisted IN (0, 1)),
   created_at TEXT NOT NULL,
-  CHECK (scope <> 'session' OR (session_id IS NOT NULL AND expires_at IS NOT NULL))
+  CHECK (
+    scope <> 'session'
+    OR (session_id IS NOT NULL AND expires_at IS NOT NULL AND workspace IS NOT NULL AND length(trim(workspace)) > 0)
+  ),
+  CHECK (expires_at IS NULL OR julianday(expires_at) IS NOT NULL)
 );
+
+CREATE TRIGGER IF NOT EXISTS saved_rules_approval_consistency_insert AFTER INSERT ON saved_rules
+WHEN (
+  NEW.approval_id IS NOT NULL
+  OR EXISTS (SELECT 1 FROM approvals a WHERE a.saved_rule_id = NEW.id)
+) AND NOT EXISTS (
+  SELECT 1 FROM approvals a
+  WHERE a.id = NEW.approval_id
+    AND a.saved_rule_id = NEW.id
+    AND a.session_id = NEW.session_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: saved rule must match owning approval and session');
+END;
+
+CREATE TRIGGER IF NOT EXISTS saved_rules_approval_consistency_update AFTER UPDATE ON saved_rules
+WHEN (
+  NEW.approval_id IS NOT NULL
+  OR EXISTS (SELECT 1 FROM approvals a WHERE a.saved_rule_id = NEW.id)
+) AND NOT EXISTS (
+  SELECT 1 FROM approvals a
+  WHERE a.id = NEW.approval_id
+    AND a.saved_rule_id = NEW.id
+    AND a.session_id = NEW.session_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: saved rule must match owning approval and session');
+END;
+
+CREATE TRIGGER IF NOT EXISTS approvals_saved_rule_consistency_insert AFTER INSERT ON approvals
+WHEN NEW.saved_rule_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM saved_rules r WHERE r.id = NEW.saved_rule_id
+) AND NOT EXISTS (
+  SELECT 1 FROM saved_rules r
+  WHERE r.id = NEW.saved_rule_id
+    AND r.approval_id = NEW.id
+    AND r.session_id = NEW.session_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: approval must match owning saved rule and session');
+END;
+
+CREATE TRIGGER IF NOT EXISTS saved_rules_session_workspace_insert AFTER INSERT ON saved_rules
+WHEN NEW.scope = 'session' AND NOT EXISTS (
+  SELECT 1 FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
+  WHERE s.id = NEW.session_id AND w.state_root = NEW.workspace
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: session rule workspace must match trusted session workspace');
+END;
 
 CREATE TABLE IF NOT EXISTS tool_calls (
   id TEXT PRIMARY KEY,
