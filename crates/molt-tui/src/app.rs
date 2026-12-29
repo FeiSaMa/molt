@@ -2917,7 +2917,6 @@ mod tests {
     #[test]
     fn version_panel_b_runs_recovery_and_never_sends_commit_files_on_rejection() {
         use crate::version_workspace::{FileRecoveryOutcome, VersionHistory};
-        use std::os::unix::fs::PermissionsExt;
 
         let directory = std::env::temp_dir().join(format!(
             "molt-tui-b-recovery-{}-{}",
@@ -2932,17 +2931,31 @@ mod tests {
         std::fs::create_dir(&workspace_directory).unwrap();
         let binary = directory.join("molt");
         let argv_log = directory.join("argv.log");
-        std::fs::write(
-            &binary,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'error: status unavailable\\n' >&2\nexit 1\n",
-                argv_log.display()
-            ),
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&binary, permissions).unwrap();
+        // Write the fake CLI from a helper process so the test process never
+        // holds a writable descriptor to an executable file; a fork in a
+        // concurrent test would otherwise inherit it and trigger ETXTBSY.
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'error: status unavailable\\n' >&2\nexit 1\n",
+            argv_log.display()
+        );
+        let mut writer = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("umask 077 && cat > \"$1\" && chmod 755 \"$1\"")
+            .arg("molt-tui-test-writer")
+            .arg(&binary)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            writer
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(script.as_bytes())
+                .unwrap();
+        }
+        assert!(writer.wait().unwrap().success());
 
         let mut app = App::with_screen(ColorMode::Ansi256, Screen::Tree);
         app.mode = DataMode::Live;

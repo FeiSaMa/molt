@@ -1755,7 +1755,6 @@ use molt_tui::version_workspace::{
 };
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 const STATE_ID: &str = "state-1";
 const FROM: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -1770,19 +1769,36 @@ const EVENT_3: &str = "sha256:66666666666666666666666666666666666666666666666666
 const EVENT_4: &str = "sha256:7777777777777777777777777777777777777777777777777777777777777777";
 const REQUEST_ID: &str = "synthetic-recovery-1234";
 
-/// Linux hands every open descriptor to a `vfork` child, so rewriting an
-/// executable while another thread forks can make a concurrent `execve` fail
-/// with ETXTBSY. Script writes and the `b` spawn sequence take one lock.
-static EXEC_LOCK: Mutex<()> = Mutex::new(());
+/// Linux duplicates every open descriptor into a forked child. If the test
+/// process itself opens a fake CLI script for writing, a concurrent test's
+/// fork can inherit that write descriptor, and an `execve` of the script while
+/// the child is still between fork and exec fails with ETXTBSY. Writing the
+/// script from a short-lived helper process keeps the test process free of
+/// writable descriptors to executable files, so concurrent spawns need no
+/// global lock and tests keep running in parallel.
+fn write_executable_script(path: &std::path::Path, script: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
 
-fn exec_lock() -> std::sync::MutexGuard<'static, ()> {
-    EXEC_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    let mut writer = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("umask 077 && cat > \"$1\" && chmod 755 \"$1\"")
+        .arg("molt-tui-fake-writer")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start fake molt script writer");
+    writer
+        .stdin
+        .take()
+        .expect("fake molt script writer stdin")
+        .write_all(script.as_bytes())
+        .expect("write fake molt script");
+    let status = writer.wait().expect("wait for fake molt script writer");
+    assert!(status.success(), "fake molt script writer failed: {status}");
 }
 
 fn press_b(application: &mut App) {
-    let _guard = exec_lock();
     application.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
 }
 
@@ -1805,7 +1821,6 @@ impl FakeMolt {
         let workspace = directory.join("workspace");
         fs::create_dir_all(&workspace).unwrap();
         fs::create_dir_all(directory.join("tree")).unwrap();
-        let _guard = exec_lock();
         let binary = directory.join("molt");
         let script = format!(
             r#"#!/bin/sh
@@ -1886,20 +1901,7 @@ exit 0
 "#,
             dir = directory.display()
         );
-        let staging = directory.join("molt.staging");
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o755)
-                .open(&staging)
-                .unwrap();
-            file.write_all(script.as_bytes()).unwrap();
-            file.sync_all().unwrap();
-        }
-        fs::rename(&staging, &binary).unwrap();
+        write_executable_script(&binary, &script);
         Self {
             directory,
             binary,
@@ -2915,4 +2917,40 @@ fn file_recovery_reports_exit_2_as_an_input_rejection() {
     assert!(report(&application).lines[0].contains("input or workspace refused"));
     assert_eq!(commit_invocations(&fake).len(), 1);
     assert!(!fake.argv().contains("rollback"), "{}", fake.argv());
+}
+
+/// Multiple worker threads create fresh fake CLI fixtures while other workers
+/// spawn the fake CLI. Before the fixture stopped opening executable scripts
+/// from the test process, a fork in one worker could inherit another worker's
+/// write descriptor and make `execve` fail with ETXTBSY.
+#[test]
+fn parallel_fake_molt_fixtures_and_spawns_do_not_hit_text_file_busy() {
+    use std::sync::{Arc, Barrier};
+
+    const WORKERS: usize = 8;
+    const ITERATIONS: usize = 16;
+    const SPAWNS_PER_FIXTURE: usize = 2;
+
+    let barrier = Arc::new(Barrier::new(WORKERS));
+    let handles = (0..WORKERS)
+        .map(|worker| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                for round in 0..ITERATIONS {
+                    let fake = FakeMolt::new(&format!("stress-{worker}-{round}"));
+                    fake.respond("status", &initial_status_json());
+                    let mut workspace = fake.workspace(0, "", "", "");
+                    for attempt in 0..SPAWNS_PER_FIXTURE {
+                        workspace.refresh().unwrap_or_else(|error| {
+                            panic!("worker {worker} round {round} spawn {attempt}: {error:#}")
+                        });
+                    }
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    for handle in handles {
+        handle.join().expect("fake molt stress worker panicked");
+    }
 }
