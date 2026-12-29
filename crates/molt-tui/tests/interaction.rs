@@ -1669,6 +1669,46 @@ fn mock_with_version_workspace_warns_before_activation_and_only_saves_on_confirm
 }
 
 #[test]
+fn mixed_mode_help_shows_read_only_tree_and_real_versions_writes() {
+    let fake = FakeMolt::new("help-mixed");
+    fake.respond("other", "{}");
+    fake.respond("status", &status_json(2, TO, TO, EVENT_2));
+    fake.respond("history", &two_commit_history());
+    let cli = molt_tui::Cli::parse(
+        [
+            "--mock",
+            "--version-workspace",
+            fake.workspace.to_str().unwrap(),
+            "--molt-bin",
+            fake.binary.to_str().unwrap(),
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    let mut app = App::with_screen(cli.color, Screen::Chat);
+    app.version_workspace =
+        Some(VersionWorkspace::connect(cli.molt_bin, cli.version_workspace.unwrap()).unwrap());
+    app.show_help = true;
+    let text = render(&app, 120, 40).join("\n");
+    assert!(text.contains("HELP"), "{text}");
+    assert!(text.contains("Versions real workspace writes"), "{text}");
+    assert!(text.contains("read-only fixed snapshot"), "{text}");
+    assert!(
+        !text.contains("Tree     j/k · h/l · f · r · p · Space · /"),
+        "{text}"
+    );
+
+    let mut demo = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    demo.show_help = true;
+    let demo_text = render(&demo, 120, 40).join("\n");
+    assert!(
+        demo_text.contains("Tree     j/k · h/l · f · r · p · Space · /"),
+        "{demo_text}"
+    );
+}
+
+#[test]
 fn mock_mode_still_runs_the_demo_actions() {
     let mut tree = App::with_screen(ColorMode::Ansi256, Screen::Tree);
     assert!(tree.unavailable_panel().is_none());

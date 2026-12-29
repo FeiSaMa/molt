@@ -2302,6 +2302,22 @@ impl App {
                     self.theme.text(),
                 ));
             }
+        } else if self.version_workspace.is_some() {
+            lines.push(styled_line(
+                "Ctrl+V   Versions real workspace writes (confirm y)",
+                inner.width,
+                self.theme.text(),
+            ));
+            lines.push(styled_line(
+                "Tree     read-only fixed snapshot; Diff/Settings mock",
+                inner.width,
+                self.theme.text(),
+            ));
+            lines.push(styled_line(
+                "Mock Tree f/r/p/Space/search unavailable with workspace",
+                inner.width,
+                self.theme.text(),
+            ));
         } else {
             lines.push(styled_line(
                 "Tree     j/k · h/l · f · r · p · Space · /",
