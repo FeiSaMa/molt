@@ -173,10 +173,25 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     ...baseAllow,
     { rule_id: "deny-mixed", action: "net.fetch", resource: "net:xn--bcher-kva*.bücher.test", effect: "deny", order: 2 },
   ];
-  assert.equal(
-    evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher.test/" }, mixedGlob).decision,
-    "deny",
-  );
+  const mixedOut = evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher.test/" }, mixedGlob);
+  assert.equal(mixedOut.decision, "deny");
+  assert.equal(mixedOut.reason, "explicit_deny");
+  assert.deepEqual(mixedOut.matched_rules, ["deny-mixed"]);
+  const punyUpper: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-upper", action: "net.fetch", resource: "net:XN--BCHER-KVA*.test", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, punyUpper).decision, "deny");
+  const mixedScoped1: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-scope1", action: "net.fetch", resource: "net:xn--bcher-kva*.x*.test", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher.test/" }, mixedScoped1).decision, "allow");
+  const mixedScoped2: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-scope2", action: "net.fetch", resource: "net:xn--bcher-kva*.bücher*.test", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher1.test/" }, mixedScoped2).decision, "deny");
   const xGlob: PermissionRule[] = [
     { rule_id: "allow-x", action: "net.fetch", resource: "net:x*.test", effect: "allow", network_allowlisted: true, order: 2 },
   ];
@@ -197,8 +212,12 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     ...baseAllow,
     { rule_id: "deny-fw", action: "net.fetch", resource: "net:*.１２３.test", effect: "deny", order: 2 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.１２３.test/" }, fullwidth).decision, "deny");
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.123.test/" }, fullwidth).decision, "deny");
+  for (const resource of ["https://api.１２３.test/", "https://api.123.test/"]) {
+    const fwOut = evaluatePermission({ action: "net.fetch", resource }, fullwidth);
+    assert.equal(fwOut.decision, "deny", resource);
+    assert.equal(fwOut.reason, "explicit_deny", resource);
+    assert.deepEqual(fwOut.matched_rules, ["deny-fw"], resource);
+  }
   for (const bad of ["net:", "net:example.test/path", "net:example.test?x=1", "net:example.test#frag", "net:user@example.test", "net:example.test:65536"]) {
     const out = evaluatePermission({ action: "net.fetch", resource: bad }, baseAllow);
     assert.equal(out.decision, "deny", bad);
@@ -209,6 +228,8 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     "https://example.test:65536/",
     "net:example.test/path",
     "net:example.test?x=1",
+    "net:example.test?flag",
+    "net:example.test?",
     "net:example.test#frag",
     "net:user@example.test",
   ]) {
@@ -234,6 +255,12 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     { rule_id: "cross-fs", action: "*", resource: "workspace:*.txt", effect: "allow", order: 1 },
   ];
   assert.equal(evaluatePermission({ action: "proc.exec", resource: "cmd:echo hi", sandbox_mode: "bwrap" }, crossRules).decision, "allow");
+  const crossRoot = makeWorkspace();
+  try {
+    assert.equal(evaluatePermission({ action: "fs.read", resource: "notes.txt" }, crossRules, opts(crossRoot)).decision, "allow");
+  } finally {
+    removeAll(crossRoot);
+  }
 });
 
 test("P1-R3b: compound exec cannot save always via edited resource", () => {
