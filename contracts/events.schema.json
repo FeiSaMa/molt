@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://molt.local/contracts/events.schema.json",
+  "title": "molt persisted agent event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "seq",
+    "type",
+    "created_at",
+    "payload"
+  ],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "turn.started",
+        "turn.completed",
+        "turn.failed",
+        "message.persisted",
+        "tool.call",
+        "tool.result",
+        "tool.approval_required",
+        "approval.decided",
+        "fork.created",
+        "rollback.applied",
+        "config.applied",
+        "memory.written",
+        "memory.consolidated",
+        "error"
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object"
+    },
+    "redacted": {
+      "type": "boolean",
+      "default": true
+    }
+  }
+}

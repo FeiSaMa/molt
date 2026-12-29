@@ -4,7 +4,7 @@
 | --- | --- |
 | 日期 | 2026-12-29 |
 | 分支 / 基线 | `work/gui-w6-p1-scope` @ `work/gui-integration` `368b9df` |
-| 状态 | 范围设计（草案）。不改变已接受 ADR 或冻结契约，不是 P1 验收通过记录 |
+| 状态 | 范围设计 + M1 首切片（2026-12-29 FeiSaMa 批准 P1 M0/M1；见 [M0 决策](p1-m0-decisions.md) / [M1 离线核心](p1-m1-offline-core.md)）。不改变已接受 ADR 或正式 C-1，不是 P1 验收通过记录 |
 | 关联 | G 板块 G0 决策（Option A）、P 板块 P0 范围设计、spec §17 分期路线 |
 | 依据 | [v3 Agent/TUI Spec](../v3-agent-tui-spec.md)、[ADR-0020](../decisions/0020-v3-layering.md)、[ADR-0021](../decisions/0021-ts-broker.md)、[ADR-0022](../decisions/0022-session-tree.md)、[ADR-0023](../decisions/0023-permissions-sandbox.md)、[ADR-0024](../decisions/0024-memory-system.md)、[ADR-0025](../decisions/0025-config-dag-routing.md)、[架构](../architecture.md)、[TUI 门槛计划](tui-gate-plan.md)、[TUI 集成契约](tui-integration.md) |
 
