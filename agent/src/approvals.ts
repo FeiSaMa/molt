@@ -163,7 +163,11 @@ function redactSensitiveText(input: string): string {
 }
 
 function redactedRule(rule: PermissionRule): PermissionRule {
-  return { ...rule, resource: redactSensitiveText(rule.resource) };
+  return {
+    ...rule,
+    rule_id: redactSensitiveText(rule.rule_id),
+    resource: redactSensitiveText(rule.resource),
+  };
 }
 
 function redactHeaders(value: JsonValue): JsonValue {
@@ -454,7 +458,7 @@ export class ApprovalManager {
     if (options.action !== undefined && !isKnownAction(options.action)) {
       return invalid("invalid rule action");
     }
-    let explicitResource = false;
+    let explicitResource: string | undefined;
     if (options.resource !== undefined) {
       if (!isSafeText(options.resource) || options.resource.trim().length === 0) {
         return invalid("rule resource must be non-empty");
@@ -462,7 +466,7 @@ export class ApprovalManager {
       if ((record.action === "net.fetch" || record.action === "mcp.call") && options.resource !== record.resource) {
         return invalid("network/MCP rules cannot widen the approved resource");
       }
-      explicitResource = true;
+      explicitResource = options.resource;
     }
     let ruleId = `saved-${record.request_id}`;
     if (options.rule_id !== undefined) {
@@ -470,6 +474,9 @@ export class ApprovalManager {
         return invalid("rule id must be non-empty");
       }
       ruleId = options.rule_id;
+    }
+    if (redactSensitiveText(ruleId) !== ruleId) {
+      return invalid("rule id contains sensitive data");
     }
     let expires = record.expires_at;
     let expiresExplicit = false;
@@ -509,8 +516,13 @@ export class ApprovalManager {
       if (approved.length > 1) return invalid("always cannot express a compound command");
     }
     const literalResource = escapeGlob(record.resource);
+    // An explicit value equal to the approved resource is not an edit: keep
+    // literal escaping so a literal `*`/`?` in the approved resource cannot
+    // become an unescaped glob pattern that widens authorization.
     const resource =
-      record.action === "proc.exec" || !explicitResource ? literalResource : (options.resource as string);
+      record.action === "proc.exec" || explicitResource === undefined || explicitResource === record.resource
+        ? literalResource
+        : explicitResource;
     if (redactSensitiveText(record.resource) !== record.resource || redactSensitiveText(resource) !== resource) {
       return invalid("rule resource contains sensitive data");
     }

@@ -734,16 +734,22 @@ function ruleResourceMatcher(
   if (pattern === "*" || pattern === "**") return () => true;
   if (family === "fs") {
     if (root === undefined) return () => false;
-    let candidate = pattern;
-    if (candidate.startsWith("fs:")) candidate = candidate.slice("fs:".length);
-    else if (candidate.startsWith("workspace:")) {
-      candidate = candidate.slice("workspace:".length).replace(/^\.\/+/, "");
-      candidate = path.join(root, candidate);
-    } else if (!path.isAbsolute(candidate)) {
-      candidate = path.join(root, candidate);
+    const normalizedRoot = normalizeGlobPath(root);
+    const rootSegments = normalizedRoot.split("/").filter(Boolean).map(escapeGlob);
+    const joinUnderRoot = (value: string): string => {
+      const remainder = normalizeGlobPath(value).split("/").filter(Boolean);
+      return `/${[...rootSegments, ...remainder].join("/")}`;
+    };
+    let candidate: string;
+    if (pattern.startsWith("fs:")) candidate = normalizeGlobPath(pattern.slice("fs:".length));
+    else if (pattern.startsWith("workspace:")) {
+      candidate = joinUnderRoot(pattern.slice("workspace:".length).replace(/^\.\/+/, ""));
+    } else if (!path.isAbsolute(pattern)) {
+      candidate = joinUnderRoot(pattern);
+    } else {
+      candidate = normalizeGlobPath(pattern);
     }
-    const normalized = normalizeGlobPath(candidate);
-    const regex = globToRegExp(`fs:${normalized}`);
+    const regex = globToRegExp(`fs:${candidate}`);
     return (canonical) => regex.test(canonical);
   }
   if (family === "cmd") {

@@ -145,6 +145,15 @@ test("OpenAPI has all spec paths, methods, path parameters and expected semantic
   assert.ok(openapi.components.securitySchemes.bearerAuth);
   assert.deepEqual(openapi.security, [{ bearerAuth: [] }]);
   checkRefs(openapi);
+  const referencedSchemas = new Set<string>();
+  walk(openapi.paths, (node) => {
+    if (typeof node.$ref === "string" && node.$ref.startsWith("#/components/schemas/")) {
+      referencedSchemas.add(node.$ref.slice("#/components/schemas/".length));
+    }
+  });
+  for (const name of Object.keys(openapi.components.schemas)) {
+    assert.ok(referencedSchemas.has(name), `unused component schema ${name}`);
+  }
 
   const expected: Record<string, string[]> = {
     "/v1/health": ["get"],
@@ -274,14 +283,17 @@ test("OpenAPI has all spec paths, methods, path parameters and expected semantic
           bodySchema.description.includes("Idempotency-Key"),
         `${method} ${route} header/body either-or note`,
       );
+      let operationRequestIdSchemas = 0;
       walk(bodySchema, (node, path) => {
         const properties = node.properties as Record<string, Record<string, unknown>> | undefined;
         if (properties?.request_id) {
+          operationRequestIdSchemas += 1;
           requestIdSchemas += 1;
           assert.equal(properties.request_id.pattern, ULID_PATTERN, `${method} ${route} ${path} ULID`);
           assert.ok(!(node.required ?? []).includes("request_id"), `${method} ${route} body must allow header-only idempotency`);
         }
       });
+      assert.ok(operationRequestIdSchemas > 0, `${method} ${route} request_id schema`);
     }
   }
   assert.ok(mutations.length >= 14);
@@ -676,8 +688,8 @@ test("SQLite events seq is globally unique, monotonic and immutable", () => {
   const db = freshDb();
   const insertEvent = (id: string, session: string | null, seq: number | string, type = "turn.cancelled"): void => {
     db.prepare(
-      "INSERT INTO events(id, session_id, seq, type, payload_json, created_at) VALUES (?,?,?,?,?,?)",
-    ).run(id, session, seq, type, "{}", "2026-12-29T00:00:00Z");
+      "INSERT INTO events(id, session_id, turn_id, seq, type, payload_json, created_at, redacted) VALUES (?,?,?,?,?,?,?,?)",
+    ).run(id, session, "turn-synthetic", seq, type, "{}", "2026-12-29T00:00:00Z", 1);
   };
   insertEvent("e1", "s1", 1);
   insertEvent("e2", "s2", 2);
@@ -691,4 +703,244 @@ test("SQLite events seq is globally unique, monotonic and immutable", () => {
   db.exec("DELETE FROM events");
   assert.throws(() => insertEvent("e9", "s1", 1), /constraint|monotonic/i);
   insertEvent("e10", "s1", 4);
+});
+
+test("P1-1: SQLite rejects INSERT OR REPLACE of approval-linked saved rules", () => {
+  const db = freshDb();
+  const cols = "id,approval_id,session_id,workspace,action,resource,effect,scope,expires_at,rule_order,network_allowlisted,created_at";
+  const baseRule = {
+    id: "rule-linked",
+    approval_id: "a-linked",
+    session_id: "s1",
+    workspace: "/tmp/ws-synthetic",
+    action: "fs.read",
+    resource: "notes.md",
+    effect: "allow",
+    scope: "session",
+    expires_at: "2026-12-30T00:00:00Z",
+    rule_order: 1,
+    network_allowlisted: 0,
+    created_at: "2026-12-29T00:00:00Z",
+  };
+  const insertOrReplace = (row: Record<string, unknown>): void => {
+    const keys = cols.split(",");
+    db.prepare(
+      "INSERT OR REPLACE INTO saved_rules(" + cols + ") VALUES (" + keys.map(() => "?").join(",") + ")",
+    ).run(...(Object.values(row) as (string | number | null)[]));
+  };
+  try {
+    db.exec("BEGIN");
+    insertApproval(db, {
+      id: "a-linked",
+      request_id: "req-linked",
+      status: "always",
+      decision: "always",
+      decided_at: "2026-12-29T00:01:00Z",
+      saved_rule_id: "rule-linked",
+    });
+    insertOrReplace(baseRule);
+    db.exec("COMMIT");
+    const attacks: Array<[string, Record<string, unknown>]> = [
+      ["resource", { resource: "cmd:*" }],
+      ["rule_order", { rule_order: 99 }],
+      ["network_allowlisted", { network_allowlisted: 1 }],
+      ["created_at", { created_at: "2026-12-29T00:02:00Z" }],
+      ["combined", { resource: "cmd:*", rule_order: 99, network_allowlisted: 1, created_at: "2026-12-29T00:02:00Z" }],
+    ];
+    for (const [name, fields] of attacks) {
+      assert.throws(
+        () => insertOrReplace({ ...baseRule, ...fields }),
+        /replac|immutable|constraint/i,
+        name,
+      );
+      const row = db.prepare(
+        "SELECT resource, rule_order, network_allowlisted, created_at FROM saved_rules WHERE id = 'rule-linked'",
+      ).get() as Record<string, unknown>;
+      assert.deepEqual(
+        { ...row },
+        { resource: "notes.md", rule_order: 1, network_allowlisted: 0, created_at: "2026-12-29T00:00:00Z" },
+        name,
+      );
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("P2-1: SQLite events validate turn/redacted/type and fail closed on cursor", () => {
+  const db = freshDb();
+  const eventTypes = [
+    "turn.started",
+    "message.completed",
+    "tool.call",
+    "tool.approval_required",
+    "tool.result",
+    "turn.completed",
+    "turn.failed",
+    "turn.cancelled",
+    "fork.created",
+    "rollback.applied",
+    "config.applied",
+    "memory.written",
+  ];
+  try {
+    eventTypes.forEach((type, index) => {
+      db.prepare(
+        "INSERT INTO events(id, session_id, turn_id, seq, type, payload_json, created_at, redacted) VALUES (?,?,?,?,?,?,?,?)",
+      ).run("event-" + type, "s1", "turn-1", index + 1, type, "{}", "2026-12-29T00:00:00Z", 1);
+    });
+    assert.throws(
+      () =>
+        db.prepare(
+          "INSERT INTO events(id, session_id, seq, type, payload_json, created_at) VALUES (?,?,?,?,?,?)",
+        ).run("missing-redacted", "s1", 50, "turn.cancelled", "{}", "2026-12-29T00:00:00Z"),
+      /constraint|redacted/i,
+    );
+    assert.throws(
+      () =>
+        db.prepare(
+          "INSERT INTO events(id, session_id, seq, type, payload_json, created_at, redacted) VALUES (?,?,?,?,?,?,?)",
+        ).run("redacted-false", "s1", 51, "turn.cancelled", "{}", "2026-12-29T00:00:00Z", 0),
+      /constraint|redacted/i,
+    );
+    assert.throws(
+      () =>
+        db.prepare(
+          "INSERT INTO events(id, session_id, seq, type, payload_json, created_at, redacted) VALUES (?,?,?,?,?,?,?)",
+        ).run("unknown-type", "s1", 52, "message.persisted", "{}", "2026-12-29T00:00:00Z", 1),
+      /constraint|type/i,
+    );
+    assert.throws(
+      () => db.prepare("UPDATE event_seq_cursor SET last_seq = 1 WHERE id = 1").run(),
+      /constraint|decreas|cursor/i,
+    );
+    assert.throws(
+      () => db.prepare("UPDATE event_seq_cursor SET id = 2 WHERE id = 1").run(),
+      /constraint|cursor|immutable/i,
+    );
+    assert.throws(
+      () => db.prepare("DELETE FROM event_seq_cursor").run(),
+      /constraint|cursor|delete/i,
+    );
+    assert.throws(
+      () => db.prepare("INSERT OR REPLACE INTO event_seq_cursor(id, last_seq) VALUES (1, 0)").run(),
+      /constraint|cursor|replace/i,
+    );
+    const cursor = db.prepare("SELECT last_seq FROM event_seq_cursor WHERE id = 1").get() as { last_seq: number };
+    assert.equal(cursor.last_seq, eventTypes.length);
+  } finally {
+    db.close();
+  }
+  const seed = "INSERT INTO event_seq_cursor(id, last_seq)\nSELECT 1, 0\nWHERE NOT EXISTS (SELECT 1 FROM event_seq_cursor WHERE id = 1);";
+  assert.ok(schemaSql.includes(seed));
+  const dbMissing = new DatabaseSync(":memory:");
+  try {
+    dbMissing.exec(schemaSql.replace(seed, ""));
+    assert.throws(
+      () =>
+        dbMissing.prepare(
+          "INSERT INTO events(id, session_id, turn_id, seq, type, payload_json, created_at, redacted) VALUES (?,?,?,?,?,?,?,?)",
+        ).run("e1", null, "turn-1", 1, "turn.cancelled", "{}", "2026-12-29T00:00:00Z", 1),
+      /constraint|cursor|monotonic/i,
+    );
+  } finally {
+    dbMissing.close();
+  }
+});
+
+test("P2-2: SQLite workspace binding is immutable and pending-to-always order is enforced", () => {
+  const db = freshDb();
+  const cols = "id,approval_id,session_id,workspace,action,resource,effect,scope,expires_at,rule_order,network_allowlisted,created_at";
+  const insertRule = (values: Record<string, unknown>): void => {
+    const row: Record<string, unknown> = {
+      id: "rule-session",
+      approval_id: null,
+      session_id: "s1",
+      workspace: "/tmp/ws-synthetic",
+      action: "fs.read",
+      resource: "notes.md",
+      effect: "allow",
+      scope: "session",
+      expires_at: "2026-12-30T00:00:00Z",
+      rule_order: 1,
+      network_allowlisted: 0,
+      created_at: "2026-12-29T00:00:00Z",
+      ...values,
+    };
+    db.prepare(
+      "INSERT INTO saved_rules(" + cols + ") VALUES (" + cols.split(",").map(() => "?").join(",") + ")",
+    ).run(...(Object.values(row) as (string | number | null)[]));
+  };
+  try {
+    db.prepare("INSERT INTO workspaces(id, state_root, kernel_state_id, created_at) VALUES (?,?,?,?)").run(
+      "w2", "/tmp/ws-other", "ks2", "2026-12-29T00:00:00Z",
+    );
+    insertRule({});
+    assert.throws(
+      () => db.prepare("UPDATE sessions SET workspace_id = 'w2' WHERE id = 's1'").run(),
+      /constraint|immutable|binding|workspace/i,
+    );
+    assert.throws(
+      () => db.prepare("UPDATE workspaces SET state_root = '/tmp/ws-other' WHERE id = 'w1'").run(),
+      /constraint|immutable|state_root|workspace/i,
+    );
+    assert.equal(
+      (db.prepare("SELECT workspace_id FROM sessions WHERE id = 's1'").get() as { workspace_id: string }).workspace_id,
+      "w1",
+    );
+    assert.equal(
+      (db.prepare("SELECT state_root FROM workspaces WHERE id = 'w1'").get() as { state_root: string }).state_root,
+      "/tmp/ws-synthetic",
+    );
+    const bound = db.prepare(
+      "SELECT count(*) AS n FROM saved_rules r JOIN sessions s ON s.id = r.session_id JOIN workspaces w ON w.id = s.workspace_id WHERE r.id = 'rule-session' AND w.state_root = r.workspace",
+    ).get() as { n: number };
+    assert.equal(bound.n, 1);
+
+    insertApproval(db, { id: "a-pend", request_id: "req-pend", status: "pending" });
+    db.exec("BEGIN");
+    db.prepare(
+      "UPDATE approvals SET status = 'always', decision = 'always', decided_at = '2026-12-29T00:01:00Z', saved_rule_id = 'rule-pend' WHERE id = 'a-pend'",
+    ).run();
+    insertRule({ id: "rule-pend", approval_id: "a-pend" });
+    db.exec("COMMIT");
+    const pendingRow = db.prepare("SELECT status, saved_rule_id FROM approvals WHERE id = 'a-pend'").get() as {
+      status: string;
+      saved_rule_id: string;
+    };
+    assert.equal(pendingRow.status, "always");
+    assert.equal(pendingRow.saved_rule_id, "rule-pend");
+    const linked = db.prepare("SELECT approval_id FROM saved_rules WHERE id = 'rule-pend'").get() as {
+      approval_id: string;
+    };
+    assert.equal(linked.approval_id, "a-pend");
+
+    insertApproval(db, { id: "a-rev", request_id: "req-rev", status: "pending" });
+    assert.throws(() => {
+      db.exec("BEGIN");
+      try {
+        insertRule({ id: "rule-rev", approval_id: "a-rev" });
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    }, /constraint|saved rule must match owning approval and session/i);
+
+    insertApproval(db, { id: "a-rev2", request_id: "req-rev2", status: "pending" });
+    assert.throws(() => {
+      db.exec("BEGIN");
+      try {
+        db.prepare(
+          "UPDATE approvals SET status = 'always', decision = 'always', decided_at = '2026-12-29T00:01:00Z', saved_rule_id = 'rule-rev2' WHERE id = 'a-rev2'",
+        ).run();
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    }, /constraint|foreign key/i);
+  } finally {
+    db.close();
+  }
 });

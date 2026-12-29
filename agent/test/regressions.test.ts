@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { ApprovalManager } from "../src/approvals.ts";
-import { evaluatePermission, type PermissionRule } from "../src/permissions.ts";
+import { escapeGlob, evaluatePermission, type PermissionRule } from "../src/permissions.ts";
 import { makeWorkspace, removeAll, treeDigest } from "./helpers.ts";
 
 const T0 = "2026-12-29T00:00:00.000Z";
@@ -346,6 +346,71 @@ test("P1-01: exec saved rules escape explicit approved commands exactly like def
   }
 });
 
+test("P1-2: explicit same-resource always keeps literal escaping for fs and generic actions", () => {
+  const root = makeWorkspace();
+  try {
+    fs.writeFileSync(path.join(root, "report?.md"), "q\n");
+    fs.writeFileSync(path.join(root, "report5.md"), "5\n");
+    fs.writeFileSync(path.join(root, "*"), "star\n");
+    fs.writeFileSync(path.join(root, "other"), "o\n");
+    const cases = [
+      { action: "fs.read", resource: "report?.md", sibling: "report5.md" },
+      { action: "fs.write", resource: "*", sibling: "other" },
+      { action: "memory.write", resource: "report?.md", sibling: "report5.md" },
+      { action: "agent.spawn", resource: "*", sibling: "other" },
+    ];
+    for (const [index, entry] of cases.entries()) {
+      const defaultReq = `default-${index}`;
+      const explicitReq = `explicit-${index}`;
+      const mDefault = new ApprovalManager({ session_id: "s1", workspace: root });
+      assert.equal(mDefault.create(req(defaultReq, { action: entry.action, resource: entry.resource }), T0).ok, true);
+      const defaultRecord = mDefault.get(defaultReq, T0);
+      assert.ok(defaultRecord);
+      const literal = escapeGlob(defaultRecord!.resource);
+      const defaultPreview = mDefault.previewAlwaysRule(defaultReq, T0);
+      assert.equal(defaultPreview?.resource, literal, entry.action);
+      const defaultSaved = mDefault.decide(defaultReq, "always", T0);
+      assert.equal(defaultSaved.ok, true, entry.action);
+      assert.equal(defaultSaved.ok && defaultSaved.saved_rule?.resource, literal, entry.action);
+      const defaultReplay = mDefault.decide(defaultReq, "always", T0);
+      assert.equal(defaultReplay.ok && defaultReplay.idempotent, true, entry.action);
+
+      const mExplicit = new ApprovalManager({ session_id: "s1", workspace: root });
+      assert.equal(mExplicit.create(req(explicitReq, { action: entry.action, resource: entry.resource }), T0).ok, true);
+      const explicitRecord = mExplicit.get(explicitReq, T0);
+      assert.ok(explicitRecord);
+      assert.equal(explicitRecord!.resource, defaultRecord!.resource);
+      const explicitSamePreview = mExplicit.previewAlwaysRule(explicitReq, T0, { resource: explicitRecord!.resource });
+      assert.equal(explicitSamePreview?.resource, literal, entry.action);
+      assert.deepEqual(
+        { ...explicitSamePreview, rule_id: null },
+        { ...defaultPreview, rule_id: null },
+        entry.action,
+      );
+      const explicitSaved = mExplicit.decide(explicitReq, "always", T0, { rule: { resource: explicitRecord!.resource } });
+      assert.equal(explicitSaved.ok, true, entry.action);
+      assert.equal(explicitSaved.ok && explicitSaved.saved_rule?.resource, literal, entry.action);
+      const explicitReplay = mExplicit.decide(explicitReq, "always", T0, { rule: { resource: explicitRecord!.resource } });
+      assert.equal(explicitReplay.ok, true, entry.action);
+      assert.equal(explicitReplay.ok && explicitReplay.idempotent, true, entry.action);
+      assert.equal(explicitReplay.ok && explicitReplay.saved_rule?.resource, literal, entry.action);
+
+      for (const saved of [defaultSaved, explicitSaved]) {
+        assert.equal(saved.ok, true, entry.action);
+        if (!saved.ok || !saved.saved_rule) continue;
+        const rules = [saved.saved_rule];
+        const exact = evaluatePermission({ action: entry.action, resource: entry.resource }, rules, opts(root, { session_id: "s1" }));
+        assert.equal(exact.decision, "allow", `${entry.action} exact`);
+        assert.deepEqual(exact.matched_rules, [saved.saved_rule.rule_id], `${entry.action} exact`);
+        const sibling = evaluatePermission({ action: entry.action, resource: entry.sibling }, rules, opts(root, { session_id: "s1" }));
+        assert.equal(sibling.decision, "ask", `${entry.action} sibling ${entry.sibling}`);
+      }
+    }
+  } finally {
+    removeAll(root);
+  }
+});
+
 test("P1-02: network/MCP saved rule TTL is capped by source allowlist coverage", () => {
   const root = makeWorkspace();
   const sourceExpiry = "2026-12-29T02:00:00.000Z";
@@ -400,12 +465,24 @@ test("P1-02: network/MCP saved rule TTL is capped by source allowlist coverage",
     );
     assert.equal(live.decision, "deny");
     assert.equal(live.reason, "network_default_deny");
+    const savedR2 = savedRules.filter((rule) => rule.rule_id === "saved-r2");
+    assert.equal(savedR2.length, 1);
     const before = evaluatePermission(
       { action: "net.fetch", resource: "https://example.test/x" },
-      [netAllow, ...savedRules.filter((rule) => rule.rule_id === "saved-r2")],
+      savedR2,
       opts(root, { session_id: "s1", now: "2026-12-29T01:30:00.000Z" }),
     );
     assert.equal(before.decision, "allow");
+    assert.equal(before.reason, "network_allowlisted");
+    assert.deepEqual(before.matched_rules, ["saved-r2"]);
+    const afterExpiry = evaluatePermission(
+      { action: "net.fetch", resource: "https://example.test/x" },
+      savedR2,
+      opts(root, { session_id: "s1", now: "2026-12-29T02:30:00.000Z" }),
+    );
+    assert.equal(afterExpiry.decision, "deny");
+    assert.equal(afterExpiry.reason, "network_default_deny");
+    assert.deepEqual(afterExpiry.matched_rules, []);
 
     // No source expiry: the saved rule uses the approval request TTL (default 24h).
     const noExpiryAllow: PermissionRule = { ...netAllow, expires_at: undefined };
@@ -858,9 +935,9 @@ test("P1-R7/R8: SQLite events cursor and approval/rule consistency", () => {
     );
   }
   const insertEvent = (id: string, seq: number | string | number, session: string | null = "s1"): void => {
-    db.prepare("INSERT INTO events(id, session_id, seq, type, payload_json, created_at) VALUES (?,?,?,?,?,?)").run(
-      id, session, seq, "turn.cancelled", "{}", "2026-12-29T00:00:00Z",
-    );
+    db.prepare(
+      "INSERT INTO events(id, session_id, turn_id, seq, type, payload_json, created_at, redacted) VALUES (?,?,?,?,?,?,?,?)",
+    ).run(id, session, "turn-synthetic", seq, "turn.cancelled", "{}", "2026-12-29T00:00:00Z", 1);
   };
   insertEvent("e1", 1);
   insertEvent("e2", 10);
@@ -1265,6 +1342,63 @@ test("P2-R7: rules must be family-compatible with every matched action", () => {
   }
 });
 
+test("P2-7: workspace root glob metacharacters are escaped and exec backslashes stay literal", () => {
+  const root = fs.mkdtempSync(path.join("/tmp", "molt-root?-"));
+  try {
+    fs.writeFileSync(path.join(root, "notes.md"), "ok\n");
+    fs.writeFileSync(path.join(root, "notesX.md"), "x\n");
+    const literalRules: PermissionRule[] = [
+      { rule_id: "literal", action: "fs.read", resource: "workspace:notes.md", effect: "allow", order: 2 },
+    ];
+    assert.equal(
+      evaluatePermission({ action: "fs.read", resource: "notes.md" }, literalRules, opts(root)).decision,
+      "allow",
+    );
+    assert.equal(
+      evaluatePermission({ action: "fs.read", resource: "notesX.md" }, literalRules, opts(root)).decision,
+      "ask",
+    );
+    const globRules: PermissionRule[] = [
+      { rule_id: "glob", action: "fs.read", resource: "workspace:*.md", effect: "allow", order: 2 },
+    ];
+    assert.equal(
+      evaluatePermission({ action: "fs.read", resource: "notes.md" }, globRules, opts(root)).decision,
+      "allow",
+    );
+    assert.equal(
+      evaluatePermission({ action: "fs.read", resource: "notesX.md" }, globRules, opts(root)).decision,
+      "allow",
+    );
+
+    const ask: PermissionRule[] = [{ rule_id: "ask", action: "proc.exec", resource: "cmd:*", effect: "ask", order: 1 }];
+    const m = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: ask });
+    assert.equal(m.create(req("r1", { action: "proc.exec", resource: "cmd:echo C:\\tmp\\*" }), T0).ok, true);
+    const record = m.get("r1", T0);
+    assert.ok(record);
+    const defaultPreview = m.previewAlwaysRule("r1", T0);
+    const explicitPreview = m.previewAlwaysRule("r1", T0, { resource: record!.resource });
+    assert.deepEqual(explicitPreview, defaultPreview);
+    const decided = m.decide("r1", "always", T0, { rule: { resource: record!.resource } });
+    assert.equal(decided.ok, true);
+    if (!decided.ok || !decided.saved_rule) return;
+    const exact = evaluatePermission(
+      { action: "proc.exec", resource: "cmd:echo C:\\tmp\\*", sandbox_mode: "bwrap" },
+      [...ask, decided.saved_rule],
+      opts(root, { session_id: "s1" }),
+    );
+    assert.equal(exact.decision, "allow");
+    assert.deepEqual(exact.matched_rules, ["saved-r1"]);
+    const other = evaluatePermission(
+      { action: "proc.exec", resource: "cmd:echo C:\\tmp\\other", sandbox_mode: "bwrap" },
+      [...ask, decided.saved_rule],
+      opts(root, { session_id: "s1" }),
+    );
+    assert.equal(other.decision, "ask");
+  } finally {
+    removeAll(root);
+  }
+});
+
 test("P2-R8: approval previews and returned rules do not leak userinfo, auth credentials or secret resources", () => {
   const root = makeWorkspace();
   try {
@@ -1298,6 +1432,14 @@ test("P2-R8: approval previews and returned rules do not leak userinfo, auth cre
     const decidedSecret = m.decide("r2", "always", T0);
     assert.equal(decidedSecret.ok, false);
     assert.ok(!JSON.stringify(decidedSecret).includes(secret));
+
+    // Explicit sensitive rule IDs are rejected instead of leaking into previews/rules.
+    const mRule = new ApprovalManager({ session_id: "s1", workspace: root });
+    assert.equal(mRule.create(req("r-rule", { payload: {} }), T0).ok, true);
+    assert.equal(mRule.previewAlwaysRule("r-rule", T0, { rule_id: "token=synthetic-rule" }), null);
+    const secretRuleId = mRule.decide("r-rule", "always", T0, { rule: { rule_id: "token=synthetic-rule" } });
+    assert.equal(secretRuleId.ok, false);
+    assert.ok(!JSON.stringify(secretRuleId).includes("synthetic-rule"));
 
     const execAsk: PermissionRule = { rule_id: "ask-exec", action: "proc.exec", resource: "cmd:*", effect: "ask", order: 1 };
     const mExec = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [execAsk] });

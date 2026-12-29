@@ -23,6 +23,18 @@ CREATE TABLE IF NOT EXISTS sessions (
   updated_at TEXT NOT NULL
 );
 
+CREATE TRIGGER IF NOT EXISTS workspaces_state_root_immutable_update BEFORE UPDATE OF state_root ON workspaces
+WHEN NEW.state_root IS NOT OLD.state_root
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: workspace state_root is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS sessions_workspace_binding_immutable_update BEFORE UPDATE OF workspace_id ON sessions
+WHEN NEW.workspace_id IS NOT OLD.workspace_id
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: session workspace binding is immutable');
+END;
+
 CREATE TABLE IF NOT EXISTS nodes (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -65,21 +77,63 @@ CREATE TABLE IF NOT EXISTS event_seq_cursor (
   last_seq INTEGER NOT NULL CHECK (typeof(last_seq) = 'integer' AND last_seq >= 0)
 );
 
-INSERT OR IGNORE INTO event_seq_cursor(id, last_seq) VALUES (1, 0);
+INSERT INTO event_seq_cursor(id, last_seq)
+SELECT 1, 0
+WHERE NOT EXISTS (SELECT 1 FROM event_seq_cursor WHERE id = 1);
+
+CREATE TRIGGER IF NOT EXISTS event_seq_cursor_no_replace_insert BEFORE INSERT ON event_seq_cursor
+WHEN EXISTS (SELECT 1 FROM event_seq_cursor WHERE id = NEW.id)
+BEGIN
+  SELECT RAISE(ABORT, 'event seq cursor row cannot be replaced');
+END;
+
+CREATE TRIGGER IF NOT EXISTS event_seq_cursor_guard_update BEFORE UPDATE ON event_seq_cursor
+BEGIN
+  SELECT CASE
+    WHEN NEW.id IS NOT OLD.id THEN
+      RAISE(ABORT, 'event seq cursor id is immutable')
+    WHEN typeof(NEW.last_seq) <> 'integer' OR NEW.last_seq < OLD.last_seq THEN
+      RAISE(ABORT, 'event seq cursor must not decrease or be non-integer')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS event_seq_cursor_no_delete BEFORE DELETE ON event_seq_cursor
+BEGIN
+  SELECT RAISE(ABORT, 'event seq cursor cannot be deleted');
+END;
 
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
   session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+  turn_id TEXT CHECK (turn_id IS NULL OR (typeof(turn_id) = 'text' AND length(trim(turn_id)) > 0)),
   seq INTEGER NOT NULL UNIQUE CHECK (typeof(seq) = 'integer' AND seq > 0),
-  type TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN (
+    'turn.started',
+    'message.completed',
+    'tool.call',
+    'tool.approval_required',
+    'tool.result',
+    'turn.completed',
+    'turn.failed',
+    'turn.cancelled',
+    'fork.created',
+    'rollback.applied',
+    'config.applied',
+    'memory.written'
+  )),
   payload_json TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  redacted INTEGER NOT NULL CHECK (typeof(redacted) = 'integer' AND redacted = 1)
 );
 
 CREATE TRIGGER IF NOT EXISTS events_seq_monotonic_insert BEFORE INSERT ON events
 BEGIN
   SELECT CASE
     WHEN typeof(NEW.seq) <> 'integer'
+      OR NOT EXISTS (
+        SELECT 1 FROM event_seq_cursor
+        WHERE id = 1 AND typeof(last_seq) = 'integer' AND last_seq >= 0
+      )
       OR NEW.seq <= (SELECT last_seq FROM event_seq_cursor WHERE id = 1)
     THEN RAISE(ABORT, 'event seq must be a globally monotonic integer')
   END;
@@ -409,6 +463,21 @@ WHEN (
 )
 BEGIN
   SELECT RAISE(ABORT, 'constraint failed: approval-linked saved rule is immutable');
+END;
+
+-- INSERT OR REPLACE deletes the conflicting row without firing the UPDATE
+-- triggers above; reject replacement on the BEFORE INSERT path as well.
+CREATE TRIGGER IF NOT EXISTS saved_rules_approval_linked_no_replace_insert BEFORE INSERT ON saved_rules
+WHEN EXISTS (
+  SELECT 1 FROM saved_rules old
+  WHERE old.id = NEW.id
+    AND (
+      old.approval_id IS NOT NULL
+      OR EXISTS (SELECT 1 FROM approvals a WHERE a.saved_rule_id = old.id)
+    )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: approval-linked saved rule cannot be replaced');
 END;
 
 CREATE TABLE IF NOT EXISTS tool_calls (
