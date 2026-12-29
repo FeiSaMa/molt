@@ -73,7 +73,7 @@ MOLT_TUI_BIN="$PWD/target/debug/molt-tui" \
 | 命令 | 行为 |
 | --- | --- |
 | `molt tui [flags]` | 显式启动 TUI；Linux x86_64 上不检查 TTY（便于 `--selftest`），但二进制自身拒绝非 TTY 和 `TERM=dumb`。找不到二进制时退出 2 并在 stderr 说明 `MOLT_TUI_BIN`。 |
-| `molt`（无参数，交互 TTY） | 在 Linux x86_64、未设置 `MOLT_NO_TUI=1` 且找到 `molt-tui` 时 `exec` 进入默认 Live Chat。二进制缺失或非交互输入时打印 CLI 帮助并退出 0。 |
+| `molt`（无参数） | Linux x86_64 上，stdin 和 stdout 都是 TTY 且未设置 `MOLT_NO_TUI=1` 时，找到 `molt-tui` 即进入默认 Live Chat，缺失则向 stderr 输出诊断并退出 2。任一端非 TTY 或设置了 `MOLT_NO_TUI=1` 时打印 CLI 帮助并退出 0。 |
 | `MOLT_NO_TUI=1` | 关闭 `molt tui` 显式入口（退出 2，stderr 说明原因）和无参自动进入 TUI。 |
 | `MOLT_TUI_BIN=/path/to/molt-tui` | 指定要执行的二进制；必须是可执行文件，否则显式入口退出 2。 |
 | `molt tui --mock` | 使用内置确定性演示数据，不读 provider 凭据、不访问网络。 |
