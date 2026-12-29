@@ -2304,7 +2304,7 @@ impl App {
             }
         } else if self.version_workspace.is_some() {
             lines.push(styled_line(
-                "Ctrl+V   Versions real workspace writes (confirm y)",
+                "Ctrl+V   Versions writes: s/x/z confirm; b/u direct",
                 inner.width,
                 self.theme.text(),
             ));

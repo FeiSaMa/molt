@@ -1692,7 +1692,10 @@ fn mixed_mode_help_shows_read_only_tree_and_real_versions_writes() {
     app.show_help = true;
     let text = render(&app, 120, 40).join("\n");
     assert!(text.contains("HELP"), "{text}");
-    assert!(text.contains("Versions real workspace writes"), "{text}");
+    assert!(
+        text.contains("Versions writes: s/x/z confirm; b/u direct"),
+        "{text}"
+    );
     assert!(text.contains("read-only fixed snapshot"), "{text}");
     assert!(
         !text.contains("Tree     j/k · h/l · f · r · p · Space · /"),

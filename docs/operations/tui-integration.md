@@ -44,7 +44,7 @@ TUI 是 molt 的一个可选调用方，不是 kernel 的组成部分，也不�
 
 TUI 的 Live 模式在通过 `--version-workspace <path>` 连接已配置工作区后，Diff 面板可读取已提交受管快照的真实差异。`--mock` 与 `--selftest` 的 Diff 使用演示数据。
 
-交互模式下，`--mock --version-workspace PATH` 会连接真实本地版本工作区，启动时调用 `recover` 和 `status`。Mock 只控制演示数据。Versions 的保存、切换、回退、文件恢复和 pending 恢复均可写入工作区。混合模式的 `s`、`x`、`z` 确认框标明「将修改真实本地版本工作区」，按 `y` 执行，`Esc` 或 `n` 取消。
+交互模式下，`--mock --version-workspace PATH` 会连接真实本地版本工作区，启动时调用 `recover` 和 `status`。Mock 只控制演示数据。Versions 的保存、切换、回退、文件恢复和 pending 恢复均可写入工作区。混合模式的 `s`、`x`、`z` 确认框标明「将修改真实本地版本工作区」，按 `y` 执行，`Esc` 或 `n` 取消；`b`（前向文件恢复）与 `u`（pending 恢复）为直接执行的真实写入，不弹确认框。
 
 - 读取路径只调用现有 `molt version --workspace <path>` 的只读命令：`status`、`show <snapshot>`、`export <snapshot> --into <private-dir>`。不调用 `commit*`、`switch`、`rollback`、`merge` 或 `recover`。
 - 对比对象是当前活动快照与其 `show` descriptor 中的父快照：单父关系来自活动快照 descriptor，完整显示 parent / active snapshot ID 与父关系；多父（merge）或根快照显式标为 `UNSUPPORTED`，非受管快照也不伪装成文件 diff。

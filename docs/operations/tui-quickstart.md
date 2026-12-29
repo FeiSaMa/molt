@@ -184,9 +184,9 @@ Live 模式的顶部标题会说明当前视图的数据性质，例如 `molt ·
 | `p` | 固定当前 active snapshot 为读者快照（不提交） |
 | `l` | 将已固定快照只读导出为私有临时树并载入预览；旧 pin 在后续提交后仍读旧树 |
 | `t` | 在 Tree 面板显示已固定快照文件树 |
-| `b` | 通过前向 commit-files 恢复当前 `main` 的直接前任文件树；拒绝、无变化和结果未知分别显示对应 headline |
+| `b` | 直接执行（不弹确认框）：通过前向 commit-files 恢复当前 `main` 的直接前任文件树；拒绝、无变化和结果未知分别显示对应 headline |
 | `x` / `z` | A+ 原型：选择分支头切换 active / 从历史选择快照回退 active；`j/k` 或方向键选目标，`y` 确认，`Esc` 或 `n` 取消 |
-| `u` | 使用原 request ID 查询/恢复 pending 请求，不追加新 generation |
+| `u` | 直接执行（不弹确认框）：使用原 request ID 查询/恢复 pending 请求，不追加新 generation |
 | `h` | 读取 history；`/` 输入 event ID/generation/action 过滤，`c` 清空过滤，`j/k` 与 `PgUp`/`PgDn`/`[`/`]` 移动 |
 | `a` | 读取选中事件的 audit，显示 reason、after 文件摘要与 digest 状态 |
 | `Esc` / `q` | 关闭面板返回原视图 |
