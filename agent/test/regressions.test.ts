@@ -181,7 +181,10 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     ...baseAllow,
     { rule_id: "deny-upper", action: "net.fetch", resource: "net:XN--BCHER-KVA*.test", effect: "deny", order: 2 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, punyUpper).decision, "deny");
+  const punyUpperOut = evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, punyUpper);
+  assert.equal(punyUpperOut.decision, "deny");
+  assert.equal(punyUpperOut.reason, "explicit_deny");
+  assert.deepEqual(punyUpperOut.matched_rules, ["deny-upper"]);
   const mixedScoped1: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-scope1", action: "net.fetch", resource: "net:xn--bcher-kva*.x*.test", effect: "deny", order: 2 },
@@ -191,7 +194,10 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     ...baseAllow,
     { rule_id: "deny-scope2", action: "net.fetch", resource: "net:xn--bcher-kva*.bücher*.test", effect: "deny", order: 2 },
   ];
-  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher1.test/" }, mixedScoped2).decision, "deny");
+  const mixedScoped2Out = evaluatePermission({ action: "net.fetch", resource: "https://bücher.bücher1.test/" }, mixedScoped2);
+  assert.equal(mixedScoped2Out.decision, "deny");
+  assert.equal(mixedScoped2Out.reason, "explicit_deny");
+  assert.deepEqual(mixedScoped2Out.matched_rules, ["deny-scope2"]);
   const xGlob: PermissionRule[] = [
     { rule_id: "allow-x", action: "net.fetch", resource: "net:x*.test", effect: "allow", network_allowlisted: true, order: 2 },
   ];
@@ -228,8 +234,6 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     "https://example.test:65536/",
     "net:example.test/path",
     "net:example.test?x=1",
-    "net:example.test?flag",
-    "net:example.test?",
     "net:example.test#frag",
     "net:user@example.test",
   ]) {
@@ -250,14 +254,43 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     ).reason,
     "explicit_deny",
   );
+  const exactShorthand: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-short", action: "net.fetch", resource: "https://127.1/", effect: "deny", order: 2 },
+    { rule_id: "deny-pct", action: "net.fetch", resource: "https://b%C3%BCcher.test/", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://127.1/" }, exactShorthand).decision, "deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://b%C3%BCcher.test/" }, exactShorthand).decision, "deny");
+  const questionGlob: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-qglob", action: "net.fetch", resource: "net:api.xn--bcher-kv?", effect: "deny", order: 2 },
+  ];
+  assert.equal(
+    evaluatePermission({ action: "net.fetch", resource: "https://api.xn--bcher-kva/" }, questionGlob).decision,
+    "deny",
+    "net: patterns treat ? as single-char glob, not a URL query delimiter",
+  );
+  assert.equal(
+    evaluatePermission({ action: "net.fetch", resource: "https://example.test/" }, [
+      ...baseAllow,
+      { rule_id: "q-only", action: "net.fetch", resource: "net:example.test?flag", effect: "deny", order: 2 },
+    ]).decision,
+    "allow",
+  );
   const crossRules: PermissionRule[] = [
     { rule_id: "cross-cmd", action: "*", resource: "cmd:echo *", effect: "allow", order: 1 },
     { rule_id: "cross-fs", action: "*", resource: "workspace:*.txt", effect: "allow", order: 1 },
   ];
-  assert.equal(evaluatePermission({ action: "proc.exec", resource: "cmd:echo hi", sandbox_mode: "bwrap" }, crossRules).decision, "allow");
+  const crossCmd = evaluatePermission({ action: "proc.exec", resource: "cmd:echo hi", sandbox_mode: "bwrap" }, crossRules);
+  assert.equal(crossCmd.decision, "allow");
+  assert.equal(crossCmd.reason, "explicit_allow");
+  assert.deepEqual(crossCmd.matched_rules, ["cross-cmd"]);
   const crossRoot = makeWorkspace();
   try {
-    assert.equal(evaluatePermission({ action: "fs.read", resource: "notes.txt" }, crossRules, opts(crossRoot)).decision, "allow");
+    const crossFs = evaluatePermission({ action: "fs.read", resource: "notes.txt" }, crossRules, opts(crossRoot));
+    assert.equal(crossFs.decision, "allow");
+    assert.equal(crossFs.reason, "explicit_allow");
+    assert.deepEqual(crossFs.matched_rules, ["cross-fs"]);
   } finally {
     removeAll(crossRoot);
   }

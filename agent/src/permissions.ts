@@ -454,6 +454,14 @@ function normalizeRuleLabel(label: string): string {
 function matchHostPattern(authority: string, canonical: string): boolean {
   const mapped = authority.normalize("NFKC").replace(/[\u3002\uff0e\uff61]/g, ".");
   if (mapped === "*" || mapped === "**") return true;
+  if (!/[*?]/.test(mapped)) {
+    try {
+      const exact = toUnicodeHost(new URL(`http://${mapped}`).hostname);
+      return canonical === `net:${exact}`;
+    } catch {
+      return false;
+    }
+  }
   const host = canonical.startsWith("net:") ? canonical.slice("net:".length) : canonical;
   let asciiHost = host;
   try {
@@ -500,10 +508,6 @@ function validNetworkPatternAuthority(pattern: string): boolean {
     if (portMatch[1].includes(":")) return false;
   } else if (authority.includes(":")) {
     return false;
-  }
-  if (authority.includes("?")) {
-    const labels = authority.normalize("NFKC").replace(/[\u3002\uff0e\uff61]/g, ".").split(".");
-    if (labels[labels.length - 1].includes("?")) return false;
   }
   return true;
 }
