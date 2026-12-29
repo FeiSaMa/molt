@@ -133,14 +133,30 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     ...baseAllow,
     { rule_id: "deny-star-idn", action: "net.fetch", resource: "net:bücher*.test", effect: "deny", order: 2 },
   ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, starIdn).decision, "deny");
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, starIdn).decision, "deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher123.test/" }, starIdn).decision, "deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://other.test/" }, starIdn).decision, "allow");
+  const greek: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-greek", action: "net.fetch", resource: "https://ΟΣ.123.test/", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://ΟΣ.123.test/" }, greek).decision, "deny");
+  const ideographicDot: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-dot", action: "net.fetch", resource: "net:*.bücher。test", effect: "deny", order: 2 },
+  ];
+  assert.equal(
+    evaluatePermission({ action: "net.fetch", resource: "https://api.bücher。test/" }, ideographicDot).decision,
+    "deny",
+  );
   const fullwidth: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-fw", action: "net.fetch", resource: "net:*.１２３.test", effect: "deny", order: 2 },
   ];
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.１２３.test/" }, fullwidth).decision, "deny");
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.123.test/" }, fullwidth).decision, "deny");
-  for (const bad of ["net:", "net:example.test/path", "net:example.test?x=1", "net:example.test#frag", "net:user@example.test"]) {
+  for (const bad of ["net:", "net:example.test/path", "net:example.test?x=1", "net:example.test#frag", "net:user@example.test", "net:example.test:65536"]) {
     const out = evaluatePermission({ action: "net.fetch", resource: bad }, baseAllow);
     assert.equal(out.decision, "deny", bad);
     assert.equal(out.reason, "invalid_request", bad);

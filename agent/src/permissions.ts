@@ -424,22 +424,26 @@ function toUnicodeHost(asciiHost: string): string {
 }
 
 function normalizeRuleHostPattern(value: string): string {
-  const lowered = value.normalize("NFKC").toLowerCase();
-  if (!/[*?]/.test(lowered)) {
+  const mapped = value.normalize("NFKC").replace(/[\u3002\uff0e\uff61]/g, ".");
+  if (!/[*?]/.test(mapped)) {
     try {
-      const ascii = new URL(`http://${lowered}`).hostname;
+      const ascii = new URL(`http://${mapped}`).hostname;
       return toUnicodeHost(ascii);
     } catch {
-      return lowered;
+      return mapped.toLowerCase();
     }
   }
-  return lowered
+  return mapped
     .split(".")
     .map((label) => {
-      if (!/[*?]/.test(label) && label.startsWith("xn--")) {
-        return toUnicodeHost(label);
+      const folded = label.normalize("NFKC");
+      if (/[*?]/.test(folded)) return folded.toLowerCase();
+      if (/^[\x00-\x7f]+$/.test(folded)) return folded.toLowerCase();
+      try {
+        return toUnicodeHost(new URL(`http://${folded}`).hostname);
+      } catch {
+        return folded.toLowerCase();
       }
-      return label;
     })
     .join(".");
 }
@@ -458,6 +462,10 @@ function parseNetworkResource(raw: string): { ok: true; canonical: string } | { 
   } else if (raw.startsWith("net:")) {
     const authority = raw.slice("net:".length);
     if (authority.length === 0 || /[/?#@\s\\*]/.test(authority)) {
+      return { ok: false, reason: "invalid_request" };
+    }
+    const portMatch = /^(.*):(\d+)$/.exec(authority);
+    if (portMatch && Number(portMatch[2]) > 65535) {
       return { ok: false, reason: "invalid_request" };
     }
     const stripped = stripHostPort(authority);
