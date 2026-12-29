@@ -42,7 +42,9 @@ TUI 是 molt 的一个可选调用方，不是 kernel 的组成部分，也不�
 
 ## Live Diff（只读快照对比）
 
-TUI 的 Live 模式在通过 `--version-workspace <path>` 连接已配置工作区后，Diff 面板可读取已提交受管快照的真实差异。`--mock` 与 `--selftest` 保持内置演示数据，不访问工作区。
+TUI 的 Live 模式在通过 `--version-workspace <path>` 连接已配置工作区后，Diff 面板可读取已提交受管快照的真实差异。`--mock` 与 `--selftest` 的 Diff 使用演示数据。
+
+交互模式下，`--mock --version-workspace PATH` 会连接真实本地版本工作区，启动时调用 `recover` 和 `status`。Mock 只控制演示数据。Versions 的保存、切换、回退、文件恢复和 pending 恢复均可写入工作区。混合模式的 `s`、`x`、`z` 确认框标明「将修改真实本地版本工作区」，按 `y` 执行，`Esc` 或 `n` 取消。
 
 - 读取路径只调用现有 `molt version --workspace <path>` 的只读命令：`status`、`show <snapshot>`、`export <snapshot> --into <private-dir>`。不调用 `commit*`、`switch`、`rollback`、`merge` 或 `recover`。
 - 对比对象是当前活动快照与其 `show` descriptor 中的父快照：单父关系来自活动快照 descriptor，完整显示 parent / active snapshot ID 与父关系；多父（merge）或根快照显式标为 `UNSUPPORTED`，非受管快照也不伪装成文件 diff。
@@ -52,12 +54,12 @@ TUI 的 Live 模式在通过 `--version-workspace <path>` 连接已配置工作�
 
 ## Live Tree（只读 JSONL 会话与版本树）
 
-Live 模式下的 Tree 面板按实际连接的数据源展示真实数据，不把 Mock 节点显示为真实状态；`--mock` 与 `--selftest` 继续使用完整演示树。
+Live 模式下的 Tree 面板按实际连接的数据源展示真实数据，不把 Mock 节点显示为真实状态；未连接工作区的 `--mock` 与 `--selftest` 使用演示树。
 
 - **Live + 未连接 `--version-workspace`**：读取现有本地会话存储（默认 `$HOME/.local/share/molt/sessions/<id>.jsonl`），按修改时间列出真实会话与首条用户消息预览；`l` 展开真实事件（`role`、`created_at`、content），`h` 折叠，`/` 同时过滤会话与已读取事件内容，`R` 重新读取磁盘。JSONL 是本地聊天记录，不是 kernel 事务历史，也不能作为外部事实证据；Tree 不创建、改写或删除会话文件。
 - 格式错误行会跳过并在会话详情中计数；会话目录或文件读取失败显式显示 `SESSION STORE ERROR` / `load failed`，不回落展示 Mock 节点。
 - `p` / `Space` 只标记或固定当前真实事件，状态保存在 TUI 进程内、不写入会话文件；`f` fork 与 `r` rollback 在 Live Tree 明确拒绝并说明没有对应后端（JSONL 是 append-only 会话日志，现有接口没有会话 fork/rollback 事务），且不修改 Mock 状态。
-- **Live + `--version-workspace`**：Tree 继续展示固定 snapshot 的只读导出文件树（由 Versions 面板固定并读取），不展示 Mock 节点；版本提交、历史与审计仍通过 Versions 面板完成。
+- **Live 或 Mock + `--version-workspace`**：Tree 继续展示固定 snapshot 的只读导出文件树（由 Versions 面板固定并读取），不展示 Mock 节点；版本提交、历史与审计仍通过 Versions 面板完成。
 - 既没有会话存储也没有连接版本工作区的 Live 调用方显示显式 unavailable，说明没有真实 session-tree store；不展示 Mock 数据。
 
 ## Live Settings（只读 provider 信息）

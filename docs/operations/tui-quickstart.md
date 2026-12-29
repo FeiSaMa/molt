@@ -77,7 +77,8 @@ MOLT_TUI_BIN="$PWD/target/debug/molt-tui" \
 | `MOLT_NO_TUI=1` | 关闭 `molt tui` 显式入口（退出 2，stderr 说明原因）和无参自动进入 TUI。 |
 | `MOLT_TUI_BIN=/path/to/molt-tui` | 指定要执行的二进制；必须是可执行文件，否则显式入口退出 2。 |
 | `molt tui --mock` | 使用内置确定性演示数据，不读 provider 凭据、不访问网络。 |
-| `molt tui --version-workspace PATH` | 连接已初始化的本地版本工作区；Live 下启用 Versions、只读快照 Diff 和固定快照 Tree。`--mock` 下仍可配合使用 Versions/固定 Tree，其余面板保持 Mock。 |
+| `molt tui --version-workspace PATH` | 连接已初始化的本地版本工作区；Live 下启用 Versions、只读快照 Diff 和固定快照 Tree。 |
+| `molt tui --mock --version-workspace PATH` | Mock 只控制演示数据。连接时会调用真实本地工作区的 `recover` 和 `status`，Versions 的保存、切换、回退和文件恢复会写入该工作区。Tree 只读显示固定快照，Diff 仍为演示。 |
 | `molt tui --mock --selftest --width 80 --height 24` | 离屏渲染所有屏幕和状态，成功打印 `SELFTEST OK` 并退出 0；不需要 TTY。 |
 | `molt tui --base-url http://127.0.0.1:9` | 离线 Live 验证：无凭据且连接关闭的 loopback 端口，不调用真实模型。 |
 
@@ -99,7 +100,7 @@ alternate screen 之前退出 0。Ctrl+Q 退出并恢复终端；Ctrl+C 在流�
 | --- | --- | --- | --- |
 | Chat | 直连 DeepSeek 流式 Chat；会话以 JSONL 保存到 `$HOME/.local/share/molt/sessions/` | 内置演示会话和消息；`t` 触发 1.5 秒假流 | 无凭据/发送失败时显示 `provider unavailable` / `not sent`，不把 mock 消息当真实 |
 | Versions（Ctrl+V） | 连接本地 `--version-workspace` 后经现有 `molt version` CLI 操作 | 未连接工作区时拒绝；连接后同样操作真实本地工作区 | 未连接时状态提示 `start with --version-workspace to connect molt`；写路径仍走 CLI/kernel |
-| Tree | 未连接工作区时读取本地 JSONL 会话（只读）；连接 `--version-workspace` 时显示固定 snapshot 文件树（只读） | 完整模拟 fork-aware 会话树和 rollback | 无真实会话存储且无工作区时显示不可用及原因；不展示 Mock 节点 |
+| Tree | 未连接工作区时读取本地 JSONL 会话（只读）；连接 `--version-workspace` 时显示固定 snapshot 文件树（只读） | 未连接时模拟会话树和 rollback，连接后只读显示固定快照 | 无真实会话存储且无工作区时显示不可用及原因；不展示 Mock 节点 |
 | Settings | 只读 provider 配置和本地 workspace 元数据，A+ 可按 g 预览活动配置 | 模拟 CONFIG DAG、diff、routing、apply | config DAG/diff/routing/apply 逐项显示不可用并拒绝按键 |
 | Diff | 连接 `--version-workspace` 后只读对比活动 snapshot 与其 descriptor 单父 | 模拟 2 文件 / 3 hunk / restore modal | 无工作区或不可计算时显示不可用/不支持/错误原因；不显示 mock 或部分 diff |
 | Approval | 显式不可用面板（无真实权限引擎） | 完整模拟审批 modal 和 saved rules | 所有决策被拒绝，不修改 Mock 状态；`Esc` 返回 Chat |
@@ -145,8 +146,8 @@ Live 模式的顶部标题会说明当前视图的数据性质，例如 `molt ·
 | 数据源 | 键位与限制 |
 | --- | --- |
 | Live JSONL 会话（无 `--version-workspace`） | `j/k`/`PgUp`/`PgDn` 移动，`h/l` 折叠/展开，`/` 过滤，`R` 重新读取磁盘，`p`/`Space` 进程内 pin/mark；`f` 显示 `fork unavailable in live session tree · no session fork backend`，`r` 显示 `rollback unavailable in live session tree · JSONL history is append-only`；不写会话文件 |
-| Live 固定快照树（连接 `--version-workspace`） | 只读显示 Versions 中 `p`/`l` 固定的 snapshot 文件与文本预览；`j/k`、`PgUp`/`PgDn` 浏览；`f`/`r` 显示 `fork/rollback unavailable in live version tree · read-only snapshot`，`p`/`Space`/`/`/`h`/`l` 显示 `unavailable in live version tree · read-only snapshot · Ctrl+V Versions` |
-| Mock | `j/k` 移动，`h/l` 折叠，`f` fork，`r` 打开 rollback modal，`p` pin，`Space` mark，`/` 搜索；rollback 确认面板支持 session/config/files 选项和 `cannot_restore_files` 提示 |
+| Live 或 Mock 固定快照树（连接 `--version-workspace`） | 只读显示 Versions 中 `p`/`l` 固定的 snapshot 文件与文本预览；`j/k`、`PgUp`/`PgDn` 浏览；`f`/`r` 显示 `fork/rollback unavailable in live version tree · read-only snapshot`，`p`/`Space`/`/`/`h`/`l` 显示 `unavailable in live version tree · read-only snapshot · Ctrl+V Versions` |
+| Mock（未连接工作区） | `j/k` 移动，`h/l` 折叠，`f` fork，`r` 打开 rollback modal，`p` pin，`Space` mark，`/` 搜索；rollback 确认面板支持 session/config/files 选项和 `cannot_restore_files` 提示 |
 
 未固定任何快照时，Live 固定快照 Tree 显示 `TREE · snapshot none loaded` 和
 `no snapshot loaded` / `Ctrl+V Versions (p, l)`，提示先在 Versions 按 `p` 再按 `l`。
@@ -178,7 +179,7 @@ Live 模式的顶部标题会说明当前视图的数据性质，例如 `molt ·
 | --- | --- |
 | `r` | 刷新 workspace 状态、历史、pending 与 detail |
 | `e` | 编辑 `config.json` 草稿（输入字符、`Backspace`、`Enter` 换行、`Esc` 取消编辑）；草稿默认是 `[tui synthetic gN]` 合成配置，`tool.json` 固定为内置 echo |
-| `s` | 通过现有 `molt version commit-files` 提交当前草稿和固定 echo 工具，带 `--expect-generation`、`--expect-head`、`--include-request-id` 和合成 reason；旧基线会拒绝并保留草稿 |
+| `s` | 混合模式先提示「将修改真实本地版本工作区」，按 `y` 确认，`Esc` 或 `n` 取消。通过现有 `molt version commit-files` 提交当前草稿和固定 echo 工具，带 `--expect-generation`、`--expect-head`、`--include-request-id` 和合成 reason；旧基线会拒绝并保留草稿 |
 | `v` | 查看本次会话最后一次成功保存的 generation、snapshot ID、event ID、request ID；`Esc` 返回 |
 | `p` | 固定当前 active snapshot 为读者快照（不提交） |
 | `l` | 将已固定快照只读导出为私有临时树并载入预览；旧 pin 在后续提交后仍读旧树 |

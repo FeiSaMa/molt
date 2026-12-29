@@ -1521,6 +1521,59 @@ fn live_chat_keeps_the_composer_and_opens_only_the_unavailable_approval_screen()
 }
 
 #[test]
+fn mock_with_version_workspace_warns_before_activation_and_only_saves_on_confirmation() {
+    let fake = FakeMolt::new("mock-connected");
+    fake.respond("other", "{}");
+    fake.respond("status", &status_json(2, TO, TO, EVENT_2));
+    fake.respond("history", &two_commit_history());
+    fake.respond("commit", &success_receipt(3, NEW, EVENT_3));
+    let cli = molt_tui::Cli::parse(
+        [
+            "--mock",
+            "--version-workspace",
+            fake.workspace.to_str().unwrap(),
+            "--molt-bin",
+            fake.binary.to_str().unwrap(),
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    assert!(cli.mock);
+    let mut app = App::with_screen(cli.color, Screen::Chat);
+    app.version_workspace =
+        Some(VersionWorkspace::connect(cli.molt_bin, cli.version_workspace.unwrap()).unwrap());
+    assert_eq!(app.mode, DataMode::Mock);
+    app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    assert!(fake.argv().contains("recover"));
+    for (key, action) in [('z', "rollback"), ('s', "save")] {
+        press(&mut app, KeyCode::Char(key));
+        let frame = render(&app, 80, 24).join("\n");
+        assert!(frame.contains(&format!("Confirm {action}")), "{frame}");
+        assert!(frame.contains("将修改真实本地版本工作区"), "{frame}");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.version_panel_open);
+    }
+    assert!(!fake.argv().contains("rollback"));
+    press(&mut app, KeyCode::Char('s'));
+    assert!(commit_invocations(&fake).is_empty());
+    press(&mut app, KeyCode::Char('y'));
+    let writes = commit_invocations(&fake);
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].contains("--activate"));
+    assert!(writes[0].contains(fake.workspace.to_str().unwrap()));
+    assert_eq!(
+        app.version_workspace
+            .unwrap()
+            .last_save_receipt
+            .as_ref()
+            .unwrap()
+            .generation,
+        3
+    );
+}
+
+#[test]
 fn mock_mode_still_runs_the_demo_actions() {
     let mut tree = App::with_screen(ColorMode::Ansi256, Screen::Tree);
     assert!(tree.unavailable_panel().is_none());

@@ -150,6 +150,7 @@ pub struct App {
     session_picker: Option<SessionPickerState>,
     pub version_workspace: Option<VersionWorkspace>,
     pub version_panel_open: bool,
+    confirm_mock_save: bool,
     active_choice: Option<crate::version_workspace::ActiveChoice>,
     pub(crate) config_preview: Option<String>,
     version_receipt_scroll: Option<usize>,
@@ -248,6 +249,7 @@ impl App {
             session_picker: None,
             version_workspace: None,
             version_panel_open: false,
+            confirm_mock_save: false,
             active_choice: None,
             config_preview: None,
             version_receipt_scroll: None,
@@ -892,6 +894,16 @@ impl App {
             self.version_receipt_scroll = None;
             return;
         };
+        if self.confirm_mock_save {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('n' | 'q') => {
+                    self.confirm_mock_save = false;
+                    return;
+                }
+                KeyCode::Char('y') if key.modifiers.is_empty() => {}
+                _ => return,
+            }
+        }
         if let Some(choice) = self.active_choice.as_mut() {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => self.active_choice = None,
@@ -974,6 +986,14 @@ impl App {
                 return;
             }
             KeyCode::Char('r') => workspace.refresh(),
+            KeyCode::Char('s') if self.mode == DataMode::Mock => {
+                self.confirm_mock_save = true;
+                return;
+            }
+            KeyCode::Char('y') if self.confirm_mock_save => {
+                self.confirm_mock_save = false;
+                workspace.commit_synthetic()
+            }
             KeyCode::Char('s') => workspace.commit_synthetic(),
             KeyCode::Char('v') if key.modifiers.is_empty() => {
                 self.version_receipt_scroll = Some(0);
@@ -1016,7 +1036,7 @@ impl App {
         };
         if let Err(error) = result {
             let message = format!("operation failed: {error}");
-            if key.code == KeyCode::Char('s') {
+            if matches!(key.code, KeyCode::Char('s' | 'y')) {
                 workspace.detail = vec![
                     message,
                     format!("draft bytes {}", workspace.draft.len()),
@@ -1402,11 +1422,30 @@ impl App {
             .border_style(self.theme.border())
             .style(self.theme.base());
         frame.render_widget(Clear, panel);
+        let title = if self.mode == DataMode::Mock && workspace.is_some() {
+            Line::styled(
+                " VERSIONS · 将修改真实本地版本工作区 ",
+                self.theme.warning(),
+            )
+        } else {
+            Line::from(" VERSIONS ")
+        };
+        if self.confirm_mock_save {
+            frame.render_widget(
+                Paragraph::new(
+                    "Confirm save · commit draft and activate snapshot\ny confirm · Esc/n cancel",
+                )
+                .wrap(Wrap { trim: true })
+                .block(block.title(title)),
+                panel,
+            );
+            return;
+        }
         if let Some(choice) = &self.active_choice {
             frame.render_widget(
                 Paragraph::new(choice.lines().join("\n"))
                     .wrap(Wrap { trim: true })
-                    .block(block.title(" VERSIONS ")),
+                    .block(block.title(title)),
                 panel,
             );
             return;
@@ -1448,7 +1487,7 @@ impl App {
         }
         let widget = Paragraph::new(lines)
             .wrap(Wrap { trim: true })
-            .block(block.title(" VERSIONS "));
+            .block(block.title(title));
         frame.render_widget(widget, panel);
     }
 

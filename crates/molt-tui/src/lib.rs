@@ -184,10 +184,11 @@ Usage:
   conversation as JSONL under ~/.local/share/molt/sessions. Live panels without
   a real backend (Approval, config DAG/routing/apply, live fork/rollback and
   Diff apply/restore/pager) show unavailable and refuse their actions.
-  --mock         run entirely on deterministic mock data (no network, no key)
+  --mock         use demo data (no provider network or key); does not sandbox Versions
   --version-workspace <path>
-                 connect Versions, read-only snapshot Diff and fixed Tree to an
-                 initialized local molt workspace
+                 connect a real local workspace, even with --mock; Versions
+                 can write (save, switch, rollback, restore, recover).
+                 Tree reads pinned files; snapshot Diff is live mode only.
   --molt-bin <path>  molt CLI executable (default: molt)
   --model <id>   DeepSeek model id (default deepseek-flash)
   --base-url <url>
@@ -232,7 +233,7 @@ Screen keys:
            --mock: a approval modal · t streams a 1.5s mock turn
   Tree     live JSONL sessions: j/k · h/l · / · R refresh · p/Space pin/mark
            live --version-workspace: fixed snapshot tree read-only · j/k browse
-           --mock: j/k move · h/l fold · f fork · r rollback · p pin
+           --mock without workspace: j/k move · h/l fold · f fork · r rollback · p pin
            Space mark · / search
   Settings live: read-only provider/workspace view · j/k, a, d, r, Enter are
            refused (no config backend)

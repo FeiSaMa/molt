@@ -75,7 +75,7 @@ ADR-0019 将 v1 语义审计与迁移留在对应的历史发行归档。kernel 
 
 C1 凭据边界：现行 Chat 直连把 provider key 放在 TUI 进程内存，相对目标态扩大了暴露面（进程转储、同 UID 进程、日志 / 错误串误带）。spec INV-6 的脱敏要求仍强制：key 只从 env / `MOLT_API_KEY_HELPER` 读，不进入 argv / 日志 / 错误串，`ProviderConfig` 的 `Debug` 打码。spec INV-2 原约束保持：TUI 不直接接触 kernel socket。目标 v3 分层是 TUI `--HTTP/SSE-->` TS agent `-->` TS broker `--UDS-->` kernel；目标态 TUI 不持 provider key。该目标层尚未交付（根目录无 `agent/`，无 `.ts`、无 `package.json`）。
 
-Live Diff（G0/G2 首切片）同样只经现有 `molt version` 只读路径读取活动受管快照与其 descriptor 单父：`status` / `show` / `export`，不调用任何写命令；导出在独立 0700 私有目录校验后清理，失败 fail closed 且不显示部分 diff；`--mock` 与 `--selftest` 仍为演示数据，不访问工作区。多父（merge）、根快照、非受管快照、无工作区、空工作区与读取/校验错误均显式显示对应状态。详见[集成契约](operations/tui-integration.md#live-diff只读快照对比)。
+Live Diff（G0/G2 首切片）同样只经现有 `molt version` 只读路径读取活动受管快照与其 descriptor 单父：`status` / `show` / `export`，不调用任何写命令；导出在独立 0700 私有目录校验后清理，失败 fail closed 且不显示部分 diff；`--mock` 与 `--selftest` 的 Diff 使用演示数据。交互模式下 `--mock --version-workspace PATH` 仍连接真实本地工作区，Versions 可写入，Tree 只读显示固定快照。多父（merge）、根快照、非受管快照、无工作区、空工作区与读取/校验错误均显式显示对应状态。详见[集成契约](operations/tui-integration.md#live-diff只读快照对比)。
 
 Live Tree（G2 垂直切片）在未连接版本工作区时读取现有本地 JSONL 会话存储：列出真实会话与预览，按需展开真实事件（角色、时间戳、内容），显式区分 malformed line 跳过计数与读取错误，并支持只读刷新；JSONL 只是本地聊天记录，不是 kernel 事务历史，也不是外部事实证据。`f` fork 与 `r` rollback 在该视图明确拒绝，不修改 Mock 状态；连接 `--version-workspace` 时仍显示 Versions 面板固定 snapshot 的只读导出文件树。详见[集成契约](operations/tui-integration.md#live-tree只读-jsonl-会话与版本树)。
 
