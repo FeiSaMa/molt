@@ -17,10 +17,29 @@ import signal
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MOLT = REPO_ROOT / ".venv" / "bin" / "molt"
+
+# Independent of Rust registration so removing a scenario fails the gate.
+EXPECTED_SCENARIOS = frozenset({
+    "first_connect_status_handshake",
+    "state_id_mismatch_rejected",
+    "commit_files_tui_save",
+    "fixed_reader",
+    "file_recovery",
+    "history_audit",
+    "conflict_stale",
+    "input_integrity_refusal",
+    "state_permission_refusal",
+    "export_permission_refusal",
+    "audit_digest_fallback",
+    "rollback_fixed_reads",
+    "unknown_pending_precommit",
+    "unknown_pending_postcommit",
+})
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -245,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
             for line in process.stdout:
                 sys.stdout.write(line)
                 sys.stdout.flush()
-                match = re.search(r"(?:^|\s)(PASS|FAIL|BLOCKED) ([A-Za-z0-9_]+):", line)
+                match = re.search(r"(?:^|\s)(PASS|FAIL|BLOCKED) ([^:]+):", line)
                 if match:
                     statuses.append((match.group(1), match.group(2)))
             cargo_code = process.wait()
@@ -265,12 +284,16 @@ def main(argv: list[str] | None = None) -> int:
             f"TUI acceptance summary: pass={passed} fail={failed} blocked={blocked}",
             flush=True,
         )
-        if failed:
-            exit_code = 1
-        elif blocked or passed == 0:
+        counts = Counter(name for _, name in statuses)
+        missing = EXPECTED_SCENARIOS - counts.keys()
+        unknown = counts.keys() - EXPECTED_SCENARIOS
+        duplicates = {name for name, count in counts.items() if count > 1}
+        for issue, names in (("missing", missing), ("unknown", unknown), ("duplicate", duplicates)):
+            if names:
+                print(f"{issue} scenarios: {', '.join(sorted(names))}", flush=True)
+        exit_code = cargo_code
+        if missing or unknown or duplicates or failed or blocked:
             exit_code = cargo_code or 1
-        else:
-            exit_code = cargo_code
     finally:
         errors = cleanup(root)
         if errors:
