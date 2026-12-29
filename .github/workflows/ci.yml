@@ -261,7 +261,7 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run pytest -q tests/test_cli_tui.py
-      - name: TUI quality gate (offline: fmt/test/clippy/PTY/matrix)
+      - name: "TUI quality gate (offline: fmt/test/clippy/PTY/matrix)"
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash scripts/tui_gate.sh
