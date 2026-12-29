@@ -1096,15 +1096,8 @@ impl App {
                 (StatusLevel::Warning, format!("diff unavailable · {detail}"))
             }
         };
-        let hunk_count = match &outcome.status {
-            LiveDiffStatus::Ready(diff) => diff.hunk_count(),
-            _ => 0,
-        };
-        self.diff.current = if hunk_count == 0 {
-            0
-        } else {
-            self.diff.current.min(hunk_count - 1)
-        };
+        self.diff.current = 0;
+        self.diff.live_top.set(Some(0));
         self.diff.restore = false;
         self.diff.live = Some(outcome);
         self.set_status(level, message);
@@ -1318,7 +1311,7 @@ impl App {
                 "j/k · h/l fold · / search · p/Space · R refresh · read-only"
             }
             Screen::Diff if self.mode == DataMode::Live && self.version_workspace.is_some() => {
-                "n/N hunk · s split · R reload · read-only snapshot diff"
+                "j/k scroll · PgUp/PgDn · n/N hunk · s split · R reload · read-only"
             }
             Screen::Settings if self.mode == DataMode::Live => {
                 "read-only provider settings · Tab next · ? help"

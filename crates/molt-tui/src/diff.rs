@@ -1,6 +1,8 @@
 //! Diff view: two mock files, three hunks, unified/split layouts, and the
 //! restore confirmation modal.
 
+use std::cell::Cell;
+
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -24,6 +26,10 @@ pub struct DiffState {
     pub split: bool,
     pub restore: bool,
     pub live: Option<LiveDiffOutcome>,
+    // None anchors the next frame at the selected hunk. Otherwise the
+    // viewport can move independently, including across summary-only files.
+    pub(crate) live_top: Cell<Option<usize>>,
+    live_height: Cell<usize>,
 }
 
 impl App {
@@ -105,6 +111,23 @@ impl App {
 
     fn handle_live_diff_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
+            KeyCode::Char('j' | 'k')
+            | KeyCode::Down
+            | KeyCode::Up
+            | KeyCode::PageDown
+            | KeyCode::PageUp => {
+                let step = match key.code {
+                    KeyCode::PageDown | KeyCode::PageUp => self.diff.live_height.get().max(1),
+                    _ => 1,
+                };
+                let top = self.diff.live_top.get().unwrap_or_default();
+                let next = match key.code {
+                    KeyCode::Char('k') | KeyCode::Up | KeyCode::PageUp => top.saturating_sub(step),
+                    _ => top.saturating_add(step),
+                };
+                self.diff.live_top.set(Some(next));
+                true
+            }
             KeyCode::Char('n') => {
                 let count = self.live_diff().map(LiveDiff::hunk_count).unwrap_or(0);
                 if count > 0 {
@@ -192,6 +215,7 @@ impl App {
     }
 
     fn announce_live_hunk(&mut self) {
+        self.diff.live_top.set(None);
         let message = {
             let Some(diff) = self.live_diff() else {
                 return;
@@ -482,18 +506,16 @@ impl App {
                 let (lines, current_line) =
                     self.live_diff_body_lines(diff, body.width, current, split);
                 let height = usize::from(body.height);
-                let offset = current_line.saturating_sub(1);
-                let offset = if offset + height <= lines.len() {
-                    offset
-                } else {
-                    lines.len().saturating_sub(height)
-                };
-                frame.render_widget(
-                    Paragraph::new(lines)
-                        .style(self.theme.base())
-                        .scroll((offset.min(u16::MAX as usize) as u16, 0)),
-                    body,
-                );
+                let offset = self
+                    .diff
+                    .live_top
+                    .get()
+                    .unwrap_or_else(|| current_line.saturating_sub(1))
+                    .min(lines.len().saturating_sub(height));
+                self.diff.live_top.set(Some(offset));
+                self.diff.live_height.set(height);
+                let visible: Vec<_> = lines.into_iter().skip(offset).take(height).collect();
+                frame.render_widget(Paragraph::new(visible).style(self.theme.base()), body);
             }
         }
     }

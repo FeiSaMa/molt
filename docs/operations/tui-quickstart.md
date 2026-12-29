@@ -163,7 +163,7 @@ Live 模式的顶部标题会说明当前视图的数据性质，例如 `molt ·
 
 | 模式 | 键位 |
 | --- | --- |
-| Live（需要 `--version-workspace`） | `n/N` 切换 hunk，`s` 切换 unified/split（终端宽度 `<120` 时拒绝分栏并提示），`R` 重新读取活动快照与单父；`a` apply、`r` restore、`o` pager 分别显示 `... unavailable in live Diff · read-only snapshot diff` 并拒绝 |
+| Live（需要 `--version-workspace`） | `j/k` 或方向键上下逐行滚动，`PgUp/PgDn` 翻页，可浏览长 hunk 和无 hunk 的文件摘要。`n/N` 跳到下一处/上一处 hunk，`s` 切换 unified/split（终端宽度 `<120` 时拒绝分栏并提示），`R` 重新读取活动快照与单父；`a` apply、`r` restore、`o` pager 分别显示 `... unavailable in live Diff · read-only snapshot diff` 并拒绝 |
 | Mock | `n/N` 切换 hunk，`s` 分栏，`a` 显示 mock apply 回执，`r` 打开 mock restore 确认，`o` 显示 mock pager 回执 |
 
 ### 3.6 Approval

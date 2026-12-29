@@ -238,7 +238,8 @@ Screen keys:
   Settings live: read-only provider/workspace view · j/k, a, d, r, Enter are
            refused (no config backend)
            --mock: j/k select · a apply · d diff · r routing · Enter detail
-  Diff     live: read-only snapshot diff with --version-workspace · n/N hunk ·
+  Diff     live: read-only snapshot diff with --version-workspace
+           j/k scroll lines · PgUp/PgDn page · n/N hunk
            s split (>=120) · R reload · a apply/r restore/o pager refused
            --mock: n/N hunk · s split · a apply · r restore · o $PAGER
   Approval live: unavailable (no permission engine) · Esc back to Chat

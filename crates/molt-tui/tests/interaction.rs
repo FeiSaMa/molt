@@ -1309,6 +1309,101 @@ fn live_diff_reads_real_managed_snapshots_and_cleans_exports() {
 }
 
 #[test]
+fn live_diff_scrolls_through_a_single_long_hunk_at_80x24() {
+    use molt_tui::version_workspace::{LiveDiffFileBody, LiveDiffStatus};
+    let fake = FakeMolt::new("diff-long");
+    simple_diff_fixture(&fake);
+    let mut app = fake.diff_app(2, TO, TO, EVENT_2);
+    app.refresh_live_diff();
+    let LiveDiffStatus::Ready(diff) = &mut app.diff.live.as_mut().unwrap().status else {
+        panic!("expected ready fixture");
+    };
+    let LiveDiffFileBody::Hunks(hunks) = &mut diff.files[0].body else {
+        panic!("expected text");
+    };
+    assert_eq!(hunks.len(), 1);
+    let line = hunks[0].lines.last().unwrap().clone();
+    hunks[0].lines = (1..=55)
+        .map(|n| molt_tui::mock::DiffLine {
+            new: Some(n),
+            text: format!("row-{n:02}"),
+            ..line.clone()
+        })
+        .collect();
+    let frame = |app: &App| render(app, 80, 24).join("\n");
+    let first = frame(&app);
+    assert!(first.contains("row-01") && !first.contains("row-55"));
+    press(&mut app, KeyCode::Char('j'));
+    assert_ne!(frame(&app), first);
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(frame(&app), first);
+    let mut pages = first;
+    for _ in 0..8 {
+        press(&mut app, KeyCode::PageDown);
+        pages.push_str(&frame(&app));
+    }
+    for n in 1..=55 {
+        assert!(pages.contains(&format!("row-{n:02}")), "skipped row {n}");
+    }
+    assert!(frame(&app).contains("row-55"));
+    press(&mut app, KeyCode::Char('n'));
+    assert!(frame(&app).contains("row-01"));
+}
+
+#[test]
+fn live_diff_pages_binary_and_oversized_summaries_without_hunks_at_80x24() {
+    use molt_tui::version_workspace::{
+        DiffFileStatus, LiveDiffFile, LiveDiffFileBody, LiveDiffStatus,
+    };
+    let fake = FakeMolt::new("diff-summaries");
+    simple_diff_fixture(&fake);
+    let mut app = fake.diff_app(2, TO, TO, EVENT_2);
+    app.refresh_live_diff();
+    let LiveDiffStatus::Ready(diff) = &mut app.diff.live.as_mut().unwrap().status else {
+        panic!("expected ready fixture");
+    };
+    diff.files = (0..30)
+        .map(|i| LiveDiffFile {
+            path: format!("item-{i:02}.bin"),
+            status: DiffFileStatus::Added,
+            body: if i == 29 {
+                LiveDiffFileBody::Oversized {
+                    old_bytes: None,
+                    new_bytes: Some(3000000),
+                    detail: "limit".into(),
+                }
+            } else {
+                LiveDiffFileBody::Binary {
+                    old_bytes: None,
+                    new_bytes: Some(20),
+                }
+            },
+        })
+        .collect();
+    assert_eq!(diff.hunk_count(), 0);
+    let frame = |app: &App| render(app, 80, 24).join("\n");
+    let first = frame(&app);
+    assert!(first.contains("item-00.bin") && !first.contains("item-29.bin"));
+    let mut pages = first.clone();
+    for _ in 0..8 {
+        press(&mut app, KeyCode::PageDown);
+        pages.push_str(&frame(&app));
+    }
+    assert!(frame(&app).contains("oversized summary"));
+    for i in 0..30 {
+        assert!(
+            pages.contains(&format!("item-{i:02}.bin")),
+            "skipped file {i}"
+        );
+    }
+    for _ in 0..8 {
+        press(&mut app, KeyCode::PageUp);
+        frame(&app);
+    }
+    assert_eq!(frame(&app), first);
+}
+
+#[test]
 fn live_diff_blocks_apply_and_restore_without_claiming_success() {
     use molt_tui::version_workspace::LiveDiffStatus;
 
