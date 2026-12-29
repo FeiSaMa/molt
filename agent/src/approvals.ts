@@ -273,10 +273,28 @@ export class ApprovalManager {
     );
   }
 
-  private restrictedCovered(action: string, resource: string, nowMs: number): boolean {
+  private restrictedCoverage(
+    action: string,
+    resource: string,
+    nowMs: number,
+  ): { covered: boolean; expiresMs: number | null } {
     const allowlisted = this.baseRules.filter((rule) => rule.effect === "allow" && rule.network_allowlisted === true);
-    if (allowlisted.length === 0) return false;
-    return this.contextOutcome(action, resource, allowlisted, nowMs).decision === "allow";
+    if (allowlisted.length === 0) return { covered: false, expiresMs: null };
+    if (this.contextOutcome(action, resource, allowlisted, nowMs).decision !== "allow") {
+      return { covered: false, expiresMs: null };
+    }
+    let found = false;
+    let latestExpiry: number | null = null;
+    for (const rule of allowlisted) {
+      if (this.contextOutcome(action, resource, [rule], nowMs).decision !== "allow") continue;
+      found = true;
+      if (rule.expires_at === undefined) return { covered: true, expiresMs: null };
+      const ruleExpiry = parseIsoTimestampMs(rule.expires_at);
+      if (ruleExpiry === null) continue;
+      if (latestExpiry === null || ruleExpiry > latestExpiry) latestExpiry = ruleExpiry;
+    }
+    if (!found) return { covered: false, expiresMs: null };
+    return { covered: true, expiresMs: latestExpiry };
   }
 
   create(input: ApprovalInput, now?: string): CreateApprovalResult {
@@ -304,6 +322,10 @@ export class ApprovalManager {
     const fingerprint = payloadFingerprint(input, normalizedPayload);
     const existing = this.records.get(input.request_id);
     if (existing) {
+      const createdMs = parseIsoTimestampMs(existing.created_at);
+      if (createdMs === null || nowMs < createdMs) {
+        return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
+      }
       if (existing.payload_fingerprint === fingerprint) {
         this.applyDeadline(existing, nowMs);
         return { ok: true, status: 200, record: this.copy(existing), idempotent: true };
@@ -365,6 +387,8 @@ export class ApprovalManager {
     if (!record) return null;
     const nowMs = now === undefined ? Date.now() : parseIsoTimestampMs(now);
     if (nowMs === null) return null;
+    const createdMs = parseIsoTimestampMs(record.created_at);
+    if (createdMs === null || nowMs < createdMs) return null;
     this.applyDeadline(record, nowMs);
     return this.copy(record);
   }
@@ -448,12 +472,31 @@ export class ApprovalManager {
       ruleId = options.rule_id;
     }
     let expires = record.expires_at;
+    let expiresExplicit = false;
     if (options.expires_at !== undefined) {
       if (parseIsoTimestampMs(options.expires_at) === null) return invalid("rule TTL must be an ISO timestamp");
       expires = options.expires_at as string;
+      expiresExplicit = true;
     }
-    const expiresMs = parseIsoTimestampMs(expires);
+    let expiresMs = parseIsoTimestampMs(expires);
     if (expiresMs === null) return invalid("rule TTL is invalid");
+    let networkAllowlisted: boolean | undefined;
+    if (record.action === "net.fetch" || record.action === "mcp.call") {
+      const coverage = this.restrictedCoverage(record.action, record.resource, referenceMs);
+      if (!coverage.covered) {
+        return invalid("network/MCP always rule requires an existing explicit allowlist policy");
+      }
+      networkAllowlisted = true;
+      if (coverage.expiresMs !== null) {
+        if (expiresExplicit && expiresMs > coverage.expiresMs) {
+          return invalid("rule TTL must not exceed source allowlist expiry");
+        }
+        if (!expiresExplicit && expiresMs > coverage.expiresMs) {
+          expiresMs = coverage.expiresMs;
+          expires = new Date(expiresMs).toISOString();
+        }
+      }
+    }
     if (expiresMs <= referenceMs || expiresMs > referenceMs + TWENTY_FOUR_HOURS_MS) {
       return invalid("always rule TTL must be within 24 hours and in the future");
     }
@@ -465,7 +508,9 @@ export class ApprovalManager {
       if (approved === null) return invalid("exec rule resource must be a cmd: resource");
       if (approved.length > 1) return invalid("always cannot express a compound command");
     }
-    const resource = explicitResource ? (options.resource as string) : escapeGlob(record.resource);
+    const literalResource = escapeGlob(record.resource);
+    const resource =
+      record.action === "proc.exec" || !explicitResource ? literalResource : (options.resource as string);
     if (redactSensitiveText(record.resource) !== record.resource || redactSensitiveText(resource) !== resource) {
       return invalid("rule resource contains sensitive data");
     }
@@ -473,13 +518,6 @@ export class ApprovalManager {
       const subcommands = splitCommandResource(resource);
       if (subcommands === null) return invalid("exec rule resource must be a cmd: resource");
       if (subcommands.length > 1) return invalid("always cannot express a compound command");
-    }
-    let networkAllowlisted: boolean | undefined;
-    if (record.action === "net.fetch" || record.action === "mcp.call") {
-      if (!this.restrictedCovered(record.action, record.resource, referenceMs)) {
-        return invalid("network/MCP always rule requires an existing explicit allowlist policy");
-      }
-      networkAllowlisted = true;
     }
     const rule: PermissionRule = {
       rule_id: ruleId,
@@ -536,6 +574,10 @@ export class ApprovalManager {
     if (nowMs === null) {
       return { ok: false, status: 400, error: { code: "invalid_now", message: "now must be an ISO timestamp" } };
     }
+    const createdMs = parseIsoTimestampMs(record.created_at);
+    if (createdMs === null || nowMs < createdMs) {
+      return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
+    }
     if (record.status !== "pending") {
       if (record.decision !== decision) {
         return { ok: false, status: 409, error: { code: "already_decided", message: "approval is already terminal" } };
@@ -586,10 +628,6 @@ export class ApprovalManager {
         status: 409,
         error: { code: "approval_expired", message: "approval deadline has passed" },
       };
-    }
-    const createdMs = parseIsoTimestampMs(record.created_at);
-    if (createdMs === null || nowMs < createdMs) {
-      return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
     }
     if (decision !== "reject") {
       const outcome = this.contextOutcome(record.action, record.resource, [...this.baseRules, ...this.rules], nowMs);
@@ -659,15 +697,15 @@ export class ApprovalManager {
     if (nowMs === null) {
       return { ok: false, status: 400, error: { code: "invalid_now", message: "now must be an ISO timestamp" } };
     }
+    const createdMs = parseIsoTimestampMs(record.created_at);
+    if (createdMs === null || nowMs < createdMs) {
+      return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
+    }
     if (record.status === "timeout") {
       return { ok: true, status: 200, record: this.copy(record), saved_rule: null, idempotent: true };
     }
     if (record.status !== "pending") {
       return { ok: false, status: 409, error: { code: "already_decided", message: "approval is already terminal" } };
-    }
-    const createdMs = parseIsoTimestampMs(record.created_at);
-    if (createdMs === null || nowMs < createdMs) {
-      return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
     }
     const expiresMs = parseIsoTimestampMs(record.expires_at);
     if (expiresMs === null || nowMs < expiresMs) {
@@ -686,15 +724,15 @@ export class ApprovalManager {
     if (nowMs === null) {
       return { ok: false, status: 400, error: { code: "invalid_now", message: "now must be an ISO timestamp" } };
     }
+    const createdMs = parseIsoTimestampMs(record.created_at);
+    if (createdMs === null || nowMs < createdMs) {
+      return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
+    }
     if (record.status === "cancelled") {
       return { ok: true, status: 200, record: this.copy(record), saved_rule: null, idempotent: true };
     }
     if (record.status !== "pending") {
       return { ok: false, status: 409, error: { code: "already_decided", message: "approval is already terminal" } };
-    }
-    const createdMs = parseIsoTimestampMs(record.created_at);
-    if (createdMs === null || nowMs < createdMs) {
-      return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
     }
     if (this.applyDeadline(record, nowMs)) {
       return { ok: false, status: 409, error: { code: "approval_expired", message: "approval deadline has passed" } };

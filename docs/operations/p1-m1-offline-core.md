@@ -49,13 +49,27 @@
     （fail closed，返回 `invalid_rule`），避免预览/规则泄漏原始秘密。
   - 终态幂等绑定完整决策与编辑后的规则；同决策异规则、异 payload 返回 `409 request_conflict`；
     规则 ID 与 `existing_rules` 也保持唯一；空/纯空白资源、非法 action/scope/TTL、非 session
-    scope 拒绝。`create()` 幂等重放也检查截止时间，时间倒退被拒绝。
+    scope 拒绝。
+  - 时间规则：状态变更入口 `decide`/`expire`/`cancel` 对 `now < created_at`（含终态幂等重放）
+    返回 `400 invalid_now`；`create()` 对已存在 `request_id` 的幂等重放（pending 或终态）同样
+    拒绝 `now < created_at`（`400 invalid_now`），否则检查截止时间后返回；新建 `create()` 以
+    `now` 为 `created_at`。`previewAlwaysRule` 对 `now < created_at` 返回 `null`；查询 `get`
+    对 `now < created_at` 返回 `null`（视为尚不存在），其余合法时间执行截止检查（到期转不可逆
+    `timeout`）后返回记录。
   - 预览与提交共用同一构造/校验函数并绑定预览指纹：预览后规则集合/顺序变化需要重新预览
     （`409 preview_mismatch`）；默认过期时间由审批创建时间确定，不再随调用时间漂移。
   - 审批创建与实际决定都绑定可信 `existing_rules` 做 deny 门禁；`existing_rules` 缺省 order 按
     数组下标计算。新 `always` 规则 `order` 排在已有规则之后；默认保存精确字面资源（转义 glob
-    元字符），显式编辑后才可扩大为模式；复合命令、无显式 allowlist 策略的网络/MCP 不允许写
-    `always`；网络/MCP `always` 继承已有显式 allowlist 资格且不得扩大资源；exec 复合命令即使编辑规则资源也不能写 `always`。
+    元字符），显式资源编辑对其他家族可扩大为模式；`proc.exec` 显式回传资源必须是已批准的同一
+    规范化命令，默认与显式回传都按字面量转义保存（不能改变命令或扩大匹配），不同命令拒绝。
+    复合命令、无显式 allowlist 策略的网络/MCP 不允许写 `always`；网络/MCP `always` 继承已有
+    显式 allowlist 资格且不得扩大资源；exec 复合命令即使编辑规则资源也不能写 `always`。
+  - Q9 TTL 与来源授权：`always` 仅写 `scope=session` 规则，有效期不超过决定后 24 h。网络/MCP
+    saved rule 的有效期受来源 allowlist 覆盖限制：来源 allowlist 有 `expires_at` 且早于默认
+    审批 TTL 时，默认规则截断到来源到期时刻；显式 `expires_at` 晚于来源到期时按
+    `invalid_rule` 拒绝；来源无 `expires_at` 时按审批 TTL（默认审批记录 `expires_at`，显式编辑
+    仍需在 24 h 内）。预览、决定与重放使用同一计算；来源到期后 saved rule 同时失效，不能继续
+    放行受限网络/MCP 请求。
 - `contracts/{schema.sql,openapi-v3.json,events.schema.json}`
   - SQLite schema：审批终态 CHECK 用 CASE 避免 NULL 穿透；once/always/reject/timeout/cancelled
     与 `decision`、`decided_at`（相对 `expires_at` 的合法区间）、`saved_rule_id`、
@@ -67,22 +81,31 @@
     `sessions.workspace_id -> workspaces.state_root` 一致，INSERT/UPDATE 都校验 workspace 与
     session 一致且 session 规则的 session/workspace/scope 绑定不可改写；
     `saved_rules` 与 `approvals` 双向关联唯一且同 session（延迟外键 + INSERT/UPDATE 触发器，终态审批不可 UPDATE）；
+    保存/建立关联时还强制内存状态机不变量：关联规则 `effect='allow'`、`scope='session'`、
+    `action` 与审批 `action` 一致、`expires_at` 非空且满足
+    `decided_at < expires_at <= decided_at + 24h`（INSERT/UPDATE 均校验并给出独立拒绝原因）；
+    无审批来源（`approval_id` 为空且无审批引用）的普通 global/project 规则能力保持不变。
     approval-linked saved_rules 关键字段（session/workspace/action/resource/effect/scope/
     expires_at/order/allowlist 等）由 UPDATE 触发器冻结不可改写；`rule_order` 为非负整数；
     `events.seq` 由持久化 `event_seq_cursor` 触发器保证全局整数、单调、删除/清理后
     不复用，且已分配序号不可 UPDATE。
   - OpenAPI：按 spec §8 对齐全部 29 条路径与模板 path 参数；fork/cancel/MCP/snapshot/SSE
     （`since`、`Last-Event-ID`、`410` 单层错误体）对齐；变更操作声明 `Idempotency-Key` 头与
-    `Idempotent-Replay` 响应头，`request_id`/header 二选一；审批请求按 decision 分支限制 `rule`
-    仅用于 `always`；权限规则 `order` 为整数并为 session 规则加条件必填。契约测试覆盖语义与
-    正负例，但未执行第三方完整 OpenAPI 3.0 校验器，M2 前仍需评审冻结。
+    `Idempotent-Replay` 响应头，`request_id`/header 二选一运行期关系说明保留；所有变更请求的
+    `request_id` 与 header 别名使用 Crockford ULID 模式 `^[0-9A-HJKMNP-TV-Z]{26}$`；rollback
+    `targets`（请求与 `rollback.applied` 事件 payload）结构化为 `session`/`config`/`files` 三个
+    布尔字段且至少一个为 `true`；审批请求按 decision 分支限制 `rule` 仅用于 `always`；权限
+    规则 `order` 为整数并为 session 规则加条件必填。契约测试覆盖语义与正负例（含非 ULID
+    请求 ID、空 rollback targets），但未执行第三方完整 OpenAPI 3.0 校验器，M2 前仍需评审冻结。
   - events schema：只允许 spec §9 的 12 类持久化事件，按类型约束必填 payload；`redacted`
     必填且必须为 `true`（脱敏必须在写事件前完成）。
 - `agent/test/*.test.ts`：Node 24 原生 TypeScript 测试，覆盖 P-01…P-12 离线矩阵映射
-  （P-09 真实 bwrap 除外）、两轮审查反例回归（路径/网络规范化、可信 workspace、字面量
-  `always`、deny 门禁、24 h 入口、重放/预览绑定、脱敏深拷贝、SQLite 游标与审批-规则一致性、
-  OpenAPI 语义、事件 schema 全字段负例）、隔离 HOME/XDG/cwd/TMPDIR 的文件系统树摘要零写入
-  测试。当前测试数量见执行记录。
+  （P-09 真实 bwrap 除外）、多轮审查反例回归（路径/网络规范化、可信 workspace、字面量
+  `always` 与 exec 显式回传转义、deny 门禁与可达决定阶段策略拒绝、24 h 入口与时间语义、
+  来源 allowlist 过期前后 TTL 截断/拒绝、重放/预览绑定、脱敏深拷贝、SQLite 时间窗与双向
+  关联独立负例夹具、审批关联规则语义不变量、OpenAPI ULID/rollback targets 正负例、事件
+  schema 全字段负例）、隔离 HOME/XDG/cwd/TMPDIR 的文件系统树摘要零写入测试。当前测试数量见
+  执行记录。
 
 ## P 矩阵覆盖映射（M1 离线部分）
 

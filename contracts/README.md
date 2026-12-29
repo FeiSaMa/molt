@@ -12,13 +12,19 @@ to a real SQLite/HTTP/SSE implementation.
   expires_at`, non-timeout `created_at <= decided_at < expires_at`, timeout `decided_at >=
   expires_at`), saved rules (session identity/expiry/workspace constraints matching the session
   workspace on INSERT and UPDATE, immutable session binding, approval-linked rules frozen by
-  UPDATE triggers, unique bidirectional approval link, integer `rule_order`,
+  UPDATE triggers, unique bidirectional approval link, and approval-linked rule semantics on
+  INSERT/UPDATE: `effect='allow'`, `scope='session'`, action matching the approval action, and
+  non-null `expires_at` in the `(decided_at, decided_at + 24h]` window; rules without approval
+  provenance keep ordinary global/project capability, integer `rule_order`,
   global/project/session scopes), tool calls, memories/FTS5 (trigram), MCP servers,
   requests/idempotency and usage.
 - `openapi-v3.json`: `/v1` loopback HTTP surface aligned with spec §8 by the offline semantic
-  tests (29 paths with declared path parameters, Idempotency-Key/Idempotent-Replay, error
-  envelope, approval decision/rule branching, SSE `since` / `Last-Event-ID` / `410` body).
-  This is still an M0/M1 draft: no third-party full OpenAPI 3.0 validator or M2 freeze yet.
+  tests (29 paths with declared path parameters, Crockford ULID pattern on mutation `request_id`
+  and the Idempotency-Key header alias, retained header/body either-or runtime note,
+  Idempotent-Replay, error envelope, approval decision/rule branching, structured rollback
+  `targets` (`session`/`config`/`files`, at least one true) in the request and the
+  `rollback.applied` event, SSE `since` / `Last-Event-ID` / `410` body). This is still an
+  M0/M1 draft: no third-party full OpenAPI 3.0 validator or M2 freeze yet.
 - `events.schema.json`: spec §9 persisted event set (12 types) with per-type required payload
   fields; `redacted` is required and must be true because redaction happens before persistence.
 

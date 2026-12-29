@@ -302,6 +302,139 @@ test("P1-R3b: compound exec cannot save always via edited resource", () => {
   }
 });
 
+test("P1-01: exec saved rules escape explicit approved commands exactly like default literal saves", () => {
+  const root = makeWorkspace();
+  try {
+    const ask: PermissionRule[] = [{ rule_id: "ask", action: "proc.exec", resource: "cmd:*", effect: "ask", order: 1 }];
+    const m = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: ask });
+    assert.equal(m.create(req("r1", { action: "proc.exec", resource: "cmd:echo *" }), T0).ok, true);
+    const defaultPreview = m.previewAlwaysRule("r1", T0);
+    const explicitPreview = m.previewAlwaysRule("r1", T0, { resource: "cmd:echo *" });
+    assert.equal(defaultPreview?.resource, "cmd:echo \\*");
+    assert.deepEqual(explicitPreview, defaultPreview);
+
+    const decided = m.decide("r1", "always", T0, { rule: { resource: "cmd:echo *" } });
+    assert.equal(decided.ok, true);
+    assert.equal(decided.ok && decided.saved_rule?.resource, "cmd:echo \\*");
+
+    const rules = [...ask, ...m.listRules()];
+    const exact = evaluatePermission(
+      { action: "proc.exec", resource: "cmd:echo *", sandbox_mode: "bwrap" },
+      rules,
+      opts(root, { session_id: "s1" }),
+    );
+    assert.equal(exact.decision, "allow");
+    assert.equal(exact.reason, "explicit_allow");
+    assert.deepEqual(exact.matched_rules, ["saved-r1"]);
+    const different = evaluatePermission(
+      { action: "proc.exec", resource: "cmd:echo hi", sandbox_mode: "bwrap" },
+      rules,
+      opts(root, { session_id: "s1" }),
+    );
+    assert.equal(different.decision, "ask");
+
+    const replay = m.decide("r1", "always", T0, { rule: { resource: "cmd:echo *" } });
+    assert.equal(replay.ok, true);
+    assert.equal(replay.ok && replay.idempotent, true);
+
+    assert.equal(m.create(req("r2", { action: "proc.exec", resource: "cmd:echo *" }), T0).ok, true);
+    const changed = m.decide("r2", "always", T0, { rule: { resource: "cmd:echo other" } });
+    assert.equal(changed.ok, false);
+    assert.equal(!changed.ok && changed.status, 400);
+  } finally {
+    removeAll(root);
+  }
+});
+
+test("P1-02: network/MCP saved rule TTL is capped by source allowlist coverage", () => {
+  const root = makeWorkspace();
+  const sourceExpiry = "2026-12-29T02:00:00.000Z";
+  try {
+    const netAllow: PermissionRule = {
+      rule_id: "net-allow",
+      action: "net.fetch",
+      resource: "net:example.test",
+      effect: "allow",
+      network_allowlisted: true,
+      order: 1,
+      expires_at: sourceExpiry,
+    };
+    const netAsk: PermissionRule = {
+      rule_id: "net-ask",
+      action: "net.fetch",
+      resource: "net:example.test",
+      effect: "ask",
+      order: 1,
+    };
+    const m = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [netAllow, netAsk] });
+    assert.equal(m.create(req("r1", { action: "net.fetch", resource: "https://example.test/x" }), T0).ok, true);
+    // Source expires before the approval request TTL: default save is truncated.
+    assert.equal(m.previewAlwaysRule("r1", T0)?.expires_at, sourceExpiry);
+    // Explicit TTL longer than the source coverage is rejected in preview and decide.
+    assert.equal(m.previewAlwaysRule("r1", T0, { expires_at: "2026-12-29T03:00:00.000Z" }), null);
+    const tooLong = m.decide("r1", "always", T0, { rule: { expires_at: "2026-12-29T03:00:00.000Z" } });
+    assert.equal(tooLong.ok, false);
+    assert.equal(!tooLong.ok && tooLong.status, 400);
+    // Explicit TTL inside both the 24h window and source coverage is accepted.
+    const preview = m.previewAlwaysRule("r1", T0, { expires_at: "2026-12-29T01:00:00.000Z" });
+    assert.equal(preview?.expires_at, "2026-12-29T01:00:00.000Z");
+    const decided = m.decide("r1", "always", T0, { rule: { expires_at: "2026-12-29T01:00:00.000Z" } });
+    assert.equal(decided.ok, true);
+    assert.equal(decided.ok && decided.saved_rule?.expires_at, "2026-12-29T01:00:00.000Z");
+
+    assert.equal(m.create(req("r2", { action: "net.fetch", resource: "https://example.test/x" }), T0).ok, true);
+    const defaultPreview = m.previewAlwaysRule("r2", T0);
+    assert.equal(defaultPreview?.expires_at, sourceExpiry);
+    const defaultSave = m.decide("r2", "always", T0);
+    assert.equal(defaultSave.ok, true);
+    assert.equal(defaultSave.ok && defaultSave.saved_rule?.expires_at, sourceExpiry);
+    const replay = m.decide("r2", "always", T1);
+    assert.equal(replay.ok, true);
+    assert.equal(replay.ok && replay.idempotent, true);
+
+    const savedRules = m.listRules();
+    const live = evaluatePermission(
+      { action: "net.fetch", resource: "https://example.test/x" },
+      [...m.listRules(), netAllow],
+      opts(root, { session_id: "s1", now: "2026-12-29T02:30:00.000Z" }),
+    );
+    assert.equal(live.decision, "deny");
+    assert.equal(live.reason, "network_default_deny");
+    const before = evaluatePermission(
+      { action: "net.fetch", resource: "https://example.test/x" },
+      [netAllow, ...savedRules.filter((rule) => rule.rule_id === "saved-r2")],
+      opts(root, { session_id: "s1", now: "2026-12-29T01:30:00.000Z" }),
+    );
+    assert.equal(before.decision, "allow");
+
+    // No source expiry: the saved rule uses the approval request TTL (default 24h).
+    const noExpiryAllow: PermissionRule = { ...netAllow, expires_at: undefined };
+    const mNoExpiry = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [noExpiryAllow, netAsk] });
+    assert.equal(mNoExpiry.create(req("r3", { action: "net.fetch", resource: "https://example.test/x" }), T0).ok, true);
+    assert.equal(mNoExpiry.previewAlwaysRule("r3", T0)?.expires_at, T24);
+    const noExpiryDecided = mNoExpiry.decide("r3", "always", T0);
+    assert.equal(noExpiryDecided.ok, true);
+    assert.equal(noExpiryDecided.ok && noExpiryDecided.saved_rule?.expires_at, T24);
+
+    const mcpAllow: PermissionRule = {
+      rule_id: "mcp-allow",
+      action: "mcp.call",
+      resource: "mcp:local/search",
+      effect: "allow",
+      network_allowlisted: true,
+      order: 1,
+      expires_at: sourceExpiry,
+    };
+    const mcpAsk: PermissionRule = { rule_id: "mcp-ask", action: "mcp.call", resource: "mcp:local/search", effect: "ask", order: 1 };
+    const mMcp = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [mcpAllow, mcpAsk] });
+    assert.equal(mMcp.create(req("r4", { action: "mcp.call", resource: "mcp:local/search" }), T0).ok, true);
+    assert.equal(mMcp.previewAlwaysRule("r4", T0)?.expires_at, sourceExpiry);
+    assert.equal(mMcp.decide("r4", "always", T0, { rule: { expires_at: "2026-12-29T03:00:00.000Z" } }).ok, false);
+  } finally {
+    removeAll(root);
+  }
+});
+
 test("P0-R3: default always stores exact literal resources, not glob patterns", () => {
   const root = makeWorkspace();
   try {
@@ -330,7 +463,7 @@ test("P0-R3: default always stores exact literal resources, not glob patterns", 
   }
 });
 
-test("P0-R4: approvals honor trusted explicit deny at create and decide", () => {
+test("P0-R4: approvals honor explicit deny at create and reachable policy deny at decide", () => {
   const root = makeWorkspace();
   try {
     const deny: PermissionRule = {
@@ -346,17 +479,29 @@ test("P0-R4: approvals honor trusted explicit deny at create and decide", () => 
     assert.equal(!created.ok && created.status, 400);
     assert.equal(!created.ok && created.error.code, "explicit_deny");
 
-    const m2 = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [] });
-    assert.equal(m2.create(req("r2"), T0).ok, true);
-    // A fresh manager with deny rules must also refuse approval of an existing pending request.
-    const m3 = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [deny] });
-    // Decide uses its own trusted context; pending records belong to a manager instance.
-    const decided = m2.decide("r2", "once", T0);
-    assert.equal(decided.ok, true);
-    const m4 = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [deny] });
-    assert.equal(m4.create(req("r3"), T0).ok, false);
-    // Verify deny blocks always on a resource even if it was approved once elsewhere.
-    assert.equal(m3.create(req("r4"), T0).ok, false);
+    // Within one manager instance base rules are immutable, so a pending request cannot
+    // become explicitly denied later. Exercise the reachable decide-stage deny instead:
+    // an expiring ask rule on a restricted action leaves default network deny at decide.
+    const expiringAsk: PermissionRule = {
+      rule_id: "net-ask-expiring",
+      action: "net.fetch",
+      resource: "net:example.test",
+      effect: "ask",
+      order: 1,
+      expires_at: T1,
+    };
+    const m2 = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [expiringAsk] });
+    const pending = m2.create(req("r2", { action: "net.fetch", resource: "https://example.test/x" }), T0);
+    assert.equal(pending.ok, true);
+    const blocked = m2.decide("r2", "always", T1);
+    assert.equal(blocked.ok, false);
+    assert.equal(!blocked.ok && blocked.status, 409);
+    assert.equal(!blocked.ok && blocked.error.code, "permission_denied");
+    const after = m2.get("r2", T1);
+    assert.equal(after?.status, "pending");
+    assert.equal(after?.decision, null);
+    assert.equal(after?.saved_rule_id, null);
+    assert.equal(m2.listRules().length, 0);
   } finally {
     removeAll(root);
   }
@@ -505,11 +650,19 @@ test("P1-R3: always persists for network/MCP/compound and implicit order cases",
   }
 });
 
-test("P1-R4: create replay enforces deadline; invalid time reversal rejected; each entry times out", () => {
+test("P1-R4: time semantics for state changes, idempotent replay and queries; each entry times out", () => {
   const root = makeWorkspace();
+  const beforeCreated = "2026-12-28T23:59:59.000Z";
   try {
     const m = new ApprovalManager({ session_id: "s1", workspace: root });
     assert.equal(m.create(req("r1"), T0).ok, true);
+    const reverseReplay = m.create(req("r1"), beforeCreated);
+    assert.equal(reverseReplay.ok, false);
+    assert.equal(!reverseReplay.ok && reverseReplay.status, 400);
+    assert.equal(!reverseReplay.ok && reverseReplay.error.code, "invalid_now");
+    assert.equal(m.get("r1", beforeCreated), null);
+    assert.equal(m.previewAlwaysRule("r1", beforeCreated), null);
+    assert.equal(m.get("r1", T0)?.status, "pending");
     const replay = m.create(req("r1"), T24);
     assert.equal(replay.ok, true);
     assert.equal(replay.ok && replay.record.status, "timeout");
@@ -517,8 +670,21 @@ test("P1-R4: create replay enforces deadline; invalid time reversal rejected; ea
     assert.equal(m.decide("r1", "once", T0).ok, false);
 
     assert.equal(m.create(req("r2"), T0).ok, true);
-    assert.equal(m.cancel("r2", "2026-12-28T23:59:59.000Z").ok, false);
-    assert.equal(m.expire("r2", "2026-12-28T23:59:59.000Z").ok, false);
+    for (const [name, result] of [
+      ["cancel", m.cancel("r2", beforeCreated)],
+      ["expire", m.expire("r2", beforeCreated)],
+      ["decide", m.decide("r2", "once", beforeCreated)],
+    ] as const) {
+      assert.equal(result.ok, false, name);
+      assert.equal(!result.ok && result.status, 400, name);
+      assert.equal(!result.ok && result.error.code, "invalid_now", name);
+    }
+
+    assert.equal(m.create(req("r3"), T0).ok, true);
+    assert.equal(m.decide("r3", "once", T0).ok, true);
+    const terminalReplay = m.decide("r3", "once", beforeCreated);
+    assert.equal(terminalReplay.ok, false);
+    assert.equal(!terminalReplay.ok && terminalReplay.error.code, "invalid_now");
 
     const entries: Array<[string, (mgr: ApprovalManager, id: string) => unknown]> = [
       ["create", (mgr, id) => mgr.create(req(id), T25)],
@@ -1259,39 +1425,71 @@ test("P2-R9: SQLite freezes approval-linked rules and tightens approval time win
     /constraint|immutable|workspace|session/i,
   );
 
-  const invalidApprovals: Record<string, unknown>[] = [
-    {
-      status: "once",
-      decision: "once",
-      decided_at: "2026-12-28T23:59:59Z",
-      allowed_tool_call_id: "call-1",
-    },
-    {
-      status: "once",
-      decision: "once",
-      decided_at: "2026-12-30T00:00:00Z",
-      allowed_tool_call_id: "call-1",
-    },
+  // Time-window negatives: all non-time fields are valid independent fixtures.
+  const assertApprovalFailure = (
+    name: string,
+    overrides: Record<string, unknown>,
+    expected: RegExp,
+  ): void => {
+    assert.throws(
+      () => insertApproval({ id: `bad-${name}`, request_id: `bad-req-${name}`, ...overrides }),
+      expected,
+      name,
+    );
+  };
+  assertApprovalFailure(
+    "once-before-created",
+    { status: "once", decision: "once", decided_at: "2026-12-28T23:59:59Z", allowed_tool_call_id: "call-1" },
+    /approvals_state_consistency/,
+  );
+  assertApprovalFailure(
+    "once-at-expiry",
+    { status: "once", decision: "once", decided_at: "2026-12-30T00:00:00Z", allowed_tool_call_id: "call-1" },
+    /approvals_state_consistency/,
+  );
+  assertApprovalFailure(
+    "reject-at-expiry",
     { status: "reject", decision: "reject", decided_at: "2026-12-30T00:00:00Z" },
+    /approvals_state_consistency/,
+  );
+  assertApprovalFailure(
+    "reject-before-created",
     { status: "reject", decision: "reject", decided_at: "2026-12-28T23:00:00Z" },
+    /approvals_state_consistency/,
+  );
+  assertApprovalFailure(
+    "timeout-before-expiry",
+    { status: "timeout", decision: "timeout", decided_at: "2026-12-29T23:59:59Z" },
+    /approvals_state_consistency/,
+  );
+  assertApprovalFailure(
+    "created-equals-expires",
+    { created_at: "2026-12-29T00:00:00Z", expires_at: "2026-12-29T00:00:00Z" },
+    /approvals_window/,
+  );
+  assertApprovalFailure(
+    "created-after-expires",
+    { created_at: "2026-12-29T00:02:00Z", expires_at: "2026-12-29T00:01:00Z" },
+    /approvals_window/,
+  );
+
+  // Bidirectional link negatives: rule and approval fields are otherwise valid.
+  assertApprovalFailure(
+    "approval-links-unowned-rule",
     {
       status: "always",
       decision: "always",
       decided_at: "2026-12-29T00:01:00Z",
       saved_rule_id: "rule-session",
-      created_at: "2026-12-30T00:00:00Z",
-      expires_at: "2026-12-29T00:00:00Z",
     },
-    { created_at: "2026-12-29T00:00:00Z", expires_at: "2026-12-29T00:00:00Z" },
-    { created_at: "2026-12-29T00:02:00Z", expires_at: "2026-12-29T00:01:00Z" },
-  ];
-  invalidApprovals.forEach((override, index) => {
-    assert.throws(
-      () => insertApproval({ id: `bad-${index}`, request_id: `bad-req-${index}`, ...override }),
-      /constraint/i,
-      JSON.stringify(override),
-    );
-  });
+    /approval must match owning saved rule and session/,
+  );
+  // rule-session is a valid session rule; link the rule side to an approval that does not own it.
+  insertApproval({ id: "a-unlinked", request_id: "req-unlinked", status: "pending" });
+  assert.throws(
+    () => insertRule({ id: "rule-link-bad", approval_id: "a-unlinked", session_id: "s1" }),
+    /saved rule must match owning approval and session/,
+  );
   insertApproval({
     id: "a-timeout",
     request_id: "req-timeout",

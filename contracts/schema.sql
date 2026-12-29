@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS approvals (
   decided_at TEXT,
   saved_rule_id TEXT UNIQUE REFERENCES saved_rules(id) DEFERRABLE INITIALLY DEFERRED,
   allowed_tool_call_id TEXT,
-  CHECK (
+  CONSTRAINT approvals_state_consistency CHECK (
     CASE
       WHEN status = 'pending' THEN
         decision IS NULL AND decided_at IS NULL AND saved_rule_id IS NULL AND allowed_tool_call_id IS NULL
@@ -142,7 +142,7 @@ CREATE TABLE IF NOT EXISTS approvals (
       ELSE 0
     END
   ),
-  CHECK (
+  CONSTRAINT approvals_window CHECK (
     julianday(created_at) IS NOT NULL
     AND julianday(expires_at) IS NOT NULL
     AND julianday(created_at) < julianday(expires_at)
@@ -162,12 +162,128 @@ CREATE TABLE IF NOT EXISTS saved_rules (
   rule_order INTEGER NOT NULL DEFAULT 0 CHECK (typeof(rule_order) = 'integer' AND rule_order >= 0),
   network_allowlisted INTEGER NOT NULL DEFAULT 0 CHECK (network_allowlisted IN (0, 1)),
   created_at TEXT NOT NULL,
-  CHECK (
+  CONSTRAINT saved_rules_session_required CHECK (
     scope <> 'session'
     OR (session_id IS NOT NULL AND expires_at IS NOT NULL AND workspace IS NOT NULL AND length(trim(workspace)) > 0)
   ),
-  CHECK (expires_at IS NULL OR julianday(expires_at) IS NOT NULL)
+  CONSTRAINT saved_rules_expiry_format CHECK (expires_at IS NULL OR julianday(expires_at) IS NOT NULL)
 );
+
+CREATE TRIGGER IF NOT EXISTS saved_rules_approval_semantics_insert BEFORE INSERT ON saved_rules
+WHEN NEW.approval_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM approvals a
+  WHERE a.id = NEW.approval_id
+    AND a.saved_rule_id = NEW.id
+    AND a.session_id = NEW.session_id
+)
+BEGIN
+  SELECT CASE
+    WHEN NEW.effect <> 'allow' OR NEW.scope <> 'session' THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule must be allow and session')
+    WHEN NOT EXISTS (
+      SELECT 1 FROM approvals a WHERE a.id = NEW.approval_id AND a.action = NEW.action
+    ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule action must match approval action')
+    WHEN NEW.expires_at IS NULL
+      OR julianday(NEW.expires_at) IS NULL
+      OR NOT EXISTS (
+        SELECT 1 FROM approvals a
+        WHERE a.id = NEW.approval_id
+          AND julianday(a.decided_at) IS NOT NULL
+          AND julianday(NEW.expires_at) > julianday(a.decided_at)
+          AND julianday(NEW.expires_at) <= julianday(a.decided_at, '+24 hours')
+      ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule expires_at must be within 24h after approval decision')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS saved_rules_approval_semantics_update BEFORE UPDATE ON saved_rules
+WHEN NEW.approval_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM approvals a
+  WHERE a.id = NEW.approval_id
+    AND a.saved_rule_id = NEW.id
+    AND a.session_id = NEW.session_id
+)
+BEGIN
+  SELECT CASE
+    WHEN NEW.effect <> 'allow' OR NEW.scope <> 'session' THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule must be allow and session')
+    WHEN NOT EXISTS (
+      SELECT 1 FROM approvals a WHERE a.id = NEW.approval_id AND a.action = NEW.action
+    ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule action must match approval action')
+    WHEN NEW.expires_at IS NULL
+      OR julianday(NEW.expires_at) IS NULL
+      OR NOT EXISTS (
+        SELECT 1 FROM approvals a
+        WHERE a.id = NEW.approval_id
+          AND julianday(a.decided_at) IS NOT NULL
+          AND julianday(NEW.expires_at) > julianday(a.decided_at)
+          AND julianday(NEW.expires_at) <= julianday(a.decided_at, '+24 hours')
+      ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule expires_at must be within 24h after approval decision')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS approvals_saved_rule_semantics_insert BEFORE INSERT ON approvals
+WHEN NEW.saved_rule_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM saved_rules r
+  WHERE r.id = NEW.saved_rule_id
+    AND r.approval_id = NEW.id
+    AND r.session_id = NEW.session_id
+)
+BEGIN
+  SELECT CASE
+    WHEN NOT EXISTS (
+      SELECT 1 FROM saved_rules r WHERE r.id = NEW.saved_rule_id AND r.effect = 'allow' AND r.scope = 'session'
+    ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule must be allow and session')
+    WHEN NOT EXISTS (
+      SELECT 1 FROM saved_rules r WHERE r.id = NEW.saved_rule_id AND r.action = NEW.action
+    ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule action must match approval action')
+    WHEN NOT EXISTS (
+      SELECT 1 FROM saved_rules r
+      WHERE r.id = NEW.saved_rule_id
+        AND r.expires_at IS NOT NULL
+        AND julianday(r.expires_at) IS NOT NULL
+        AND julianday(NEW.decided_at) IS NOT NULL
+        AND julianday(r.expires_at) > julianday(NEW.decided_at)
+        AND julianday(r.expires_at) <= julianday(NEW.decided_at, '+24 hours')
+    ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule expires_at must be within 24h after approval decision')
+  END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS approvals_saved_rule_semantics_update BEFORE UPDATE ON approvals
+WHEN NEW.saved_rule_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM saved_rules r
+  WHERE r.id = NEW.saved_rule_id
+    AND r.approval_id = NEW.id
+    AND r.session_id = NEW.session_id
+)
+BEGIN
+  SELECT CASE
+    WHEN NOT EXISTS (
+      SELECT 1 FROM saved_rules r WHERE r.id = NEW.saved_rule_id AND r.effect = 'allow' AND r.scope = 'session'
+    ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule must be allow and session')
+    WHEN NOT EXISTS (
+      SELECT 1 FROM saved_rules r WHERE r.id = NEW.saved_rule_id AND r.action = NEW.action
+    ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule action must match approval action')
+    WHEN NOT EXISTS (
+      SELECT 1 FROM saved_rules r
+      WHERE r.id = NEW.saved_rule_id
+        AND r.expires_at IS NOT NULL
+        AND julianday(r.expires_at) IS NOT NULL
+        AND julianday(NEW.decided_at) IS NOT NULL
+        AND julianday(r.expires_at) > julianday(NEW.decided_at)
+        AND julianday(r.expires_at) <= julianday(NEW.decided_at, '+24 hours')
+    ) THEN
+      RAISE(ABORT, 'constraint failed: approval-linked saved rule expires_at must be within 24h after approval decision')
+  END;
+END;
 
 CREATE TRIGGER IF NOT EXISTS saved_rules_approval_consistency_insert AFTER INSERT ON saved_rules
 WHEN (

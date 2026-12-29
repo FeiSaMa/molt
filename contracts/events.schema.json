@@ -438,7 +438,62 @@
             ],
             "properties": {
               "targets": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "session",
+                  "config",
+                  "files"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "boolean"
+                  },
+                  "config": {
+                    "type": "boolean"
+                  },
+                  "files": {
+                    "type": "boolean"
+                  }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "session"
+                    ],
+                    "properties": {
+                      "session": {
+                        "enum": [
+                          true
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "config"
+                    ],
+                    "properties": {
+                      "config": {
+                        "enum": [
+                          true
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "files"
+                    ],
+                    "properties": {
+                      "files": {
+                        "enum": [
+                          true
+                        ]
+                      }
+                    }
+                  }
+                ]
               },
               "snapshot_id": {
                 "type": "string",
