@@ -1,11 +1,13 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import {
+  canonicalizeRequestResources,
+  escapeGlob,
   evaluatePermission,
   isKnownAction,
   isSafeText,
   parseIsoTimestampMs,
+  resolveTrustedWorkspace,
+  splitCommandResource,
   validateRule,
   type ApprovalDecision,
   type PermissionRule,
@@ -16,7 +18,7 @@ export type { ApprovalDecision, PermissionRule };
 export interface ApprovalManagerOptions {
   session_id: string;
   workspace: string;
-  /** Current caller-side rules, used only to place new saved rules after them. */
+  /** Current caller-side rules used for deny gating and rule ordering. */
   existing_rules?: readonly PermissionRule[];
 }
 
@@ -70,10 +72,15 @@ export type DecideApprovalResult =
 
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const DECIDABLE = new Set(["once", "always", "reject"]);
-const SENSITIVE_KEY_RE = /(key|token|secret|password|passwd|authorization|cookie|credential)/i;
+const SENSITIVE_KEY_RE = /(key|token|secret|password|passwd|authorization|cookie|credential|signature)/i;
+const INPUT_KEYS = new Set(["request_id", "tool_call_id", "action", "resource", "payload"]);
 const OVERRIDE_KEYS = new Set(["rule_id", "action", "resource", "expires_at", "scope"]);
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
+function setOwn(target: Record<string, JsonValue>, key: string, value: JsonValue): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -102,15 +109,24 @@ function normalizeJson(value: unknown, seen: Set<object>, depth: number): JsonVa
   if (isPlainObject(value)) {
     if (seen.has(value)) throw new Error("cycle");
     seen.add(value);
-    const out: { [key: string]: JsonValue } = {};
+    const out: Record<string, JsonValue> = {};
     for (const key of Object.keys(value)) {
       if (Buffer.from(key, "utf8").toString("utf8") !== key) throw new Error("invalid key");
-      out[key] = normalizeJson(value[key], seen, depth + 1);
+      const item = normalizeJson(value[key], seen, depth + 1);
+      setOwn(out, key, item);
     }
     seen.delete(value);
     return out;
   }
   throw new Error("not valid json");
+}
+
+function cloneJson(value: JsonValue): JsonValue {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(cloneJson);
+  const out: Record<string, JsonValue> = {};
+  for (const key of Object.keys(value)) setOwn(out, key, cloneJson(value[key]));
+  return out;
 }
 
 function stable(value: JsonValue): string {
@@ -127,11 +143,36 @@ function sha256(value: JsonValue | string): string {
   return crypto.createHash("sha256").update(data).digest("hex");
 }
 
+function redactSensitiveText(input: string): string {
+  let out = input;
+  out = out.replace(
+    /([?&](?:token|access_token|api_key|apikey|api-key|key|secret|password|passwd|authorization|signature)=)[^&#\s]+/gi,
+    "$1[REDACTED]",
+  );
+  out = out.replace(/\bBearer\s+[^\s"']+/gi, "Bearer [REDACTED]");
+  out = out.replace(
+    /\b(token|access_token|api_key|apikey|api-key|secret|password|passwd|authorization)\s*[:=]\s*[^\s,;]+/gi,
+    "$1=[REDACTED]",
+  );
+  return out;
+}
+
+function redactHeaders(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) return value.map(() => "[REDACTED]");
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, JsonValue> = {};
+    for (const key of Object.keys(value)) setOwn(out, key, "[REDACTED]");
+    return out;
+  }
+  return "[REDACTED]";
+}
+
 function redact(value: JsonValue, depth = 0): JsonValue {
   if (depth > 8) return "[TRUNCATED]";
   if (value === null || typeof value !== "object") {
-    if (typeof value === "string" && value.length > 256) {
-      return `${value.slice(0, 256)}…[truncated]`;
+    if (typeof value === "string") {
+      const clean = redactSensitiveText(value);
+      return clean.length > 256 ? `${clean.slice(0, 256)}…[truncated]` : clean;
     }
     return value;
   }
@@ -140,9 +181,13 @@ function redact(value: JsonValue, depth = 0): JsonValue {
     if (value.length > 50) items.push("[TRUNCATED]");
     return items;
   }
-  const out: { [key: string]: JsonValue } = {};
+  const out: Record<string, JsonValue> = {};
   for (const [key, item] of Object.entries(value)) {
-    out[key] = SENSITIVE_KEY_RE.test(key) ? "[REDACTED]" : redact(item, depth + 1);
+    let redactedItem: JsonValue;
+    if (SENSITIVE_KEY_RE.test(key)) redactedItem = "[REDACTED]";
+    else if (/^headers?$/i.test(key)) redactedItem = redactHeaders(item);
+    else redactedItem = redact(item, depth + 1);
+    setOwn(out, key, redactedItem);
   }
   return out;
 }
@@ -158,33 +203,30 @@ function payloadFingerprint(input: ApprovalInput, normalizedPayload: JsonValue):
 
 function validInput(input: unknown): input is ApprovalInput {
   if (!isPlainObject(input)) return false;
-  return ["request_id", "tool_call_id", "action", "resource"].every((key) => isSafeText((input as Record<string, unknown>)[key]));
+  for (const key of Object.keys(input)) {
+    if (!INPUT_KEYS.has(key)) return false;
+  }
+  return ["request_id", "tool_call_id", "action", "resource"].every((key) => {
+    const value = (input as Record<string, unknown>)[key];
+    return isSafeText(value) && value.trim().length > 0;
+  });
 }
 
-function validateContext(options: unknown): ApprovalManagerOptions {
+function validateContext(options: unknown): { session_id: string; workspace: string; existing_rules: PermissionRule[] } {
   if (!isPlainObject(options)) throw new Error("invalid_approval_context");
   const session_id = options.session_id;
-  const workspace = options.workspace;
-  if (!isSafeText(session_id) || !isSafeText(workspace) || !path.isAbsolute(workspace)) {
-    throw new Error("invalid_approval_context");
+  if (!isSafeText(session_id)) throw new Error("invalid_approval_context");
+  const workspaceResult = resolveTrustedWorkspace(options.workspace);
+  if (!workspaceResult.ok) throw new Error("invalid_approval_context");
+  const existing: PermissionRule[] = [];
+  if (options.existing_rules !== undefined) {
+    if (!Array.isArray(options.existing_rules)) throw new Error("invalid_approval_context");
+    for (const rule of options.existing_rules) {
+      if (validateRule(rule) !== null) throw new Error("invalid_approval_context");
+      existing.push({ ...(rule as PermissionRule) });
+    }
   }
-  const root = path.resolve(workspace);
-  try {
-    const stat = fs.lstatSync(root);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("invalid_approval_context");
-  } catch {
-    throw new Error("invalid_approval_context");
-  }
-  return { session_id, workspace: root };
-}
-
-function shapeValid(record: { action: string; resource: string }, workspace: string, nowMs: number): boolean {
-  const outcome = evaluatePermission(
-    { action: record.action, resource: record.resource, sandbox_mode: "bwrap" },
-    [],
-    { workspace, now: new Date(nowMs).toISOString() },
-  );
-  return ["default_ask", "network_default_deny", "mcp_default_deny"].includes(outcome.reason);
+  return { session_id, workspace: workspaceResult.root, existing_rules: existing };
 }
 
 export class ApprovalManager {
@@ -192,21 +234,40 @@ export class ApprovalManager {
   readonly workspace: string;
   private readonly records = new Map<string, ApprovalRecord>();
   private readonly rules: PermissionRule[] = [];
+  private readonly baseRules: PermissionRule[];
+  private readonly previews = new Map<string, string>();
   private readonly baseMaxOrder: number;
 
   constructor(options: ApprovalManagerOptions) {
     const context = validateContext(options);
     this.session_id = context.session_id;
     this.workspace = context.workspace;
+    this.baseRules = context.existing_rules;
     let baseMaxOrder = 0;
-    if (options.existing_rules !== undefined) {
-      if (!Array.isArray(options.existing_rules)) throw new Error("invalid_approval_context");
-      for (const rule of options.existing_rules) {
-        if (validateRule(rule) !== null) throw new Error("invalid_approval_context");
-        if (typeof rule.order === "number" && rule.order > baseMaxOrder) baseMaxOrder = rule.order;
-      }
-    }
+    this.baseRules.forEach((rule, index) => {
+      const order = rule.order ?? index;
+      if (order > baseMaxOrder) baseMaxOrder = order;
+    });
     this.baseMaxOrder = baseMaxOrder;
+  }
+
+  private contextOutcome(
+    action: string,
+    resource: string,
+    rules: readonly PermissionRule[],
+    nowMs: number,
+  ) {
+    return evaluatePermission(
+      { action, resource, sandbox_mode: "bwrap" },
+      rules,
+      { workspace: this.workspace, session_id: this.session_id, now: new Date(nowMs).toISOString() },
+    );
+  }
+
+  private restrictedCovered(action: string, resource: string, nowMs: number): boolean {
+    const allowlisted = this.baseRules.filter((rule) => rule.effect === "allow" && rule.network_allowlisted === true);
+    if (allowlisted.length === 0) return false;
+    return this.contextOutcome(action, resource, allowlisted, nowMs).decision === "allow";
   }
 
   create(input: ApprovalInput, now?: string): CreateApprovalResult {
@@ -214,14 +275,7 @@ export class ApprovalManager {
       return {
         ok: false,
         status: 400,
-        error: { code: "invalid_request", message: "approval request is missing required fields" },
-      };
-    }
-    if (!isKnownAction(input.action) || !shapeValid(input, this.workspace, parseIsoTimestampMs(now ?? new Date().toISOString()) ?? Date.now())) {
-      return {
-        ok: false,
-        status: 400,
-        error: { code: "invalid_request", message: "approval request action or resource is invalid" },
+        error: { code: "invalid_request", message: "approval request is missing required fields or has unknown fields" },
       };
     }
     const nowMs = now === undefined ? Date.now() : parseIsoTimestampMs(now);
@@ -242,6 +296,7 @@ export class ApprovalManager {
     const existing = this.records.get(input.request_id);
     if (existing) {
       if (existing.payload_fingerprint === fingerprint) {
+        this.applyDeadline(existing, nowMs);
         return { ok: true, status: 200, record: this.copy(existing), idempotent: true };
       }
       return {
@@ -250,11 +305,36 @@ export class ApprovalManager {
         error: { code: "request_conflict", message: "request_id reused with different payload" },
       };
     }
+    if (!isKnownAction(input.action) || !isSafeText(input.resource) || input.resource.trim().length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: { code: "invalid_request", message: "approval request action or resource is invalid" },
+      };
+    }
+    const canonical = canonicalizeRequestResources(input.action, input.resource, this.workspace);
+    if (!canonical.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: { code: "invalid_request", message: `approval request resource is invalid: ${canonical.reason}` },
+      };
+    }
+    const storedResource = canonical.canonical.length === 1 ? canonical.canonical[0] : input.resource;
+    const outcome = this.contextOutcome(input.action, storedResource, this.baseRules, nowMs);
+    if (outcome.decision !== "ask") {
+      const code = outcome.reason === "explicit_deny" ? "explicit_deny" : "invalid_request";
+      return {
+        ok: false,
+        status: 400,
+        error: { code, message: `approval cannot be created for policy outcome ${outcome.decision}/${outcome.reason}` },
+      };
+    }
     const record: ApprovalRecord = {
       request_id: input.request_id,
       tool_call_id: input.tool_call_id,
       action: input.action,
-      resource: input.resource,
+      resource: storedResource,
       session_id: this.session_id,
       workspace: this.workspace,
       payload_fingerprint: fingerprint,
@@ -289,20 +369,28 @@ export class ApprovalManager {
     if (!record) return null;
     const nowMs = now === undefined ? Date.now() : parseIsoTimestampMs(now);
     if (nowMs === null) return null;
-    if (record.status === "pending" && this.applyDeadline(record, nowMs)) return null;
+    if (record.status === "pending" && this.applyDeadline(record, nowMs)) {
+      this.previews.delete(requestId);
+      return null;
+    }
     if (record.status !== "pending") return null;
     const createdMs = parseIsoTimestampMs(record.created_at);
     if (createdMs === null || nowMs < createdMs) return null;
-    const nextOrder = this.nextOrder();
-    const built = this.buildRule(record, override, nowMs, nextOrder, false);
-    return built.ok ? { ...built.rule } : null;
+    const built = this.buildRule(record, override, nowMs, this.nextOrder(), false);
+    if (!built.ok) {
+      this.previews.delete(requestId);
+      return null;
+    }
+    this.previews.set(requestId, built.fingerprint);
+    return { ...built.rule };
   }
 
   private nextOrder(): number {
     let max = this.baseMaxOrder;
-    for (const rule of this.rules) {
-      if (typeof rule.order === "number" && rule.order > max) max = rule.order;
-    }
+    this.rules.forEach((rule, index) => {
+      const order = rule.order ?? index;
+      if (order > max) max = order;
+    });
     return max + 1;
   }
 
@@ -315,9 +403,9 @@ export class ApprovalManager {
   ):
     | { ok: true; rule: PermissionRule; fingerprint: string }
     | { ok: false; error: ApprovalError } {
-    const invalid = (message: string) => ({
+    const invalid = (message: string, code = "invalid_rule") => ({
       ok: false as const,
-      error: { code: "invalid_rule", message },
+      error: { code, message },
     });
     if (override !== undefined && !isPlainObject(override)) return invalid("rule override must be an object");
     const options = (override ?? {}) as Record<string, unknown>;
@@ -333,14 +421,21 @@ export class ApprovalManager {
     if (options.action !== undefined && !isKnownAction(options.action)) {
       return invalid("invalid rule action");
     }
+    let explicitResource = false;
     if (options.resource !== undefined) {
       if (!isSafeText(options.resource) || options.resource.trim().length === 0) {
         return invalid("rule resource must be non-empty");
       }
+      if ((record.action === "net.fetch" || record.action === "mcp.call") && options.resource !== record.resource) {
+        return invalid("network/MCP rules cannot widen the approved resource");
+      }
+      explicitResource = true;
     }
     let ruleId = `saved-${record.request_id}`;
     if (options.rule_id !== undefined) {
-      if (!isSafeText(options.rule_id)) return invalid("rule id must be non-empty");
+      if (!isSafeText(options.rule_id) || options.rule_id.trim().length === 0) {
+        return invalid("rule id must be non-empty");
+      }
       ruleId = options.rule_id;
     }
     let expires = record.expires_at;
@@ -353,7 +448,19 @@ export class ApprovalManager {
     if (expiresMs <= referenceMs || expiresMs > referenceMs + TWENTY_FOUR_HOURS_MS) {
       return invalid("always rule TTL must be within 24 hours and in the future");
     }
-    const resource = options.resource !== undefined ? (options.resource as string) : record.resource;
+    const resource = explicitResource ? (options.resource as string) : escapeGlob(record.resource);
+    if (record.action === "proc.exec") {
+      const subcommands = splitCommandResource(resource);
+      if (subcommands === null) return invalid("exec rule resource must be a cmd: resource");
+      if (subcommands.length > 1) return invalid("always cannot express a compound command");
+    }
+    let networkAllowlisted: boolean | undefined;
+    if (record.action === "net.fetch" || record.action === "mcp.call") {
+      if (!this.restrictedCovered(record.action, record.resource, referenceMs)) {
+        return invalid("network/MCP always rule requires an existing explicit allowlist policy");
+      }
+      networkAllowlisted = true;
+    }
     const rule: PermissionRule = {
       rule_id: ruleId,
       action: record.action,
@@ -364,19 +471,15 @@ export class ApprovalManager {
       expires_at: expires,
       session_id: record.session_id,
       workspace: record.workspace,
+      ...(networkAllowlisted === undefined ? {} : { network_allowlisted: networkAllowlisted }),
     };
-    if (this.rules.some((existing) => existing.rule_id === rule.rule_id)) {
-      if (!(replay && record.saved_rule_id === rule.rule_id)) {
-        return { ok: false, error: { code: "rule_id_conflict", message: "rule id already exists" } };
-      }
+    const ruleProblem = validateRule(rule);
+    if (ruleProblem !== null) return invalid("constructed rule failed validation");
+    const usedByBase = this.baseRules.some((existing) => existing.rule_id === rule.rule_id);
+    const usedBySaved = this.rules.some((existing) => existing.rule_id === rule.rule_id);
+    if (usedByBase || (usedBySaved && !(replay && record.saved_rule_id === rule.rule_id))) {
+      return { ok: false, error: { code: "rule_id_conflict", message: "rule id already exists" } };
     }
-    // Validate the constructed rule with the same validator used by evaluation.
-    const ruleCheck = evaluatePermission(
-      { action: "fs.read", resource: "notes.md" },
-      [rule],
-      { workspace: this.workspace, session_id: this.session_id, now: new Date(referenceMs).toISOString() },
-    );
-    if (ruleCheck.reason === "invalid_rule") return invalid("constructed rule failed validation");
     const fingerprint = sha256({ ...rule } as unknown as JsonValue);
     return { ok: true, rule, fingerprint };
   }
@@ -406,7 +509,7 @@ export class ApprovalManager {
       return {
         ok: false,
         status: 400,
-        error: { code: "invalid_decision", message: "decision must be once, always, or reject" },
+        error: { code: "invalid_request", message: "decision must be once, always, or reject" },
       };
     }
     const nowMs = now === undefined ? Date.now() : parseIsoTimestampMs(now);
@@ -418,8 +521,7 @@ export class ApprovalManager {
         return { ok: false, status: 409, error: { code: "already_decided", message: "approval is already terminal" } };
       }
       if (decision !== "always") {
-        const suppliedRule = options.rule !== undefined;
-        if (suppliedRule) {
+        if (options.rule !== undefined) {
           return {
             ok: false,
             status: 409,
@@ -443,18 +545,11 @@ export class ApprovalManager {
       }
       const decidedMs = parseIsoTimestampMs(record.decided_at) ?? nowMs;
       const desired = this.buildRule(record, options.rule, decidedMs, savedRule.order ?? 1, true);
-      if (!desired.ok) {
+      if (!desired.ok || desired.fingerprint !== record.decision_rule_fingerprint) {
         return {
           ok: false,
           status: 409,
           error: { code: "request_conflict", message: "replay payload differs from recorded rule" },
-        };
-      }
-      if (desired.fingerprint !== record.decision_rule_fingerprint) {
-        return {
-          ok: false,
-          status: 409,
-          error: { code: "request_conflict", message: "replay edited rule differs from recorded rule" },
         };
       }
       return {
@@ -476,6 +571,17 @@ export class ApprovalManager {
     if (createdMs === null || nowMs < createdMs) {
       return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
     }
+    if (decision !== "reject") {
+      const outcome = this.contextOutcome(record.action, record.resource, [...this.baseRules, ...this.rules], nowMs);
+      if (outcome.decision === "deny") {
+        const code = outcome.reason === "explicit_deny" ? "explicit_deny" : "permission_denied";
+        return {
+          ok: false,
+          status: 409,
+          error: { code, message: `approval blocked by policy: ${outcome.reason}` },
+        };
+      }
+    }
 
     let savedRule: PermissionRule | null = null;
     let ruleFingerprint: string;
@@ -483,6 +589,14 @@ export class ApprovalManager {
       const built = this.buildRule(record, options.rule, nowMs, this.nextOrder(), false);
       if (!built.ok) {
         return { ok: false, status: built.error.code === "rule_id_conflict" ? 409 : 400, error: built.error };
+      }
+      const previewed = this.previews.get(requestId);
+      if (previewed !== undefined && previewed !== built.fingerprint) {
+        return {
+          ok: false,
+          status: 409,
+          error: { code: "preview_mismatch", message: "rules changed since preview; preview again before deciding" },
+        };
       }
       savedRule = built.rule;
       ruleFingerprint = built.fingerprint;
@@ -506,6 +620,7 @@ export class ApprovalManager {
     if (decision === "once") {
       record.allowed_tool_call_id = record.tool_call_id;
     }
+    this.previews.delete(requestId);
     return {
       ok: true,
       status: 200,
@@ -530,6 +645,10 @@ export class ApprovalManager {
     if (record.status !== "pending") {
       return { ok: false, status: 409, error: { code: "already_decided", message: "approval is already terminal" } };
     }
+    const createdMs = parseIsoTimestampMs(record.created_at);
+    if (createdMs === null || nowMs < createdMs) {
+      return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
+    }
     const expiresMs = parseIsoTimestampMs(record.expires_at);
     if (expiresMs === null || nowMs < expiresMs) {
       return { ok: false, status: 409, error: { code: "not_expired", message: "approval has not reached its deadline" } };
@@ -553,6 +672,10 @@ export class ApprovalManager {
     if (record.status !== "pending") {
       return { ok: false, status: 409, error: { code: "already_decided", message: "approval is already terminal" } };
     }
+    const createdMs = parseIsoTimestampMs(record.created_at);
+    if (createdMs === null || nowMs < createdMs) {
+      return { ok: false, status: 400, error: { code: "invalid_now", message: "now must not precede creation" } };
+    }
     if (this.applyDeadline(record, nowMs)) {
       return { ok: false, status: 409, error: { code: "approval_expired", message: "approval deadline has passed" } };
     }
@@ -564,6 +687,10 @@ export class ApprovalManager {
   }
 
   private copy(record: ApprovalRecord): ApprovalRecord {
-    return { ...record };
+    return {
+      ...record,
+      resource: redactSensitiveText(record.resource),
+      payload_preview: record.payload_preview === null ? null : cloneJson(record.payload_preview as JsonValue),
+    };
   }
 }

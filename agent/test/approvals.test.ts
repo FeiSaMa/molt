@@ -61,7 +61,7 @@ test("P-12: real 24h deadline is enforced by preview, decide, get and expire", (
   try {
     const m = manager(root);
     assert.equal(m.create(makeRequest("r1"), T0).ok, true);
-    const record = m.get("r1");
+    const record = m.get("r1", T0);
     assert.equal(record?.expires_at, T0_PLUS_24H);
     assert.equal(record?.created_at, T0);
 
@@ -70,13 +70,13 @@ test("P-12: real 24h deadline is enforced by preview, decide, get and expire", (
     assert.equal(earlyExpire.ok, false);
     assert.equal(!earlyExpire.ok && earlyExpire.status, 409);
     assert.equal(!earlyExpire.ok && earlyExpire.error.code, "not_expired");
-    assert.equal(m.get("r1")?.status, "pending");
+    assert.equal(m.get("r1", T0_PLUS_1H)?.status, "pending");
 
     // Exactly at deadline preview/view/expire see timeout.
     assert.equal(m.get("r1", T0_PLUS_24H)?.status, "timeout");
     assert.equal(m.previewAlwaysRule("r1", T0_PLUS_24H), null);
     assert.equal(m.decide("r1", "once", T0_PLUS_24H).ok, false);
-    assert.equal(m.get("r1")?.status, "timeout");
+    assert.equal(m.get("r1", T0_PLUS_25H)?.status, "timeout");
     assert.equal(m.cancel("r1", T0_PLUS_25H).ok, false);
 
     assert.equal(m.create(makeRequest("r2"), T0).ok, true);
@@ -84,8 +84,8 @@ test("P-12: real 24h deadline is enforced by preview, decide, get and expire", (
     assert.equal(late.ok, false);
     assert.equal(!late.ok && late.status, 409);
     assert.equal(!late.ok && late.error.code, "approval_expired");
-    assert.equal(m.get("r2")?.status, "timeout");
-    assert.equal(m.get("r2")?.decided_at, T0_PLUS_25H);
+    assert.equal(m.get("r2", T0_PLUS_25H)?.status, "timeout");
+    assert.equal(m.get("r2", T0_PLUS_25H)?.decided_at, T0_PLUS_25H);
     assert.equal(m.decide("r2", "once", T0_PLUS_25H).ok, false);
   } finally {
     removeAll(root);
@@ -97,7 +97,7 @@ test("P1-06: fingerprint is a digest and preview is redacted; invalid payloads f
   try {
     const m = manager(root);
     assert.equal(m.create(makeRequest("r1"), T0).ok, true);
-    const record = m.get("r1");
+    const record = m.get("r1", T0);
     assert.ok(record);
     assert.match(record.payload_fingerprint, /^[0-9a-f]{64}$/);
     assert.ok(!record.payload_fingerprint.includes("synthetic-secret"));
@@ -123,7 +123,8 @@ test("P1-06: fingerprint is a digest and preview is redacted; invalid payloads f
     const conflict = m.create(makeRequest("r1", { payload: { path: "other.md" } }), T0);
     assert.equal(!conflict.ok && conflict.status, 409);
     assert.equal(!conflict.ok && conflict.error.code, "request_conflict");
-    assert.equal(m.create(makeRequest("r1"), T0).ok && (m.create(makeRequest("r1"), T0) as { idempotent?: boolean }).idempotent, true);
+    const replayId = m.create(makeRequest("r1"), T0);
+    assert.equal(replayId.ok && replayId.idempotent, true);
   } finally {
     removeAll(root);
   }
@@ -163,6 +164,8 @@ test("always writes bound session rule with shared preview validation and TTL", 
     // Preview at T0+1h without override matches what decide saves (stable default).
     const previewLater = m.previewAlwaysRule("r1", T0_PLUS_1H);
     assert.equal(previewLater?.expires_at, T0_PLUS_24H);
+    const previewEdited = m.previewAlwaysRule("r1", T0_PLUS_1H, { expires_at: T0_PLUS_23H });
+    assert.equal(previewEdited?.expires_at, T0_PLUS_23H);
     const edited = m.decide("r1", "always", T0_PLUS_1H, { rule: { expires_at: T0_PLUS_23H } });
     assert.equal(edited.ok, true);
     if (!edited.ok) return;

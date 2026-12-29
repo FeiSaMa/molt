@@ -109,12 +109,39 @@ export function parseIsoTimestampMs(value: unknown): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
+function regexLiteral(ch: string): string {
+  return ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function escapeGlob(value: string): string {
+  return value.replace(/[\\*?]/g, "\\$&");
+}
+
+function validGlobPattern(pattern: string): boolean {
+  for (let index = 0; index < pattern.length; index += 1) {
+    if (pattern[index] === "\\") {
+      const next = pattern[index + 1];
+      if (next !== "*" && next !== "?" && next !== "\\") return false;
+      index += 1;
+    }
+  }
+  return true;
+}
+
 function globToRegExp(pattern: string): RegExp {
   let source = "^";
-  for (const ch of pattern) {
-    if (ch === "*") source += ".*";
+  for (let index = 0; index < pattern.length; index += 1) {
+    const ch = pattern[index];
+    if (ch === "\\") {
+      if (index + 1 < pattern.length) {
+        index += 1;
+        source += regexLiteral(pattern[index]);
+      } else {
+        source += "\\\\";
+      }
+    } else if (ch === "*") source += ".*";
     else if (ch === "?") source += ".";
-    else source += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    else source += regexLiteral(ch);
   }
   return new RegExp(`${source}$`, "u");
 }
@@ -151,6 +178,10 @@ export function validateRule(rule: unknown): string | null {
     if (!RULE_KEYS.has(key)) return "invalid_rule";
   }
   if (!isSafeText(r.rule_id) || !isSafeText(r.action) || !isSafeText(r.resource)) return "invalid_rule";
+  if (r.rule_id.trim().length === 0 || r.action.trim().length === 0 || r.resource.trim().length === 0) {
+    return "invalid_rule";
+  }
+  if (!validGlobPattern(r.action) || !validGlobPattern(r.resource)) return "invalid_rule";
   if (typeof r.effect !== "string" || !EFFECTS.has(r.effect as Effect)) return "invalid_rule";
   if (r.scope !== undefined && (typeof r.scope !== "string" || !SCOPES.has(r.scope as Scope))) {
     return "invalid_rule";
@@ -177,26 +208,24 @@ export function validateRule(rule: unknown): string | null {
   const family = explicitFamily(pattern);
   const families = actionFamilies(matchedActions);
   if (family !== null && !families.has(family)) return "invalid_rule";
-  if (family === null) {
-    if (pattern !== "*" && matchedActions.length === 1) {
-      const only = matchedActions[0];
-      if (only === "mcp.call") return "invalid_rule";
-      if (FS_ACTIONS.has(only) && pattern.includes("\\")) return "invalid_rule";
-    }
+  if (family === null && matchedActions.length === 1 && matchedActions[0] === "mcp.call" && pattern !== "*") {
+    return "invalid_rule";
   }
-  if (family === "fs" || families.size === 1 && families.has("fs")) {
-    if (pattern.includes("\\")) return "invalid_rule";
+  if (family === "fs" || (families.size === 1 && families.has("fs"))) {
     const remainder = pattern.startsWith("workspace:")
       ? pattern.slice("workspace:".length)
       : pattern.startsWith("fs:")
         ? pattern.slice("fs:".length)
         : pattern;
+    if (remainder.trim().length === 0) return "invalid_rule";
     if (remainder.split("/").includes("..")) return "invalid_rule";
     if (pattern.startsWith("workspace:") && remainder.startsWith("/")) return "invalid_rule";
   }
   if (r.scope === "session") {
     if (!isSafeText(r.session_id)) return "invalid_rule";
     if (r.expires_at === undefined) return "invalid_rule";
+    if (!isSafeText(r.workspace) || !path.isAbsolute(r.workspace) || r.workspace.includes("\\")) return "invalid_rule";
+    if (r.workspace.split("/").some((segment) => segment === ".." || segment === ".")) return "invalid_rule";
   }
   if (r.network_allowlisted === true) {
     if (matchedActions.length === 0) return "invalid_rule";
@@ -214,18 +243,21 @@ interface WorkspaceFailure {
   reason: string;
 }
 
-function resolveTrustedWorkspace(workspace: unknown): TrustedWorkspace | WorkspaceFailure {
+export function resolveTrustedWorkspace(workspace: unknown): TrustedWorkspace | WorkspaceFailure {
   if (!isSafeText(workspace) || !path.isAbsolute(workspace)) {
     return { ok: false, reason: "invalid_workspace" };
   }
-  const root = path.resolve(workspace);
-  const parsed = path.parse(root);
-  const parts = root.slice(parsed.root.length).split(path.sep).filter(Boolean);
-  let current = parsed.root;
-  for (const part of [null, ...parts]) {
-    if (part !== null) current = path.join(current, part);
+  if (workspace.includes("\\")) return { ok: false, reason: "invalid_workspace" };
+  const rawSegments = workspace.split("/");
+  if (rawSegments.some((segment) => segment === ".." || segment === ".")) {
+    return { ok: false, reason: "invalid_workspace" };
+  }
+  const parts = rawSegments.filter((segment) => segment.length > 0);
+  let root = "/";
+  for (const part of parts) {
+    root = path.join(root, part);
     try {
-      const stat = fs.lstatSync(current);
+      const stat = fs.lstatSync(root);
       if (stat.isSymbolicLink() || !stat.isDirectory()) {
         return { ok: false, reason: "invalid_workspace" };
       }
@@ -233,7 +265,13 @@ function resolveTrustedWorkspace(workspace: unknown): TrustedWorkspace | Workspa
       return { ok: false, reason: "invalid_workspace" };
     }
   }
-  return { ok: true, root };
+  return { ok: true, root: root === "/" ? "/" : root };
+}
+
+function canonicalFsPath(value: string): string {
+  let normalized = path.normalize(value);
+  while (normalized.length > 1 && normalized.endsWith("/")) normalized = normalized.slice(0, -1);
+  return normalized;
 }
 
 function checkTargetPath(root: string, rawPath: string): { ok: true; absolute: string } | { ok: false; reason: string } {
@@ -245,7 +283,9 @@ function checkTargetPath(root: string, rawPath: string): { ok: true; absolute: s
   if (normalizedRel === ".." || normalizedRel.startsWith("../")) {
     return { ok: false, reason: "path_traversal" };
   }
-  const absolute = path.isAbsolute(rawPath) ? path.normalize(rawPath) : path.resolve(root, normalizedRel);
+  const absolute = path.isAbsolute(rawPath)
+    ? canonicalFsPath(rawPath)
+    : canonicalFsPath(path.resolve(root, normalizedRel));
   const relative = path.relative(root, absolute);
   if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     return { ok: false, reason: "outside_workspace" };
@@ -273,7 +313,7 @@ function parseFileResource(raw: string, root: string): { ok: true; canonical: st
   let candidate: string;
   if (raw.startsWith("workspace:")) {
     const remainder = raw.slice("workspace:".length);
-    if (remainder.length === 0) return { ok: false, reason: "invalid_request" };
+    if (remainder.length === 0 || remainder.trim().length === 0) return { ok: false, reason: "invalid_request" };
     if (remainder.includes("\\")) return { ok: false, reason: "invalid_path" };
     if (remainder.split("/").includes("..")) return { ok: false, reason: "path_traversal" };
     if (remainder.startsWith("/")) return { ok: false, reason: "outside_workspace" };
@@ -352,15 +392,29 @@ function splitSubcommands(command: string): string[] | null {
   return trimmed;
 }
 
-function parseCommandResource(raw: string): { ok: true; canonical: string[] } | { ok: false; reason: string } {
-  if (!raw.startsWith("cmd:")) {
-    return { ok: false, reason: explicitFamily(raw) === null ? "resource_type_mismatch" : "resource_type_mismatch" };
-  }
+export function splitCommandResource(raw: string): string[] | null {
+  if (!raw.startsWith("cmd:")) return null;
   const command = raw.slice("cmd:".length).trim();
-  if (command.length === 0) return { ok: false, reason: "invalid_request" };
-  const subcommands = splitSubcommands(command);
+  if (command.length === 0) return null;
+  return splitSubcommands(command);
+}
+
+function parseCommandResource(raw: string): { ok: true; canonical: string[] } | { ok: false; reason: string } {
+  if (!raw.startsWith("cmd:")) return { ok: false, reason: "resource_type_mismatch" };
+  const subcommands = splitCommandResource(raw);
   if (subcommands === null) return { ok: false, reason: "invalid_request" };
   return { ok: true, canonical: subcommands.map((sub) => `cmd:${sub}`) };
+}
+
+function stripHostPort(value: string): string {
+  const match = /^(.*):\d{1,5}$/.exec(value);
+  return match ? match[1] : value;
+}
+
+function canonicalHost(value: string): string | null {
+  if (value.length === 0 || value.includes("/") || value.includes("@") || /[\s?*#]/.test(value)) return null;
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(value)) return null;
+  return value.toLowerCase();
 }
 
 function parseNetworkResource(raw: string): { ok: true; canonical: string } | { ok: false; reason: string } {
@@ -373,19 +427,16 @@ function parseNetworkResource(raw: string): { ok: true; canonical: string } | { 
       return { ok: false, reason: "invalid_request" };
     }
     if (url.username.length > 0 || url.password.length > 0) return { ok: false, reason: "invalid_request" };
-    host = url.host;
+    host = url.hostname;
   } else if (raw.startsWith("net:")) {
-    host = raw.slice("net:".length);
+    const authority = raw.slice("net:".length);
+    host = stripHostPort(authority);
   } else {
     return { ok: false, reason: "resource_type_mismatch" };
   }
-  if (host.length === 0 || host.includes("/") || host.includes("@") || /[\s?*#]/.test(host)) {
-    return { ok: false, reason: "invalid_request" };
-  }
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/.test(host)) {
-    return { ok: false, reason: "invalid_request" };
-  }
-  return { ok: true, canonical: `net:${host.toLowerCase()}` };
+  const canonical = canonicalHost(host);
+  if (canonical === null) return { ok: false, reason: "invalid_request" };
+  return { ok: true, canonical: `net:${canonical}` };
 }
 
 function parseMcpResource(raw: string): { ok: true; canonical: string } | { ok: false; reason: string } {
@@ -395,11 +446,24 @@ function parseMcpResource(raw: string): { ok: true; canonical: string } | { ok: 
   return { ok: true, canonical: raw };
 }
 
-type ResourceFamily = "fs" | "cmd" | "net" | "mcp" | "generic";
+export type ResourceFamily = "fs" | "cmd" | "net" | "mcp" | "generic";
 
 interface ClassifiedGroup {
   family: ResourceFamily;
   canonical: string[];
+}
+
+export function canonicalizeRequestResources(
+  action: string,
+  resource: string,
+  workspaceRoot: string,
+): { ok: true; canonical: string[] } | { ok: false; reason: string } {
+  if (!isKnownAction(action) || !isSafeText(resource) || resource.trim().length === 0) {
+    return { ok: false, reason: "invalid_request" };
+  }
+  const result = classifyRequestResources(action, [resource], workspaceRoot);
+  if (!result.ok) return result;
+  return { ok: true, canonical: result.groups.flatMap((group) => group.canonical) };
 }
 
 function classifyRequestResources(
@@ -446,9 +510,9 @@ function classifyRequestResources(
   }
   const canonical: string[] = [];
   for (const raw of rawResources) {
-    const trimmed = raw.trim();
-    if (trimmed.length === 0) return { ok: false, reason: "invalid_request" };
-    canonical.push(trimmed);
+    if (raw.trim().length === 0) return { ok: false, reason: "invalid_request" };
+    if (explicitFamily(raw) !== null) return { ok: false, reason: "resource_type_mismatch" };
+    canonical.push(raw);
   }
   return { ok: true, groups: [{ family: "generic", canonical }] };
 }
@@ -476,7 +540,7 @@ function ruleResourceMatcher(
     } else if (!path.isAbsolute(candidate)) {
       candidate = path.join(root, candidate);
     }
-    const normalized = normalizeGlobPath(candidate.replace(/\\/g, "/"));
+    const normalized = normalizeGlobPath(candidate);
     const regex = globToRegExp(`fs:${normalized}`);
     return (canonical) => regex.test(canonical);
   }
@@ -488,9 +552,21 @@ function ruleResourceMatcher(
   if (family === "net") {
     let body = pattern;
     if (/^https?:\/\//i.test(body)) {
-      body = body.replace(/^https?:\/\//i, "").split("/")[0];
+      if (!/[*?\\]/.test(body)) {
+        try {
+          body = new URL(body).hostname;
+        } catch {
+          body = stripHostPort(body.replace(/^https?:\/\//i, "").split("/")[0]);
+        }
+      } else {
+        body = body.replace(/^https?:\/\//i, "").split("/")[0];
+        body = body.replace(/^[^@]*@/, "");
+        body = stripHostPort(body);
+      }
     } else if (body.startsWith("net:")) {
-      body = body.slice("net:".length);
+      body = stripHostPort(body.slice("net:".length));
+    } else {
+      body = stripHostPort(body);
     }
     const regex = globToRegExp(`net:${body.toLowerCase()}`);
     return (canonical) => regex.test(canonical);
@@ -539,11 +615,11 @@ export function evaluatePermission(
       return fail("invalid_request");
     }
     for (const item of request.resources) {
-      if (!isSafeText(item)) return fail("invalid_request");
+      if (!isSafeText(item) || item.trim().length === 0) return fail("invalid_request");
       rawResources.push(item);
     }
   } else {
-    if (!isSafeText(request.resource)) return fail("invalid_request");
+    if (!isSafeText(request.resource) || request.resource.trim().length === 0) return fail("invalid_request");
     rawResources.push(request.resource);
   }
   if (!Array.isArray(rules)) return fail("invalid_rule");
