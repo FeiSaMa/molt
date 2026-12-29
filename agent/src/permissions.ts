@@ -23,7 +23,7 @@ const FS_ACTIONS = new Set<string>(["fs.read", "fs.write"]);
 const RESTRICTED_ACTIONS = new Set<string>(["net.fetch", "mcp.call"]);
 const EFFECTS = new Set<Effect>(["allow", "deny", "ask"]);
 const SCOPES = new Set<Scope>(["global", "project", "session"]);
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 const RULE_KEYS = new Set([
   "rule_id",
@@ -208,7 +208,16 @@ export function validateRule(rule: unknown): string | null {
   const pattern = r.resource as string;
   const family = explicitFamily(pattern);
   const families = actionFamilies(matchedActions);
-  if (family !== null && !families.has(family)) return "invalid_rule";
+  if (family !== null) {
+    const compatible = matchedActions.every((action) => {
+      if (family === "fs") return FS_ACTIONS.has(action);
+      if (family === "cmd") return action === "proc.exec";
+      if (family === "net") return action === "net.fetch";
+      if (family === "mcp") return action === "mcp.call";
+      return false;
+    });
+    if (!compatible) return "invalid_rule";
+  }
   if (family === null && matchedActions.length === 1 && matchedActions[0] === "mcp.call" && pattern !== "*") {
     return "invalid_rule";
   }
@@ -221,6 +230,7 @@ export function validateRule(rule: unknown): string | null {
     if (remainder.trim().length === 0) return "invalid_rule";
     if (remainder.split("/").includes("..")) return "invalid_rule";
     if (pattern.startsWith("workspace:") && remainder.startsWith("/")) return "invalid_rule";
+    if (pattern.startsWith("fs:") && !remainder.startsWith("/")) return "invalid_rule";
   }
   if (r.scope === "session") {
     if (!isSafeText(r.session_id)) return "invalid_rule";
@@ -429,6 +439,50 @@ function toUnicodeHost(asciiHost: string): string {
   return (unicode.length > 0 ? unicode : asciiHost).normalize("NFC").toLowerCase();
 }
 
+function hasForbiddenDecodedByte(hex: string): boolean {
+  const byte = Number.parseInt(hex, 16);
+  if (byte < 0x20 || byte === 0x7f) return true;
+  return [
+    0x20, // space
+    0x23, // #
+    0x25, // %
+    0x2a, // *
+    0x2f, // /
+    0x3a, // :
+    0x3d, // =
+    0x3f, // ?
+    0x40, // @
+    0x5b, // [
+    0x5c, // \
+    0x5d, // ]
+  ].includes(byte);
+}
+
+function decodePercentEncodedText(value: string): string | null {
+  let hasPercent = false;
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] !== "%") continue;
+    hasPercent = true;
+    const hex = value.slice(index + 1, index + 3);
+    if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return null;
+    if (hasForbiddenDecodedByte(hex)) return null;
+  }
+  if (!hasPercent) return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+function decodeHostPatternText(value: string): string | null {
+  const decoded = decodePercentEncodedText(value);
+  if (decoded === null) return null;
+  if (CONTROL_RE.test(decoded)) return null;
+  if (/[\s\\/@#=]/.test(decoded)) return null;
+  return decoded;
+}
+
 function foldIdnaLoose(label: string): string {
   // UTS46 maps uppercase Sigma to sigma (not final sigma); keep literal ς distinct.
   return label
@@ -452,7 +506,9 @@ function normalizeRuleLabel(label: string): string {
 }
 
 function matchHostPattern(authority: string, canonical: string): boolean {
-  const mapped = authority.normalize("NFKC").replace(/[\u3002\uff0e\uff61]/g, ".");
+  const decoded = decodeHostPatternText(authority);
+  if (decoded === null) return false;
+  const mapped = decoded.normalize("NFKC").replace(/[\u3002\uff0e\uff61]/g, ".");
   if (mapped === "*" || mapped === "**") return true;
   if (!/[*?]/.test(mapped)) {
     try {
@@ -473,14 +529,39 @@ function matchHostPattern(authority: string, canonical: string): boolean {
   const unicodeLabels = host.toLowerCase().split(".");
   const asciiLabels = asciiHost.toLowerCase().split(".");
   const patternLabels = mapped.split(".");
-  if (patternLabels.length !== unicodeLabels.length) return false;
-  return patternLabels.every((label, index) => {
+  const labelMatches = (label: string, index: number): boolean => {
     const punyGlob = /^xn--/i.test(label) && /[*?]/.test(label);
     if (punyGlob) {
       return globToRegExp(foldIdnaLoose(label)).test(asciiLabels[index]);
     }
     return globToRegExp(normalizeRuleLabel(label)).test(unicodeLabels[index]);
-  });
+  };
+  // A standalone `*` label matches one or more subdomain labels; other
+  // label patterns match exactly one label.
+  const failedStates = new Set<string>();
+  const matchLabels = (patternIndex: number, hostIndex: number): boolean => {
+    const state = `${patternIndex}:${hostIndex}`;
+    if (failedStates.has(state)) return false;
+    let result = false;
+    if (patternIndex === patternLabels.length) {
+      result = hostIndex === unicodeLabels.length;
+    } else {
+      const label = patternLabels[patternIndex];
+      if (label === "*") {
+        for (let end = hostIndex + 1; end <= unicodeLabels.length; end += 1) {
+          if (matchLabels(patternIndex + 1, end)) {
+            result = true;
+            break;
+          }
+        }
+      } else if (hostIndex < unicodeLabels.length && labelMatches(label, hostIndex)) {
+        result = matchLabels(patternIndex + 1, hostIndex + 1);
+      }
+    }
+    if (!result) failedStates.add(state);
+    return result;
+  };
+  return matchLabels(0, 0);
 }
 
 function networkRuleAuthority(pattern: string): string | null {
@@ -503,11 +584,22 @@ function validNetworkPatternAuthority(pattern: string): boolean {
   const authority = networkRuleAuthority(pattern);
   if (authority === null) return false;
   const portMatch = /^(.*):(\d+)$/.exec(authority);
+  let hostPart = authority;
   if (portMatch) {
     if (portMatch[1].length === 0 || Number(portMatch[2]) > 65535) return false;
     if (portMatch[1].includes(":")) return false;
+    hostPart = portMatch[1];
   } else if (authority.includes(":")) {
     return false;
+  }
+  const decoded = decodeHostPatternText(hostPart);
+  if (decoded === null || decoded.length === 0) return false;
+  if (!/[*?]/.test(decoded)) {
+    try {
+      if (new URL(`http://${decoded}`).hostname.length === 0) return false;
+    } catch {
+      return false;
+    }
   }
   return true;
 }
@@ -704,6 +796,9 @@ export function evaluatePermission(
   }
   if (Object.prototype.hasOwnProperty.call(request, "workspace")) {
     return fail("untrusted_workspace");
+  }
+  if (Object.prototype.hasOwnProperty.call(request, "args")) {
+    return fail("invalid_request");
   }
   if (!isSafeText(request.action) || !isKnownAction(request.action)) {
     return fail("invalid_request");

@@ -8,10 +8,13 @@ to a real SQLite/HTTP/SSE implementation.
 
 - `schema.sql`: SQLite schema for sessions/tree (sessions require workspace), events (persistent
   integer cursor: global, monotonic, immutable and non-reusable `seq`), approvals (terminal-state
-  CHECK, trusted session, hashed fingerprint, redacted preview, 24 h deadline, decided-at window),
-  saved rules (session identity/expiry/workspace constraints matching the session workspace,
-  unique bidirectional approval link, integer `rule_order`, global/project/session scopes),
-  tool calls, memories/FTS5 (trigram), MCP servers, requests/idempotency and usage.
+  CHECK, trusted session, hashed fingerprint, redacted preview, 24 h deadline, `created_at <
+  expires_at`, non-timeout `created_at <= decided_at < expires_at`, timeout `decided_at >=
+  expires_at`), saved rules (session identity/expiry/workspace constraints matching the session
+  workspace on INSERT and UPDATE, immutable session binding, approval-linked rules frozen by
+  UPDATE triggers, unique bidirectional approval link, integer `rule_order`,
+  global/project/session scopes), tool calls, memories/FTS5 (trigram), MCP servers,
+  requests/idempotency and usage.
 - `openapi-v3.json`: `/v1` loopback HTTP surface aligned with spec §8 by the offline semantic
   tests (29 paths with declared path parameters, Idempotency-Key/Idempotent-Replay, error
   envelope, approval decision/rule branching, SSE `since` / `Last-Event-ID` / `410` body).

@@ -273,15 +273,15 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
     { rule_id: "cross-fs", action: "*", resource: "workspace:*.txt", effect: "allow", order: 1 },
   ];
   const crossCmd = evaluatePermission({ action: "proc.exec", resource: "cmd:echo hi", sandbox_mode: "bwrap" }, crossRules);
-  assert.equal(crossCmd.decision, "allow");
-  assert.equal(crossCmd.reason, "explicit_allow");
-  assert.deepEqual(crossCmd.matched_rules, ["cross-cmd"]);
+  assert.equal(crossCmd.decision, "deny");
+  assert.equal(crossCmd.reason, "invalid_rule");
+  assert.deepEqual(crossCmd.matched_rules, []);
   const crossRoot = makeWorkspace();
   try {
     const crossFs = evaluatePermission({ action: "fs.read", resource: "notes.txt" }, crossRules, opts(crossRoot));
-    assert.equal(crossFs.decision, "allow");
-    assert.equal(crossFs.reason, "explicit_allow");
-    assert.deepEqual(crossFs.matched_rules, ["cross-fs"]);
+    assert.equal(crossFs.decision, "deny");
+    assert.equal(crossFs.reason, "invalid_rule");
+    assert.deepEqual(crossFs.matched_rules, []);
   } finally {
     removeAll(crossRoot);
   }
@@ -880,4 +880,424 @@ test("approval decide invalid decision uses invalid_request error code", () => {
   } finally {
     removeAll(root);
   }
+});
+
+test("P2-R3: relative fs: rules are invalid and cannot bypass deny", () => {
+  const root = makeWorkspace();
+  try {
+    fs.mkdirSync(path.join(root, ".env"));
+    const allowAll: PermissionRule = { rule_id: "allow-all", action: "fs.*", resource: "workspace:**", effect: "allow", order: 1 };
+    for (const badResource of ["fs:.env", "fs:./.env"]) {
+      const rules: PermissionRule[] = [
+        allowAll,
+        { rule_id: "deny-rel-fs", action: "fs.read", resource: badResource, effect: "deny", order: 1 },
+      ];
+      const out = evaluatePermission({ action: "fs.read", resource: ".env" }, rules, opts(root));
+      assert.equal(out.decision, "deny", badResource);
+      assert.equal(out.reason, "invalid_rule", badResource);
+      assert.deepEqual(out.matched_rules, [], badResource);
+    }
+    const absoluteRules: PermissionRule[] = [
+      allowAll,
+      {
+        rule_id: "deny-abs-fs",
+        action: "fs.read",
+        resource: `fs:${path.join(root, ".env")}`,
+        effect: "deny",
+        order: 1,
+      },
+    ];
+    const denied = evaluatePermission({ action: "fs.read", resource: ".env" }, absoluteRules, opts(root));
+    assert.equal(denied.decision, "deny");
+    assert.equal(denied.reason, "explicit_deny");
+    assert.deepEqual(denied.matched_rules, ["deny-abs-fs"]);
+    const workspaceAbsolute = evaluatePermission(
+      { action: "fs.read", resource: ".env" },
+      [allowAll, { rule_id: "deny-ws-abs", action: "fs.read", resource: "workspace:/abs", effect: "deny", order: 1 }],
+      opts(root),
+    );
+    assert.equal(workspaceAbsolute.decision, "deny");
+    assert.equal(workspaceAbsolute.reason, "invalid_rule");
+  } finally {
+    removeAll(root);
+  }
+});
+
+test("P2-R4: U+2028 and U+2029 file resources and rules fail closed", () => {
+  const root = makeWorkspace();
+  try {
+    fs.mkdirSync(path.join(root, "private"));
+    const rules: PermissionRule[] = [
+      { rule_id: "allow-any", action: "fs.read", resource: "*", effect: "allow", order: 1 },
+      { rule_id: "deny-private", action: "fs.read", resource: "workspace:private/*", effect: "deny", order: 2 },
+    ];
+    for (const separator of ["\u2028", "\u2029"]) {
+      for (const resource of [`private/a${separator}b`, `workspace:private/a${separator}b`]) {
+        const out = evaluatePermission({ action: "fs.read", resource }, rules, opts(root));
+        assert.equal(out.decision, "deny", JSON.stringify({ separator, resource }));
+        assert.equal(out.reason, "invalid_request", JSON.stringify({ separator, resource }));
+        assert.deepEqual(out.matched_rules, [], JSON.stringify({ separator, resource }));
+      }
+      const badRules: PermissionRule[] = [
+        rules[0],
+        { rule_id: "deny-sep", action: "fs.read", resource: `workspace:private/a${separator}b`, effect: "deny", order: 2 },
+      ];
+      const out = evaluatePermission({ action: "fs.read", resource: "workspace:private/clean.txt" }, badRules, opts(root));
+      assert.equal(out.decision, "deny", JSON.stringify(separator));
+      assert.equal(out.reason, "invalid_rule", JSON.stringify(separator));
+    }
+  } finally {
+    removeAll(root);
+  }
+});
+
+test("P2-R5: percent-encoded host rules normalize; invalid encodings and multi-level wildcards are explicit", () => {
+  const baseAllow: PermissionRule = {
+    rule_id: "allow-net",
+    action: "net.fetch",
+    resource: "net:*",
+    effect: "allow",
+    network_allowlisted: true,
+    order: 1,
+  };
+  const percentRules: PermissionRule[] = [
+    baseAllow,
+    { rule_id: "deny-pct", action: "net.fetch", resource: "net:blo%63ked.*", effect: "deny", order: 2 },
+  ];
+  for (const resource of ["net:blocked.test", "https://blocked.test/x", "net:blocked.a.test"]) {
+    const out = evaluatePermission({ action: "net.fetch", resource }, percentRules);
+    assert.equal(out.decision, "deny", resource);
+    assert.equal(out.reason, "explicit_deny", resource);
+    assert.deepEqual(out.matched_rules, ["deny-pct"], resource);
+  }
+  const idnGlob: PermissionRule[] = [
+    baseAllow,
+    { rule_id: "deny-idn-pct", action: "net.fetch", resource: "net:b%C3%BCcher.*", effect: "deny", order: 2 },
+  ];
+  const idnOut = evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, idnGlob);
+  assert.equal(idnOut.decision, "deny");
+  assert.equal(idnOut.reason, "explicit_deny");
+  assert.deepEqual(idnOut.matched_rules, ["deny-idn-pct"]);
+  const invalidRules: Array<[string, string]> = [
+    ["net:blo%zzked.test", "net:blocked.test"],
+    ["net:blo%6.test", "net:blocked.test"],
+    ["net:blo%2Aked.test", "net:blocked.test"],
+    ["https://blo%zzked.test/", "https://blocked.test/"],
+  ];
+  for (const [ruleResource, requestResource] of invalidRules) {
+    const out = evaluatePermission({ action: "net.fetch", resource: requestResource }, [
+      baseAllow,
+      { rule_id: "bad-pct", action: "net.fetch", resource: ruleResource, effect: "deny", order: 2 },
+    ]);
+    assert.equal(out.decision, "deny", ruleResource);
+    assert.equal(out.reason, "invalid_rule", ruleResource);
+    assert.deepEqual(out.matched_rules, [], ruleResource);
+  }
+  const invalidRequest = evaluatePermission(
+    { action: "net.fetch", resource: "net:blocked%zz.test" },
+    [baseAllow],
+  );
+  assert.equal(invalidRequest.decision, "deny");
+  assert.equal(invalidRequest.reason, "invalid_request");
+  assert.deepEqual(invalidRequest.matched_rules, []);
+  const multiRules: PermissionRule[] = [
+    baseAllow,
+    { rule_id: "deny-star-test", action: "net.fetch", resource: "net:*.test", effect: "deny", order: 2 },
+  ];
+  for (const resource of ["net:a.test", "net:bad.a.test", "https://bad.a.test/x"]) {
+    const out = evaluatePermission({ action: "net.fetch", resource }, multiRules);
+    assert.equal(out.decision, "deny", resource);
+    assert.equal(out.reason, "explicit_deny", resource);
+    assert.deepEqual(out.matched_rules, ["deny-star-test"], resource);
+  }
+  const unrelated = evaluatePermission({ action: "net.fetch", resource: "net:bad.example" }, multiRules);
+  assert.equal(unrelated.decision, "allow");
+  assert.equal(unrelated.reason, "network_allowlisted");
+});
+
+test("P2-R6: PermissionRequest.args is rejected instead of silently ignored", () => {
+  const root = makeWorkspace();
+  try {
+    const execRules: PermissionRule[] = [{ rule_id: "allow-exec", action: "proc.exec", resource: "cmd:*", effect: "allow", order: 1 }];
+    const withArgs = evaluatePermission(
+      { action: "proc.exec", resource: "cmd:git status", args: "; echo synthetic", sandbox_mode: "bwrap" },
+      execRules,
+      opts(root),
+    );
+    assert.equal(withArgs.decision, "deny");
+    assert.equal(withArgs.reason, "invalid_request");
+    assert.deepEqual(withArgs.matched_rules, []);
+    const fsRules: PermissionRule[] = [{ rule_id: "allow-read", action: "fs.read", resource: "notes.md", effect: "allow", order: 1 }];
+    const fsArgs = evaluatePermission({ action: "fs.read", resource: "notes.md", args: {} }, fsRules, opts(root));
+    assert.equal(fsArgs.decision, "deny");
+    assert.equal(fsArgs.reason, "invalid_request");
+    assert.equal(evaluatePermission({ action: "proc.exec", resource: "cmd:git status", sandbox_mode: "bwrap" }, execRules, opts(root)).decision, "allow");
+  } finally {
+    removeAll(root);
+  }
+});
+
+test("P2-R7: rules must be family-compatible with every matched action", () => {
+  const root = makeWorkspace();
+  try {
+    const invalidCases: Array<[string, PermissionRule]> = [
+      ["proc.exec", { rule_id: "r", action: "*", resource: "cmd:*", effect: "allow" }],
+      ["fs.read", { rule_id: "r", action: "*", resource: "workspace:*", effect: "allow" }],
+      ["net.fetch", { rule_id: "r", action: "*", resource: "net:*", effect: "deny" }],
+      ["proc.exec", { rule_id: "r", action: "fs.*", resource: "cmd:*", effect: "allow" }],
+      ["fs.read", { rule_id: "r", action: "proc.exec", resource: "workspace:*", effect: "allow" }],
+    ];
+    for (const [action, rule] of invalidCases) {
+      const resource = action === "proc.exec" ? "cmd:echo hi" : action === "net.fetch" ? "net:blocked.test" : "notes.md";
+      const request: Record<string, unknown> = { action, resource };
+      if (action === "proc.exec") request.sandbox_mode = "bwrap";
+      const out = evaluatePermission(request, [rule], opts(root));
+      assert.equal(out.decision, "deny", `${action} ${JSON.stringify(rule)}`);
+      assert.equal(out.reason, "invalid_rule", `${action} ${JSON.stringify(rule)}`);
+      assert.deepEqual(out.matched_rules, [], `${action} ${JSON.stringify(rule)}`);
+    }
+    assert.equal(
+      evaluatePermission(
+        { action: "fs.read", resource: "notes.md" },
+        [{ rule_id: "fs", action: "fs.*", resource: "workspace:*", effect: "allow" }],
+        opts(root),
+      ).decision,
+      "allow",
+    );
+    assert.equal(
+      evaluatePermission(
+        { action: "proc.exec", resource: "cmd:echo hi", sandbox_mode: "bwrap" },
+        [{ rule_id: "cmd", action: "proc.exec", resource: "cmd:*", effect: "allow" }],
+        opts(root),
+      ).decision,
+      "allow",
+    );
+    assert.equal(
+      evaluatePermission(
+        { action: "net.fetch", resource: "net:blocked.test" },
+        [{ rule_id: "net", action: "net.fetch", resource: "net:*", effect: "allow", network_allowlisted: true }],
+      ).decision,
+      "allow",
+    );
+    assert.equal(
+      evaluatePermission(
+        { action: "mcp.call", resource: "mcp:local/search" },
+        [{ rule_id: "mcp", action: "mcp.call", resource: "mcp:*", effect: "allow", network_allowlisted: true }],
+      ).decision,
+      "allow",
+    );
+    assert.equal(
+      evaluatePermission(
+        { action: "fs.read", resource: "notes.md" },
+        [{ rule_id: "all", action: "*", resource: "*", effect: "allow" }],
+        opts(root),
+      ).decision,
+      "allow",
+    );
+  } finally {
+    removeAll(root);
+  }
+});
+
+test("P2-R8: approval previews and returned rules do not leak userinfo, auth credentials or secret resources", () => {
+  const root = makeWorkspace();
+  try {
+    const netAsk: PermissionRule = { rule_id: "ask-net", action: "net.fetch", resource: "net:*", effect: "ask", order: 1 };
+    const m = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [netAsk] });
+    const payload = {
+      url: "https://synthetic:dummy@example.test/path?ok=1",
+      line: "Authorization: Basic ZHVtbXk=",
+      note: "Bearer synthetic-token",
+    };
+    const created = m.create(req("r1", { action: "net.fetch", resource: "https://example.test/x", payload }), T0);
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const previewText = JSON.stringify(created.record);
+    for (const secret of ["synthetic", "dummy", "ZHVtbXk=", "Basic ZHVtbXk", "synthetic-token"]) {
+      assert.ok(!previewText.includes(secret), `${secret} leaked in ${previewText}`);
+    }
+    assert.equal(created.record.payload_preview.url, "https://[REDACTED]@example.test/path?ok=1");
+    assert.equal(created.record.payload_preview.line, "Authorization=[REDACTED]");
+    assert.ok(JSON.stringify(created.record.payload_preview.note).includes("[REDACTED]"));
+
+    const secret = "synthetic-secret-value";
+    const secretResource = `token=${secret}.md`;
+    const secretCreated = m.create(req("r2", { resource: secretResource }), T0);
+    assert.equal(secretCreated.ok, true);
+    if (!secretCreated.ok) return;
+    const recordText = JSON.stringify(secretCreated.record);
+    assert.ok(!recordText.includes(secret), `secret resource leaked in ${recordText}`);
+    assert.equal(secretCreated.record.resource, `fs:${path.join(root, "token=[REDACTED]")}`);
+    assert.equal(m.previewAlwaysRule("r2", T0), null);
+    const decidedSecret = m.decide("r2", "always", T0);
+    assert.equal(decidedSecret.ok, false);
+    assert.ok(!JSON.stringify(decidedSecret).includes(secret));
+
+    const execAsk: PermissionRule = { rule_id: "ask-exec", action: "proc.exec", resource: "cmd:*", effect: "ask", order: 1 };
+    const mExec = new ApprovalManager({ session_id: "s1", workspace: root, existing_rules: [execAsk] });
+    const execResource = "cmd:curl https://synthetic:dummy@example.test -H 'Authorization: Basic ZHVtbXk='";
+    const execCreated = mExec.create(req("r3", { action: "proc.exec", resource: execResource }), T0);
+    assert.equal(execCreated.ok, true);
+    if (!execCreated.ok) return;
+    const execText = JSON.stringify(execCreated.record);
+    for (const leaked of ["synthetic", "dummy", "ZHVtbXk="]) {
+      assert.ok(!execText.includes(leaked), `${leaked} leaked in ${execText}`);
+    }
+    assert.equal(mExec.previewAlwaysRule("r3", T0), null);
+    const execDecision = mExec.decide("r3", "always", T0);
+    assert.equal(execDecision.ok, false);
+    assert.ok(!JSON.stringify(execDecision).includes("ZHVtbXk="));
+  } finally {
+    removeAll(root);
+  }
+});
+
+test("P2-R9: SQLite freezes approval-linked rules and tightens approval time windows", () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const schema = fs.readFileSync(path.join(repoRoot, "contracts", "schema.sql"), "utf8");
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON;");
+  db.exec(schema);
+  db.prepare("INSERT INTO workspaces(id, state_root, kernel_state_id, created_at) VALUES (?,?,?,?)").run(
+    "w1", "/tmp/ws-synthetic", "ks1", "2026-12-29T00:00:00Z",
+  );
+  for (const id of ["s1", "s2"]) {
+    db.prepare("INSERT INTO sessions(id, workspace_id, generation, created_at, updated_at) VALUES (?,?,?,?,?)").run(
+      id, "w1", 0, "2026-12-29T00:00:00Z", "2026-12-29T00:00:00Z",
+    );
+  }
+  const approvalCols = "id,request_id,tool_call_id,action,resource,session_id,status,decision,payload_fingerprint,payload_preview_json,created_at,expires_at,decided_at,saved_rule_id,allowed_tool_call_id";
+  const insertApproval = (values: Record<string, unknown>): void => {
+    const row: Record<string, unknown> = {
+      id: "a1",
+      request_id: "req-1",
+      tool_call_id: "call-1",
+      action: "fs.read",
+      resource: "notes.md",
+      session_id: "s1",
+      status: "pending",
+      decision: null,
+      payload_fingerprint: "0".repeat(64),
+      payload_preview_json: "{}",
+      created_at: "2026-12-29T00:00:00Z",
+      expires_at: "2026-12-30T00:00:00Z",
+      decided_at: null,
+      saved_rule_id: null,
+      allowed_tool_call_id: null,
+      ...values,
+    };
+    db.prepare(`INSERT INTO approvals(${approvalCols}) VALUES (${approvalCols.split(",").map(() => "?").join(",")})`).run(
+      ...(Object.values(row) as (string | number | null)[]),
+    );
+  };
+  const insertRule = (values: Record<string, unknown>): void => {
+    const row: Record<string, unknown> = {
+      id: "rule-1",
+      approval_id: null,
+      session_id: "s1",
+      workspace: "/tmp/ws-synthetic",
+      action: "fs.read",
+      resource: "notes.md",
+      effect: "allow",
+      scope: "session",
+      expires_at: "2026-12-30T00:00:00Z",
+      rule_order: 1,
+      network_allowlisted: 0,
+      created_at: "2026-12-29T00:00:00Z",
+      ...values,
+    };
+    const keys = Object.keys(row);
+    db.prepare(`INSERT INTO saved_rules(${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})`).run(
+      ...(Object.values(row) as (string | number | null)[]),
+    );
+  };
+
+  db.exec("BEGIN");
+  insertApproval({
+    id: "a-ok",
+    request_id: "req-ok",
+    status: "always",
+    decision: "always",
+    decided_at: "2026-12-29T00:01:00Z",
+    saved_rule_id: "rule-ok",
+  });
+  insertRule({ id: "rule-ok", approval_id: "a-ok", session_id: "s1" });
+  db.exec("COMMIT");
+
+  assert.throws(
+    () => db.prepare("UPDATE saved_rules SET workspace = ? WHERE id = ?").run("/tmp/other", "rule-ok"),
+    /constraint|immutable|workspace/i,
+  );
+  assert.throws(
+    () =>
+      db
+        .prepare(
+          "UPDATE saved_rules SET scope = 'global', action = 'net.fetch', resource = 'net:*', expires_at = NULL, workspace = NULL WHERE id = ?",
+        )
+        .run("rule-ok"),
+    /constraint|immutable|workspace/i,
+  );
+  assert.throws(
+    () => db.prepare("UPDATE saved_rules SET action = 'net.fetch', resource = 'net:*' WHERE id = ?").run("rule-ok"),
+    /constraint|immutable/i,
+  );
+  assert.throws(
+    () => db.prepare("UPDATE saved_rules SET approval_id = NULL WHERE id = ?").run("rule-ok"),
+    /constraint|immutable/i,
+  );
+
+  insertRule({ id: "rule-session", approval_id: null, session_id: "s1" });
+  assert.throws(
+    () => db.prepare("UPDATE saved_rules SET workspace = ? WHERE id = ?").run("/tmp/other", "rule-session"),
+    /constraint|immutable|workspace/i,
+  );
+  assert.throws(
+    () =>
+      db
+        .prepare("UPDATE saved_rules SET scope = 'global', session_id = NULL, workspace = NULL WHERE id = ?")
+        .run("rule-session"),
+    /constraint|immutable|workspace|session/i,
+  );
+
+  const invalidApprovals: Record<string, unknown>[] = [
+    {
+      status: "once",
+      decision: "once",
+      decided_at: "2026-12-28T23:59:59Z",
+      allowed_tool_call_id: "call-1",
+    },
+    {
+      status: "once",
+      decision: "once",
+      decided_at: "2026-12-30T00:00:00Z",
+      allowed_tool_call_id: "call-1",
+    },
+    { status: "reject", decision: "reject", decided_at: "2026-12-30T00:00:00Z" },
+    { status: "reject", decision: "reject", decided_at: "2026-12-28T23:00:00Z" },
+    {
+      status: "always",
+      decision: "always",
+      decided_at: "2026-12-29T00:01:00Z",
+      saved_rule_id: "rule-session",
+      created_at: "2026-12-30T00:00:00Z",
+      expires_at: "2026-12-29T00:00:00Z",
+    },
+    { created_at: "2026-12-29T00:00:00Z", expires_at: "2026-12-29T00:00:00Z" },
+    { created_at: "2026-12-29T00:02:00Z", expires_at: "2026-12-29T00:01:00Z" },
+  ];
+  invalidApprovals.forEach((override, index) => {
+    assert.throws(
+      () => insertApproval({ id: `bad-${index}`, request_id: `bad-req-${index}`, ...override }),
+      /constraint/i,
+      JSON.stringify(override),
+    );
+  });
+  insertApproval({
+    id: "a-timeout",
+    request_id: "req-timeout",
+    status: "timeout",
+    decision: "timeout",
+    decided_at: "2026-12-30T00:00:00Z",
+  });
+  db.close();
 });

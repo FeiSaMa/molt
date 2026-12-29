@@ -11,11 +11,15 @@
     `proc.exec` 只接受 `cmd:`，`net.fetch` 只接受 `net:<host>` 或 http(s) URL，
     `mcp.call` 只接受 `mcp:<server>/<tool>`；不匹配、未知或畸形组合拒绝。
   - workspace 只来自可信调用上下文 `options.workspace`；请求携带 `workspace` 字段直接拒绝；
+    请求携带不支持的 `args` 字段也直接以 `invalid_request` 拒绝（不静默忽略）；
     workspace 根必须真实存在且为目录，并检查祖先链 symlink；目标路径拒绝 `..`、反斜杠、
     祖先/末端 symlink 和越界路径。
   - 文件资源统一规范化为 `fs:<绝对路径>`（去掉尾斜杠，目录等价）；deny / ask / allow / saved rule
     使用同一表示匹配。请求与规则共用规范化，规则可用 `\*` / `\?` / `\\` 转义字面量。
-  - 网络资源统一为 `net:<host>`：精确规则与请求使用完整 URL/IDNA 主机规范化（含 IDN、百分号编码、IPv4 简写如 `127.1`、全角数字、IDNA 分隔符）；glob 规则按标签匹配（IDN/UTS46 大写 Sigma、Punycode 通配标签回退仅限该标签、Unicode/ASCII glob）；URL 规则忽略端口与查询/片段，但 `net:` 资源语法中 `?` 恒为单字符 glob 通配符、不是查询分隔符（`net:example.test?x=1` 等含 `=` 形式仍拒绝），请求 `net:` 拒绝路径/查询/片段/userinfo；规则与请求端口必须在 0..65535。
+    `fs:` 规则要求绝对路径（`fs:/...`）；相对 `fs:`（如 `fs:.env`）按 `invalid_rule` fail closed，
+    `workspace:` 仍为 workspace 相对路径且拒绝绝对路径。规则显式资源家族必须与 action 模式匹配到的
+    **全部** action 家族兼容，否则 `invalid_rule`（如 `action: "*"` + `resource: "cmd:*"` 拒绝）。
+  - 网络资源统一为 `net:<host>`：精确规则与请求使用完整 URL/IDNA 主机规范化（含 IDN、百分号编码、IPv4 简写如 `127.1`、全角数字、IDNA 分隔符）；glob 规则按标签匹配（IDN/UTS46 大写 Sigma、Punycode 通配标签回退仅限该标签、Unicode/ASCII glob）；独立 `*` 标签匹配一个或多个子域标签（`net:*.test` 覆盖 `bad.a.test` 等多级子域），其他标签内通配只匹配单个标签。规则中的百分号编码主机按 UTF-8 解码规范化（如 `net:blo%63ked.*` 等价 `net:blocked.*`），非法编码或编码出保留/控制/glob 元字符按 `invalid_rule` fail closed；URL 规则忽略端口与查询/片段，但 `net:` 资源语法中 `?` 恒为单字符 glob 通配符、不是查询分隔符（`net:example.test?x=1` 等含 `=` 形式仍拒绝），请求 `net:` 拒绝路径/查询/片段/userinfo；规则与请求端口必须在 0..65535。
   - 规则模型使用 `order` 做 last-match，`deny` 先扫描且不可被 allow / `always` 覆盖；
     同 `order` 的 allow/ask 冲突转 ask；glob 支持 `*` 与 `?`，正则元字符按字面量处理。
   - 多资源通过 `resources[]` 传入（可含多文件或 command 子命令拆分）；逐资源判定后按
@@ -26,7 +30,8 @@
     `session_id`、`expires_at`，并绑定 workspace。
   - 策略层表达 P-09 沙箱要求：`proc.exec` 请求必须带 `sandbox_mode: "bwrap"`，否则返回
     `sandbox_unavailable`。这只是策略层要求，不包含真实 bwrap 执行。
-  - 统一 UTF-8 / C1 控制字符 / 严格 ISO 时间戳校验。
+  - 统一 UTF-8 / C1 控制字符及 U+2028/U+2029 行分隔符 / 严格 ISO 时间戳校验；文件资源或规则
+    含这些不可见字符时按 `invalid_request` / `invalid_rule` fail closed，不进入 glob 匹配。
   - 已知边界：`lstat` 检查与真实使用之间存在检查-使用竞态；M1 没有执行器，不提供 OS 级隔离。
     真实执行器阶段必须用 `openat` / `O_NOFOLLOW` 等重新校验。
   - 网络规则按 host 粒度匹配（忽略端口），不是 origin/路径级 allowlist；如需端口/路径级
@@ -37,8 +42,11 @@
   - 审批创建时确定 24 h 截止时间；`get`、`previewAlwaysRule`、`decide`、`expire`、`cancel`
     都检查真实截止时间，到期进入不可逆 `timeout`；未到期调用 `expire` 返回 `not_expired`。
   - `payload_fingerprint` 为规范化 JSON（含 `__proto__` 自有字段）的 SHA-256 摘要；记录只返回
-    脱敏后的 `payload_preview` 深拷贝，字符串/URL/header 值也按敏感模式脱敏；资源对外展示使用
-    规范化/脱敏形式，不保存原始 payload；非法 JSON payload 拒绝。
+    脱敏后的 `payload_preview` 深拷贝，字符串/URL/header 值按敏感模式脱敏（含 URL userinfo
+    如 `https://user:pass@host` 的 userinfo 整体替换，以及 `Authorization: Basic ...` 等方案+凭据
+    整体替换）；资源对外展示使用规范化/脱敏形式，不保存原始 payload；非法 JSON payload 拒绝。
+    记录、预览及返回的 saved/list 规则使用同一脱敏表示；含敏感值的资源不能写 `always`
+    （fail closed，返回 `invalid_rule`），避免预览/规则泄漏原始秘密。
   - 终态幂等绑定完整决策与编辑后的规则；同决策异规则、异 payload 返回 `409 request_conflict`；
     规则 ID 与 `existing_rules` 也保持唯一；空/纯空白资源、非法 action/scope/TTL、非 session
     scope 拒绝。`create()` 幂等重放也检查截止时间，时间倒退被拒绝。
@@ -51,11 +59,17 @@
 - `contracts/{schema.sql,openapi-v3.json,events.schema.json}`
   - SQLite schema：审批终态 CHECK 用 CASE 避免 NULL 穿透；once/always/reject/timeout/cancelled
     与 `decision`、`decided_at`（相对 `expires_at` 的合法区间）、`saved_rule_id`、
-    `allowed_tool_call_id` 一致；`approvals.session_id` 与 `payload_preview_json`、`expires_at`
-    必填；`saved_rules` scope 为 `global|project|session`，session 规则强制 `session_id` +
-    `expires_at` + `workspace`，并与 `sessions.workspace_id -> workspaces.state_root` 一致；
-    `saved_rules` 与 `approvals` 双向关联唯一且同 session（延迟外键 + INSERT/UPDATE 触发器，终态审批不可 UPDATE）；`rule_order`
-    为非负整数；`events.seq` 由持久化 `event_seq_cursor` 触发器保证全局整数、单调、删除/清理后
+    `allowed_tool_call_id` 一致；并强制 `created_at < expires_at`，非 timeout 终态要求
+    `created_at <= decided_at < expires_at`，timeout 要求 `decided_at >= expires_at`（不允许
+    非 timeout 的 `decided_at = expires_at` 或早于 `created_at`）；`approvals.session_id` 与
+    `payload_preview_json`、`expires_at` 必填；`saved_rules` scope 为 `global|project|session`，
+    session 规则强制 `session_id` + `expires_at` + `workspace`，并与
+    `sessions.workspace_id -> workspaces.state_root` 一致，INSERT/UPDATE 都校验 workspace 与
+    session 一致且 session 规则的 session/workspace/scope 绑定不可改写；
+    `saved_rules` 与 `approvals` 双向关联唯一且同 session（延迟外键 + INSERT/UPDATE 触发器，终态审批不可 UPDATE）；
+    approval-linked saved_rules 关键字段（session/workspace/action/resource/effect/scope/
+    expires_at/order/allowlist 等）由 UPDATE 触发器冻结不可改写；`rule_order` 为非负整数；
+    `events.seq` 由持久化 `event_seq_cursor` 触发器保证全局整数、单调、删除/清理后
     不复用，且已分配序号不可 UPDATE。
   - OpenAPI：按 spec §8 对齐全部 29 条路径与模板 path 参数；fork/cancel/MCP/snapshot/SSE
     （`since`、`Last-Event-ID`、`410` 单层错误体）对齐；变更操作声明 `Idempotency-Key` 头与

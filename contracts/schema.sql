@@ -115,25 +115,37 @@ CREATE TABLE IF NOT EXISTS approvals (
         decision IS NOT NULL AND decision = 'once' AND decided_at IS NOT NULL
         AND saved_rule_id IS NULL AND allowed_tool_call_id IS NOT NULL
         AND allowed_tool_call_id = tool_call_id
-        AND julianday(decided_at) IS NOT NULL AND julianday(expires_at) IS NOT NULL
-        AND julianday(decided_at) <= julianday(expires_at)
+        AND julianday(decided_at) IS NOT NULL AND julianday(created_at) IS NOT NULL
+        AND julianday(expires_at) IS NOT NULL
+        AND julianday(decided_at) >= julianday(created_at)
+        AND julianday(decided_at) < julianday(expires_at)
       WHEN status = 'always' THEN
         decision IS NOT NULL AND decision = 'always' AND decided_at IS NOT NULL
         AND saved_rule_id IS NOT NULL AND allowed_tool_call_id IS NULL
-        AND julianday(decided_at) IS NOT NULL AND julianday(expires_at) IS NOT NULL
-        AND julianday(decided_at) <= julianday(expires_at)
+        AND julianday(decided_at) IS NOT NULL AND julianday(created_at) IS NOT NULL
+        AND julianday(expires_at) IS NOT NULL
+        AND julianday(decided_at) >= julianday(created_at)
+        AND julianday(decided_at) < julianday(expires_at)
       WHEN status IN ('reject', 'cancelled') THEN
         decision IS NOT NULL AND decision = status AND decided_at IS NOT NULL
         AND saved_rule_id IS NULL AND allowed_tool_call_id IS NULL
-        AND julianday(decided_at) IS NOT NULL AND julianday(expires_at) IS NOT NULL
-        AND julianday(decided_at) <= julianday(expires_at)
+        AND julianday(decided_at) IS NOT NULL AND julianday(created_at) IS NOT NULL
+        AND julianday(expires_at) IS NOT NULL
+        AND julianday(decided_at) >= julianday(created_at)
+        AND julianday(decided_at) < julianday(expires_at)
       WHEN status = 'timeout' THEN
         decision IS NOT NULL AND decision = 'timeout' AND decided_at IS NOT NULL
         AND saved_rule_id IS NULL AND allowed_tool_call_id IS NULL
-        AND julianday(decided_at) IS NOT NULL AND julianday(expires_at) IS NOT NULL
+        AND julianday(decided_at) IS NOT NULL AND julianday(created_at) IS NOT NULL
+        AND julianday(expires_at) IS NOT NULL
         AND julianday(decided_at) >= julianday(expires_at)
       ELSE 0
     END
+  ),
+  CHECK (
+    julianday(created_at) IS NOT NULL
+    AND julianday(expires_at) IS NOT NULL
+    AND julianday(created_at) < julianday(expires_at)
   )
 );
 
@@ -240,6 +252,47 @@ WHEN NEW.scope = 'session' AND NOT EXISTS (
 )
 BEGIN
   SELECT RAISE(ABORT, 'constraint failed: session rule workspace must match trusted session workspace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS saved_rules_session_workspace_update BEFORE UPDATE ON saved_rules
+WHEN NEW.scope = 'session' AND NOT EXISTS (
+  SELECT 1 FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
+  WHERE s.id = NEW.session_id AND w.state_root = NEW.workspace
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: session rule workspace must match trusted session workspace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS saved_rules_session_scope_update BEFORE UPDATE ON saved_rules
+WHEN OLD.scope = 'session' AND (
+  NEW.scope IS NOT 'session'
+  OR NEW.session_id IS NOT OLD.session_id
+  OR NEW.workspace IS NOT OLD.workspace
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: session rule session/workspace binding is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS saved_rules_approval_linked_immutable_update BEFORE UPDATE ON saved_rules
+WHEN (
+  OLD.approval_id IS NOT NULL
+  OR EXISTS (SELECT 1 FROM approvals a WHERE a.saved_rule_id = OLD.id)
+) AND (
+  NEW.id IS NOT OLD.id
+  OR NEW.approval_id IS NOT OLD.approval_id
+  OR NEW.session_id IS NOT OLD.session_id
+  OR NEW.workspace IS NOT OLD.workspace
+  OR NEW.action IS NOT OLD.action
+  OR NEW.resource IS NOT OLD.resource
+  OR NEW.effect IS NOT OLD.effect
+  OR NEW.scope IS NOT OLD.scope
+  OR NEW.expires_at IS NOT OLD.expires_at
+  OR NEW.rule_order IS NOT OLD.rule_order
+  OR NEW.network_allowlisted IS NOT OLD.network_allowlisted
+  OR NEW.created_at IS NOT OLD.created_at
+)
+BEGIN
+  SELECT RAISE(ABORT, 'constraint failed: approval-linked saved rule is immutable');
 END;
 
 CREATE TABLE IF NOT EXISTS tool_calls (

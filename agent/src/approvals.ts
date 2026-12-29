@@ -145,16 +145,25 @@ function sha256(value: JsonValue | string): string {
 
 function redactSensitiveText(input: string): string {
   let out = input;
+  out = out.replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^/\s?#@]+)@/gi, "$1[REDACTED]@");
   out = out.replace(
     /([?&](?:token|access_token|api_key|apikey|api-key|key|secret|password|passwd|authorization|signature)=)[^&#\s]+/gi,
     "$1[REDACTED]",
   );
+  out = out.replace(
+    /\b((?:proxy-)?authorization)\s*[:=]\s*(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s,;"']+/gi,
+    "$1=[REDACTED]",
+  );
   out = out.replace(/\bBearer\s+[^\s"']+/gi, "Bearer [REDACTED]");
   out = out.replace(
-    /\b(token|access_token|api_key|apikey|api-key|secret|password|passwd|authorization)\s*[:=]\s*[^\s,;]+/gi,
+    /\b(token|access_token|api_key|apikey|api-key|secret|password|passwd|authorization)\s*[:=]\s*[^\s,;"']+/gi,
     "$1=[REDACTED]",
   );
   return out;
+}
+
+function redactedRule(rule: PermissionRule): PermissionRule {
+  return { ...rule, resource: redactSensitiveText(rule.resource) };
 }
 
 function redactHeaders(value: JsonValue): JsonValue {
@@ -361,7 +370,7 @@ export class ApprovalManager {
   }
 
   listRules(): PermissionRule[] {
-    return this.rules.map((rule) => ({ ...rule }));
+    return this.rules.map(redactedRule);
   }
 
   previewAlwaysRule(requestId: string, now?: string, override: AlwaysRuleOverride = {}): PermissionRule | null {
@@ -382,7 +391,7 @@ export class ApprovalManager {
       return null;
     }
     this.previews.set(requestId, built.fingerprint);
-    return { ...built.rule };
+    return redactedRule(built.rule);
   }
 
   private nextOrder(): number {
@@ -457,6 +466,9 @@ export class ApprovalManager {
       if (approved.length > 1) return invalid("always cannot express a compound command");
     }
     const resource = explicitResource ? (options.resource as string) : escapeGlob(record.resource);
+    if (redactSensitiveText(record.resource) !== record.resource || redactSensitiveText(resource) !== resource) {
+      return invalid("rule resource contains sensitive data");
+    }
     if (record.action === "proc.exec") {
       const subcommands = splitCommandResource(resource);
       if (subcommands === null) return invalid("exec rule resource must be a cmd: resource");
@@ -543,7 +555,7 @@ export class ApprovalManager {
           ok: true,
           status: 200,
           record: this.copy(record),
-          saved_rule: existingRule ? { ...existingRule } : null,
+          saved_rule: existingRule ? redactedRule(existingRule) : null,
           idempotent: true,
         };
       }
@@ -564,7 +576,7 @@ export class ApprovalManager {
         ok: true,
         status: 200,
         record: this.copy(record),
-        saved_rule: { ...savedRule },
+        saved_rule: redactedRule(savedRule),
         idempotent: true,
       };
     }
@@ -633,7 +645,7 @@ export class ApprovalManager {
       ok: true,
       status: 200,
       record: this.copy(record),
-      saved_rule: savedRule ? { ...savedRule } : null,
+      saved_rule: savedRule ? redactedRule(savedRule) : null,
       idempotent: false,
     };
   }
