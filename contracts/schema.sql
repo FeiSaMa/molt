@@ -63,12 +63,23 @@ CREATE TABLE IF NOT EXISTS config_edges (
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
   session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
-  seq INTEGER NOT NULL CHECK (seq > 0),
+  seq INTEGER NOT NULL UNIQUE CHECK (seq > 0),
   type TEXT NOT NULL,
   payload_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  UNIQUE (session_id, seq)
+  created_at TEXT NOT NULL
 );
+
+CREATE TRIGGER IF NOT EXISTS events_seq_monotonic_insert BEFORE INSERT ON events
+WHEN NEW.seq <= COALESCE((SELECT MAX(seq) FROM events), 0)
+BEGIN
+  SELECT RAISE(ABORT, 'event seq must be globally monotonic');
+END;
+
+CREATE TRIGGER IF NOT EXISTS events_seq_monotonic_update BEFORE UPDATE OF seq ON events
+WHEN NEW.seq <> OLD.seq AND EXISTS (SELECT 1 FROM events WHERE id <> OLD.id AND seq >= NEW.seq)
+BEGIN
+  SELECT RAISE(ABORT, 'event seq must be globally monotonic');
+END;
 
 CREATE TABLE IF NOT EXISTS approvals (
   id TEXT PRIMARY KEY,
@@ -76,14 +87,33 @@ CREATE TABLE IF NOT EXISTS approvals (
   tool_call_id TEXT NOT NULL,
   action TEXT NOT NULL,
   resource TEXT NOT NULL,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   status TEXT NOT NULL CHECK (status IN ('pending', 'once', 'always', 'reject', 'timeout', 'cancelled')),
   decision TEXT CHECK (decision IS NULL OR decision IN ('once', 'always', 'reject', 'timeout', 'cancelled')),
-  payload_fingerprint TEXT NOT NULL,
+  payload_fingerprint TEXT NOT NULL CHECK (length(payload_fingerprint) = 64),
+  payload_preview_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
   decided_at TEXT,
   saved_rule_id TEXT,
   allowed_tool_call_id TEXT,
-  CHECK ((status = 'pending' AND decision IS NULL) OR (status = decision))
+  CHECK (
+    CASE
+      WHEN status = 'pending' THEN
+        decision IS NULL AND decided_at IS NULL AND saved_rule_id IS NULL AND allowed_tool_call_id IS NULL
+      WHEN status = 'once' THEN
+        decision IS NOT NULL AND decision = 'once' AND decided_at IS NOT NULL
+        AND saved_rule_id IS NULL AND allowed_tool_call_id IS NOT NULL
+        AND allowed_tool_call_id = tool_call_id
+      WHEN status = 'always' THEN
+        decision IS NOT NULL AND decision = 'always' AND decided_at IS NOT NULL
+        AND saved_rule_id IS NOT NULL AND allowed_tool_call_id IS NULL
+      WHEN status IN ('reject', 'timeout', 'cancelled') THEN
+        decision IS NOT NULL AND decision = status AND decided_at IS NOT NULL
+        AND saved_rule_id IS NULL AND allowed_tool_call_id IS NULL
+      ELSE 0
+    END
+  )
 );
 
 CREATE TABLE IF NOT EXISTS saved_rules (
@@ -93,11 +123,12 @@ CREATE TABLE IF NOT EXISTS saved_rules (
   action TEXT NOT NULL,
   resource TEXT NOT NULL,
   effect TEXT NOT NULL CHECK (effect IN ('allow', 'deny', 'ask')),
-  scope TEXT NOT NULL CHECK (scope IN ('session', 'project', 'user')),
+  scope TEXT NOT NULL CHECK (scope IN ('global', 'project', 'session')),
   expires_at TEXT,
-  priority REAL NOT NULL DEFAULT 0,
+  rule_order REAL NOT NULL DEFAULT 0 CHECK (rule_order >= 0),
   network_allowlisted INTEGER NOT NULL DEFAULT 0 CHECK (network_allowlisted IN (0, 1)),
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  CHECK (scope <> 'session' OR (session_id IS NOT NULL AND expires_at IS NOT NULL))
 );
 
 CREATE TABLE IF NOT EXISTS tool_calls (

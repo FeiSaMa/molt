@@ -6,16 +6,324 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "contracts");
+const openapi = JSON.parse(fs.readFileSync(path.join(root, "openapi-v3.json"), "utf8"));
+const eventsSchema = JSON.parse(fs.readFileSync(path.join(root, "events.schema.json"), "utf8"));
+const schemaSql = fs.readFileSync(path.join(root, "schema.sql"), "utf8");
 
-test("contracts parse and schema applies on Node 24 node:sqlite (FTS5 trigram)", () => {
-  const openapi = JSON.parse(fs.readFileSync(path.join(root, "openapi-v3.json"), "utf8"));
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+function resolveRef<T = Record<string, unknown>>(doc: Record<string, unknown>, ref: string): T {
+  assert.ok(ref.startsWith("#/"), `local ref expected: ${ref}`);
+  let current: unknown = doc;
+  for (const part of ref.slice(2).split("/")) {
+    current = (current as Record<string, unknown>)?.[part];
+    assert.ok(current !== undefined, `unresolved ref ${ref}`);
+  }
+  return current as T;
+}
+
+function typeOk(value: unknown, type: string): boolean {
+  switch (type) {
+    case "object":
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "array":
+      return Array.isArray(value);
+    case "string":
+      return typeof value === "string";
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "null":
+      return value === null;
+    default:
+      return false;
+  }
+}
+
+function validate(schema: Record<string, unknown>, value: unknown, doc: Record<string, unknown>, at = "$"): string | null {
+  if (typeof schema.$ref === "string") {
+    return validate(resolveRef(doc, schema.$ref), value, doc, at);
+  }
+  if (schema.allOf) {
+    for (const sub of schema.allOf as Record<string, unknown>[]) {
+      const error = validate(sub, value, doc, at);
+      if (error) return error;
+    }
+  }
+  if (schema.if) {
+    const matches = validate(schema.if as Record<string, unknown>, value, doc, at) === null;
+    if (matches && schema.then) {
+      const error = validate(schema.then as Record<string, unknown>, value, doc, at);
+      if (error) return error;
+    } else if (!matches && schema.else) {
+      const error = validate(schema.else as Record<string, unknown>, value, doc, at);
+      if (error) return error;
+    }
+  }
+  if (schema.oneOf) {
+    let matches = 0;
+    for (const sub of schema.oneOf as Record<string, unknown>[]) {
+      if (validate(sub, value, doc, at) === null) matches += 1;
+    }
+    if (matches !== 1) return `${at}: oneOf matched ${matches}`;
+  }
+  if (schema.const !== undefined && JSON.stringify(value) !== JSON.stringify(schema.const)) {
+    return `${at}: expected const ${JSON.stringify(schema.const)}`;
+  }
+  if (schema.enum && !(schema.enum as unknown[]).some((item) => JSON.stringify(item) === JSON.stringify(value))) {
+    return `${at}: not in enum`;
+  }
+  if (schema.type) {
+    const types = Array.isArray(schema.type) ? (schema.type as string[]) : [schema.type as string];
+    if (!types.some((type) => typeOk(value, type))) return `${at}: expected type ${types.join("|")}`;
+  }
+  if (typeof value === "string") {
+    if (typeof schema.minLength === "number" && value.length < schema.minLength) return `${at}: minLength`;
+    if (typeof schema.pattern === "string" && !new RegExp(schema.pattern).test(value)) return `${at}: pattern`;
+    if (schema.format === "date-time" && Number.isNaN(Date.parse(value))) return `${at}: date-time`;
+  }
+  if (typeof value === "number" && typeof schema.minimum === "number" && value < schema.minimum) return `${at}: minimum`;
+  if (Array.isArray(value) && schema.items) {
+    for (let index = 0; index < value.length; index += 1) {
+      const error = validate(schema.items as Record<string, unknown>, value[index], doc, `${at}[${index}]`);
+      if (error) return error;
+    }
+  }
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    for (const key of (schema.required as string[] | undefined) ?? []) {
+      if (!(key in obj)) return `${at}: missing required ${key}`;
+    }
+    const properties = (schema.properties as Record<string, Record<string, unknown>> | undefined) ?? {};
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(obj)) {
+        if (!(key in properties)) return `${at}: unexpected property ${key}`;
+      }
+    }
+    for (const [key, sub] of Object.entries(properties)) {
+      if (key in obj) {
+        const error = validate(sub, obj[key], doc, `${at}.${key}`);
+        if (error) return error;
+      }
+    }
+  }
+  return null;
+}
+
+function checkRefs(node: unknown): void {
+  if (Array.isArray(node)) {
+    for (const item of node) checkRefs(item);
+  } else if (node && typeof node === "object") {
+    const obj = node as Record<string, unknown>;
+    if (typeof obj.$ref === "string") resolveRef(openapi, obj.$ref);
+    for (const value of Object.values(obj)) checkRefs(value);
+  }
+}
+
+test("OpenAPI has all spec paths, methods, path parameters and expected semantics", () => {
   assert.equal(openapi.openapi, "3.0.3");
-  assert.ok(openapi.paths["/v1/approvals/{approval_id}"]);
-  const events = JSON.parse(fs.readFileSync(path.join(root, "events.schema.json"), "utf8"));
-  assert.ok(events.properties.type.enum.includes("tool.approval_required"));
+  assert.ok(openapi.components.securitySchemes.bearerAuth);
+  assert.deepEqual(openapi.security, [{ bearerAuth: [] }]);
+  checkRefs(openapi);
 
+  const expected: Record<string, string[]> = {
+    "/v1/health": ["get"],
+    "/v1/sessions": ["get", "post"],
+    "/v1/sessions/{id}": ["get", "patch"],
+    "/v1/sessions/{id}/tree": ["get"],
+    "/v1/sessions/{id}/nodes/{nid}": ["get"],
+    "/v1/sessions/{id}/fork": ["post"],
+    "/v1/sessions/{id}/leaf": ["post"],
+    "/v1/sessions/{id}/rollback": ["post"],
+    "/v1/sessions/{id}/messages": ["post"],
+    "/v1/turns/{tid}/cancel": ["post"],
+    "/v1/events": ["get"],
+    "/v1/turns/{tid}": ["get"],
+    "/v1/approvals": ["get"],
+    "/v1/approvals/{id}": ["post"],
+    "/v1/configs": ["get", "post"],
+    "/v1/configs/{id}": ["get"],
+    "/v1/configs/{id}/diff": ["get"],
+    "/v1/configs/{id}/apply": ["post"],
+    "/v1/workspaces/{id}/versions": ["get"],
+    "/v1/workspaces/{id}/snapshots": ["post"],
+    "/v1/workspaces/{id}/recover": ["post"],
+    "/v1/memories": ["get"],
+    "/v1/memories/search": ["get"],
+    "/v1/memories/consolidate": ["post"],
+    "/v1/mcp/servers": ["get"],
+    "/v1/mcp/servers/{id}": ["put"],
+    "/v1/mcp/servers/{id}/reconnect": ["post"],
+    "/v1/tools": ["get"],
+    "/v1/permissions/rules": ["get"],
+  };
+  const actualPaths = Object.keys(openapi.paths).sort();
+  assert.deepEqual(actualPaths, Object.keys(expected).sort());
+  assert.equal(openapi.paths["/v1/mcp-servers"], undefined);
+  assert.ok(openapi.paths["/v1/approvals/{id}"].post);
+
+  const operationIds = new Set<string>();
+  for (const [route, methods] of Object.entries(expected)) {
+    const pathItem = openapi.paths[route];
+    assert.deepEqual(Object.keys(pathItem).filter((key) => key !== "parameters").sort(), [...methods].sort(), route);
+    const templateVars = [...route.matchAll(/\{([^}]+)\}/g)].map((match) => match[1]);
+    const declared = new Map<string, Record<string, unknown>>();
+    for (const param of (pathItem.parameters as Record<string, unknown>[] | undefined) ?? []) {
+      const resolved = typeof param.$ref === "string" ? resolveRef(openapi, param.$ref) : param;
+      if (resolved.in === "path") declared.set(resolved.name as string, resolved);
+    }
+    for (const method of methods) {
+      const operation = pathItem[method];
+      assert.ok(operation.summary, `${method} ${route} summary`);
+      assert.ok(operation.responses && Object.keys(operation.responses).length > 0, `${method} ${route} responses`);
+      if (operation.operationId) {
+        assert.ok(!operationIds.has(operation.operationId), `duplicate operationId ${operation.operationId}`);
+        operationIds.add(operation.operationId);
+      }
+      const opParams = new Map(declared);
+      for (const param of (operation.parameters as Record<string, unknown>[] | undefined) ?? []) {
+        const resolved = typeof param.$ref === "string" ? resolveRef(openapi, param.$ref) : param;
+        if (resolved.in === "path") opParams.set(resolved.name as string, resolved);
+      }
+      for (const variable of templateVars) {
+        const param = opParams.get(variable);
+        assert.ok(param, `${method} ${route} missing path parameter ${variable}`);
+        assert.equal(param.required, true, `${method} ${route} ${variable} required`);
+        assert.equal((param.schema as Record<string, unknown>).type, "string");
+      }
+      if (method === "post" || method === "patch" || method === "put") {
+        assert.ok(operation.requestBody, `${method} ${route} requestBody`);
+      }
+    }
+  }
+
+  const approvals = openapi.paths["/v1/approvals/{id}"].post;
+  const approvalBody = approvals.requestBody.content["application/json"].schema;
+  assert.deepEqual(approvalBody.properties.decision.enum, ["once", "always", "reject"]);
+  const rule = approvalBody.properties.rule;
+  assert.equal(rule.type, "object");
+  assert.equal(rule.additionalProperties, false);
+  assert.deepEqual(rule.properties.scope.enum, ["session"]);
+  assert.ok(rule.properties.expires_at);
+  assert.ok(approvals.responses["404"]);
+  assert.ok(approvals.responses["409"]);
+
+  const events = openapi.paths["/v1/events"].get;
+  const params = events.parameters as Record<string, unknown>[];
+  assert.ok(params.some((param) => param.name === "since" && param.in === "query"));
+  assert.ok(params.some((param) => param.name === "Last-Event-ID" && param.in === "header"));
+  assert.ok(events.responses["200"].content["text/event-stream"]);
+  assert.ok(events.responses["410"]);
+  assert.ok(events.responses["410"].content["application/json"].schema);
+
+  const snapshots = openapi.paths["/v1/workspaces/{id}/snapshots"].post;
+  assert.ok(snapshots.requestBody);
+  const permissionsGet = openapi.paths["/v1/permissions/rules"].get;
+  const rulesSchema = permissionsGet.responses["200"].content["application/json"].schema;
+  const ruleItem = rulesSchema.properties.rules.items;
+  assert.deepEqual(ruleItem.properties.scope.enum, ["global", "project", "session"]);
+  assert.ok(ruleItem.properties.order);
+});
+
+test("events schema enforces spec persisted event set, required payloads and completed redaction", () => {
+  const expectedTypes = [
+    "turn.started",
+    "message.completed",
+    "tool.call",
+    "tool.approval_required",
+    "tool.result",
+    "turn.completed",
+    "turn.failed",
+    "turn.cancelled",
+    "fork.created",
+    "rollback.applied",
+    "config.applied",
+    "memory.written",
+  ];
+  assert.deepEqual([...eventsSchema.properties.type.enum].sort(), [...expectedTypes].sort());
+  for (const removed of ["message.persisted", "approval.decided", "memory.consolidated", "error"]) {
+    assert.ok(!eventsSchema.properties.type.enum.includes(removed), removed);
+  }
+  assert.ok(eventsSchema.required.includes("redacted"));
+  assert.equal(eventsSchema.properties.redacted.const, true);
+
+  const now = "2026-12-29T00:00:00Z";
+  const validPayloads: Record<string, Record<string, Json>> = {
+    "turn.started": { turn_id: "t1", node_id: "n1", config_id: "c1" },
+    "message.completed": { message_id: "m1", node_id: "n1", usage_id: "u1" },
+    "tool.call": { tool_call_id: "tc1", name: "read", tier: "read", input_digest: "sha256:abc" },
+    "tool.approval_required": { approval_id: "a1", action: "fs.write", resource: "workspace:a.txt", preview: "write a.txt" },
+    "tool.result": { tool_call_id: "tc1", status: "ok", exit_code: 0, output_preview: "ok", output_ref: "blob:1" },
+    "turn.completed": { turn_id: "t1", usage: {}, node_id: "n1" },
+    "turn.failed": { turn_id: "t1", code: "provider_error", message: "failed" },
+    "turn.cancelled": { turn_id: "t1" },
+    "fork.created": { session_id: "s2", from_session_id: "s1", boundary_node_id: "n1" },
+    "rollback.applied": { targets: {}, snapshot_id: "snap1", generation: 2, files_restored: 1 },
+    "config.applied": { session_id: "s1", config_id: "c2", from_config_id: "c1" },
+    "memory.written": { scope: "project", path: "memory.md", id: "mem1", action: "write" },
+  };
+  for (const type of expectedTypes) {
+    const event = { seq: 1, type, created_at: now, payload: validPayloads[type], redacted: true };
+    assert.equal(validate(eventsSchema, event, eventsSchema), null, type);
+    const missing = { ...validPayloads[type] };
+    const firstKey = Object.keys(missing)[0];
+    delete missing[firstKey];
+    const bad = { ...event, payload: missing };
+    assert.ok(validate(eventsSchema, bad, eventsSchema), `${type} missing ${firstKey} should fail`);
+  }
+  const base = { seq: 1, type: "turn.cancelled", created_at: now, payload: { turn_id: "t1" } };
+  assert.ok(validate(eventsSchema, base, eventsSchema), "missing redacted must fail");
+  assert.ok(validate(eventsSchema, { ...base, redacted: false }, eventsSchema), "redacted=false must fail");
+  assert.ok(validate(eventsSchema, { ...base, redacted: true, type: "message.persisted" }, eventsSchema), "unknown type must fail");
+  assert.ok(validate(eventsSchema, { ...base, redacted: true, payload: "raw" }, eventsSchema), "non-object payload must fail");
+  assert.ok(validate(eventsSchema, { ...base, redacted: true, extra: 1 }, eventsSchema), "extra envelope field must fail");
+  assert.ok(validate(eventsSchema, { ...base, redacted: true, seq: 0 }, eventsSchema), "seq minimum must fail");
+});
+
+function freshDb(): DatabaseSync {
   const db = new DatabaseSync(":memory:");
-  db.exec(fs.readFileSync(path.join(root, "schema.sql"), "utf8"));
+  db.exec(schemaSql);
+  db.prepare("INSERT INTO workspaces(id, state_root, kernel_state_id, created_at) VALUES (?,?,?,?)").run(
+    "w1", "/tmp/ws-synthetic", "ks1", "2026-12-29T00:00:00Z",
+  );
+  for (const id of ["s1", "s2"]) {
+    db.prepare("INSERT INTO sessions(id, workspace_id, generation, created_at, updated_at) VALUES (?,?,?,?,?)").run(
+      id, "w1", 0, "2026-12-29T00:00:00Z", "2026-12-29T00:00:00Z",
+    );
+  }
+  return db;
+}
+
+function insertApproval(db: DatabaseSync, overrides: Record<string, unknown> = {}): void {
+  const row: Record<string, unknown> = {
+    id: "a1",
+    request_id: "req-1",
+    tool_call_id: "call-1",
+    action: "fs.read",
+    resource: "notes.md",
+    status: "pending",
+    decision: null,
+    payload_fingerprint: "0".repeat(64),
+    payload_preview_json: "{}",
+    created_at: "2026-12-29T00:00:00Z",
+    expires_at: "2026-12-30T00:00:00Z",
+    decided_at: null,
+    saved_rule_id: null,
+    allowed_tool_call_id: null,
+    session_id: "s1",
+    ...overrides,
+  };
+  const keys = Object.keys(row);
+  db.prepare(
+    `INSERT INTO approvals(${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})`,
+  ).run(...(Object.values(row) as (string | number | null)[]));
+}
+
+test("SQLite schema applies and keeps FTS5 trigram behavior", () => {
+  const db = freshDb();
   db.prepare("INSERT INTO memories(id, content, created_at) VALUES (?, ?, ?)").run(
     "m1", "南开大学计算机", "2026-12-29T00:00:00Z",
   );
@@ -28,4 +336,117 @@ test("contracts parse and schema applies on Node 24 node:sqlite (FTS5 trigram)",
   assert.equal(Number(updated.changes), 1);
   const row2 = db.prepare("SELECT count(*) AS n FROM memories_fts WHERE memories_fts MATCH ?").get("深度学习") as { n: number };
   assert.equal(row2.n, 1);
+  db.prepare("DELETE FROM memories WHERE id = ?").run("m2");
+  const row3 = db.prepare("SELECT count(*) AS n FROM memories_fts WHERE memories_fts MATCH ?").get("深度学习") as { n: number };
+  assert.equal(row3.n, 0);
+});
+
+test("SQLite approvals constraints reject illegal terminal states and NULL bypasses", () => {
+  const db = freshDb();
+  insertApproval(db);
+  insertApproval(db, {
+    id: "a2",
+    request_id: "req-2",
+    status: "once",
+    decision: "once",
+    decided_at: "2026-12-29T00:01:00Z",
+    allowed_tool_call_id: "call-1",
+  });
+  insertApproval(db, {
+    id: "a3",
+    request_id: "req-3",
+    status: "always",
+    decision: "always",
+    decided_at: "2026-12-29T00:02:00Z",
+    saved_rule_id: "saved-req-3",
+  });
+  insertApproval(db, {
+    id: "a4",
+    request_id: "req-4",
+    status: "reject",
+    decision: "reject",
+    decided_at: "2026-12-29T00:03:00Z",
+  });
+
+  const invalid: Record<string, unknown>[] = [
+    { status: "always", decision: null },
+    { status: "timeout", decision: null },
+    { status: "cancelled", decision: null },
+    { status: "once", decision: null },
+    { status: "pending", decision: "once", decided_at: "2026-12-29T00:01:00Z" },
+    { status: "pending", decided_at: "2026-12-29T00:01:00Z" },
+    { status: "once", decision: "always" },
+    { status: "once", decision: "once", decided_at: "2026-12-29T00:01:00Z" },
+    { status: "once", decision: "once", decided_at: "2026-12-29T00:01:00Z", allowed_tool_call_id: "other-call" },
+    { status: "once", decision: "once", allowed_tool_call_id: "call-1" },
+    { status: "always", decision: "always", decided_at: "2026-12-29T00:01:00Z" },
+    { status: "always", decision: "always", saved_rule_id: "saved-req-3" },
+    { status: "reject", decision: "reject", decided_at: "2026-12-29T00:01:00Z", saved_rule_id: "saved-req-3" },
+    { status: "reject", decision: "reject", decided_at: "2026-12-29T00:01:00Z", allowed_tool_call_id: "call-1" },
+    { status: "bogus", decision: "bogus" },
+    { session_id: null },
+    { expires_at: null },
+    { created_at: null },
+    { payload_preview_json: null },
+  ];
+  invalid.forEach((override, index) => {
+    assert.throws(
+      () => insertApproval(db, { id: `bad-${index}`, request_id: `bad-req-${index}`, ...override }),
+      /constraint|NOT NULL/i,
+      JSON.stringify(override),
+    );
+  });
+});
+
+test("SQLite saved_rules enforces session identity/expiry and valid scopes", () => {
+  const db = freshDb();
+  const insertRule = (overrides: Record<string, unknown> = {}): void => {
+    const row: Record<string, unknown> = {
+      id: `rule-${Math.random()}`,
+      approval_id: null,
+      session_id: "s1",
+      action: "fs.read",
+      resource: "notes.md",
+      effect: "allow",
+      scope: "session",
+      expires_at: "2026-12-30T00:00:00Z",
+      rule_order: 1,
+      network_allowlisted: 0,
+      created_at: "2026-12-29T00:00:00Z",
+      ...overrides,
+    };
+    const keys = Object.keys(row);
+    db.prepare(`INSERT INTO saved_rules(${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})`).run(
+      ...(Object.values(row) as (string | number | null)[]),
+    );
+  };
+  insertRule();
+  insertRule({ scope: "global", session_id: null, expires_at: null });
+  insertRule({ scope: "project", session_id: "s1", expires_at: null });
+  for (const bad of [
+    { scope: "session", session_id: null },
+    { scope: "session", expires_at: null },
+    { scope: "user" },
+    { effect: "bogus" },
+    { network_allowlisted: 2 },
+    { rule_order: -1 },
+  ]) {
+    assert.throws(() => insertRule(bad), /constraint|NOT NULL/i, JSON.stringify(bad));
+  }
+});
+
+test("SQLite events seq is globally unique and monotonically increasing", () => {
+  const db = freshDb();
+  const insertEvent = (id: string, session: string | null, seq: number, type = "turn.cancelled"): void => {
+    db.prepare(
+      "INSERT INTO events(id, session_id, seq, type, payload_json, created_at) VALUES (?,?,?,?,?,?)",
+    ).run(id, session, seq, type, "{}", "2026-12-29T00:00:00Z");
+  };
+  insertEvent("e1", "s1", 1);
+  insertEvent("e2", "s2", 2);
+  assert.throws(() => insertEvent("e3", "s2", 2), /constraint|monotonic/i);
+  assert.throws(() => insertEvent("e4", "s1", 1), /constraint|monotonic/i);
+  assert.throws(() => insertEvent("e5", "s1", 0), /constraint|monotonic/i);
+  insertEvent("e6", null, 3);
+  assert.throws(() => db.prepare("UPDATE events SET seq = 2 WHERE id = 'e6'").run(), /constraint|monotonic/i);
 });
