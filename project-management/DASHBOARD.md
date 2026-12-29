@@ -1,7 +1,7 @@
 # Dashboard
 
-as_of: 2026-12-29
-baseline: 2d4612f
+as_of: 2026-12-30
+baseline: 9b10b6f
 scope: One-screen operational view: current phase pointer, top blockers, in-flight work, and where evidence lives.
 does_not_own: Gate definitions — [long-term-architecture.md](../docs/roadmap/long-term-architecture.md); current status — [docs/roadmap.md](../docs/roadmap.md); task detail — [phase-1 backlog](tasks/phase-1-backlog.md), [future research backlog](tasks/future-research-backlog.md); phase/milestone index — [ROADMAP.md](ROADMAP.md).
 
@@ -14,6 +14,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
+| Current route | [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md) — M4 first; M6/M7 pre-research in parallel | 2026-12-30 |
 
 ## Top blockers
 
@@ -27,7 +28,8 @@ Task IDs only; status and acceptance criteria live in the task rows.
 
 verified_at: 2026-12-29
 
-- None for Phase 1; [V8R-18](tasks/phase-1-backlog.md#l1-integration-tasks) closed under ADR-0031.
+- Engineering mainline: M4 Run Binding contract first; then M5 Session/Runtime minimal slices, permissions/approval/evidence closure, Phase 2 acceptance ([ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md)).
+- Research branch: M6/M7 pre-research with real Miyu task set/observations/evaluation experiments; non-formal data only (PR #174 prototype; see [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md)).
 - Not in this view: [V8R-31 … V8R-39](tasks/future-research-backlog.md) (each row carries its own gate)
 
 ## Since last update
@@ -39,6 +41,8 @@ verified_at: 2026-12-29
 2026-12-20 — later merges #98–#114 are recorded in `docs/architecture/decision-log.md`: V8R-18 exit evidence table and V8R-15 plan merged (#99); C-1 observer prototype M1–M4 merged (#100, `177830b`) with M5/req6 STOP under the strict standard; V8R-01/02/03/06/07/08/13/14/15 are DONE in the backlog, leaving only V8R-18 DOING and V8R-11/V8R-12 BLOCKED. CI subprocess timeout is now 600s (#102). Phase 1 remains DOING; C-1 remains unmet (ADR-0028 B2).
 
 2026-12-29 — maintainer FeiSaMa directed removal of independent participant C-2 and authorized closing C-1/C-3/C-4/C-5. [ADR-0031](../docs/decisions/0031-phase1-closure-2026-12-29.md) records Phase 1 DONE: C-1 accepted on the OpenCode 2.6.7 + Codex 0.179.0 C1-IA diagnostic matrix 16/16 with limitations preserved; C-3 test 5 passed; C-4 Node Reader 6 passed; C-5 rule applied. V8R-11 withdrawn from the Phase 1 gate; V8R-12/V8R-18 closed. [Closure evidence](../docs/recovery/phase-1-closure-2026-12-29.md).
+
+2026-12-30 — [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md) records the next route: Phase 2 mainline starts with M4 Run Binding, M5 minimal slices, permissions/approval/evidence closure; M6/M7 pre-research runs in parallel on real Miyu tasks with `formal=false` boundary.
 
 ## Evidence index
 
