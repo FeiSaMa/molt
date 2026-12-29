@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { domainToASCII } from "node:url";
+import { domainToASCII, domainToUnicode } from "node:url";
 
 export type Effect = "allow" | "deny" | "ask";
 export type ApprovalDecision = "once" | "always" | "reject" | "timeout" | "cancelled";
@@ -418,18 +418,28 @@ function canonicalHost(value: string): string | null {
   return value.toLowerCase();
 }
 
-function normalizeHostPattern(value: string): string {
-  if (!/[*?]/.test(value)) {
-    const ascii = domainToASCII(value);
-    return (ascii.length > 0 ? ascii : value).toLowerCase();
+function toUnicodeHost(asciiHost: string): string {
+  const unicode = domainToUnicode(asciiHost);
+  return (unicode.length > 0 ? unicode : asciiHost).normalize("NFC").toLowerCase();
+}
+
+function normalizeRuleHostPattern(value: string): string {
+  const lowered = value.normalize("NFKC").toLowerCase();
+  if (!/[*?]/.test(lowered)) {
+    try {
+      const ascii = new URL(`http://${lowered}`).hostname;
+      return toUnicodeHost(ascii);
+    } catch {
+      return lowered;
+    }
   }
-  return value
-    .toLowerCase()
+  return lowered
     .split(".")
     .map((label) => {
-      if (!/[^\x00-\x7f]/.test(label)) return label;
-      const ascii = domainToASCII(label);
-      return ascii.length > 0 ? ascii : label;
+      if (!/[*?]/.test(label) && label.startsWith("xn--")) {
+        return toUnicodeHost(label);
+      }
+      return label;
     })
     .join(".");
 }
@@ -454,13 +464,17 @@ function parseNetworkResource(raw: string): { ok: true; canonical: string } | { 
     if (stripped.length === 0 || stripped.includes(":")) {
       return { ok: false, reason: "invalid_request" };
     }
-    host = normalizeHostPattern(stripped);
+    try {
+      host = new URL(`http://${stripped}`).hostname;
+    } catch {
+      return { ok: false, reason: "invalid_request" };
+    }
   } else {
     return { ok: false, reason: "resource_type_mismatch" };
   }
   const canonical = canonicalHost(host);
   if (canonical === null) return { ok: false, reason: "invalid_request" };
-  return { ok: true, canonical: `net:${canonical}` };
+  return { ok: true, canonical: `net:${toUnicodeHost(canonical)}` };
 }
 
 function parseMcpResource(raw: string): { ok: true; canonical: string } | { ok: false; reason: string } {
@@ -587,7 +601,7 @@ function ruleResourceMatcher(
     } else {
       body = stripHostPort(body);
     }
-    body = normalizeHostPattern(body);
+    body = normalizeRuleHostPattern(body);
     const regex = globToRegExp(`net:${body}`);
     return (canonical) => regex.test(canonical);
   }

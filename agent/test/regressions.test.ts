@@ -123,6 +123,23 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
   ];
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api1.example.test/" }, wildcardRules).decision, "deny");
   assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.example.test/" }, wildcardRules).decision, "allow");
+  const idnWild: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-idn-wild", action: "net.fetch", resource: "net:bücher?.test", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, idnWild).decision, "deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher.test/" }, idnWild).decision, "allow");
+  const starIdn: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-star-idn", action: "net.fetch", resource: "net:bücher*.test", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://bücher1.test/" }, starIdn).decision, "deny");
+  const fullwidth: PermissionRule[] = [
+    ...baseAllow,
+    { rule_id: "deny-fw", action: "net.fetch", resource: "net:*.１２３.test", effect: "deny", order: 2 },
+  ];
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.１２３.test/" }, fullwidth).decision, "deny");
+  assert.equal(evaluatePermission({ action: "net.fetch", resource: "https://api.123.test/" }, fullwidth).decision, "deny");
   for (const bad of ["net:", "net:example.test/path", "net:example.test?x=1", "net:example.test#frag", "net:user@example.test"]) {
     const out = evaluatePermission({ action: "net.fetch", resource: bad }, baseAllow);
     assert.equal(out.decision, "deny", bad);
