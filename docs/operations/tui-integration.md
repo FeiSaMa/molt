@@ -79,7 +79,7 @@ Live 模式下的 Settings 面板只展示 TUI 已解析的 provider 配置，�
 - 子进程使用临时 `HOME` / XDG 目录、`PYTHONDONTWRITEBYTECODE=1`、无 API 凭据和关闭的 loopback endpoint；`molt tui` 场景通过 `MOLT_TUI_BIN` 指向受测二进制，并把 `PYTHONPATH` 固定到当前 checkout（仍使用入口所在 Python 解释器）。每个工作区场景另建独立临时合成工作区（`molt version --workspace <temp> init --synthetic`）和临时 kernel 进程，运行结束后停止进程并删除全部临时状态。
 - 覆盖 80x24 与 120x40 启动、Tab 循环 `Chat -> Tree -> Settings -> Diff -> Chat`、帮助开关、Ctrl+Q 恢复终端并以 0 退出、`TERM=dumb` 和非 TTY 的明确提示且不进入 raw/alt-screen、Live 离线模式不把 mock 展示为真实状态，以及运行中 `TIOCSWINSZ` 在 80x24 与 120x40 之间调整大小（Chat 侧栏重排、Diff split 要求 ≥120、缩回后恢复 unified）。
 - 真实工作区 PTY 场景经 `molt tui --version-workspace <temp-workspace>` 覆盖：Ctrl+V 进入 Versions 并显示握手 `state_id`/generation 0；编辑草稿并提交合成配置，查看回执快照/事件/request ID 并用 CLI 核对 `status`/`request-status`/`audit`；history 与 audit 展示 reason、after 文件摘要与 `digest pending`；`p`/`l` 固定并读取旧快照，在后续提交后旧 pin 仍读取旧树、新 pin 读取新树，并在 Tree 中显示固定快照文件；外部提交造成 stale generation 时，TUI `s` 拒绝写入并保留草稿；`b` 以前向 commit 恢复 `main` 直接前任树；通过 fault-injection kernel 在 `journal.persisted` 处制造 pending 请求并重启 kernel 后，`r` 显示 pending ID，`u` 用原 request ID 恢复且不追加额外 generation；面板运行中从 120x40 resize 到 80x24 后仍可操作并正常退出。
-- 当前限制：该脚本不随 `cargo test` 自动运行，由 `scripts/tui_gate.sh` 和 CI 的 TUI 质量门禁步骤调用；PTY 场景不调用真实模型或网络。工作区场景只通过现有 `molt version` CLI 写路径验证 `b` 前向文件恢复与 pending recover，不在 TUI 内执行 active `switch`/`rollback`；入口覆盖依赖项目 Python 环境或显式 `--molt-bin`，不替代候选包的安装验收。
+- 当前限制：该脚本不随 `cargo test` 自动运行，由 `scripts/tui_gate.sh` 和 CI 的 TUI 质量门禁步骤调用；PTY 场景不调用真实模型或网络。工作区场景通过现有 `molt version` CLI 写路径验证 `b` 前向文件恢复与 pending recover，并在 A+ 原型范围内经 TUI 的 `z` 回退、`x` 切换与 `y` 确认验证 generation、active snapshot 和 main head；入口覆盖依赖项目 Python 环境或显式 `--molt-bin`，不替代候选包的安装验收。
 
 ## 单一 TUI 质量门禁
 

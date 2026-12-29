@@ -51,6 +51,8 @@ sed -i -e 's#](\.\./\.\./docs/#](docs/#g' "$bundle/share/molt/README.md"
 install -m 0644 "$repo_root/docs/operations/kernel-cli.md" \
   "$repo_root/docs/operations/version-cli.md" \
   "$repo_root/docs/operations/tui-quickstart.md" \
+  "$repo_root/docs/operations/tui-integration.md" \
+  "$repo_root/docs/operations/tui-gate-plan.md" \
   "$repo_root/docs/operations/project-quickstart.md" \
   "$repo_root/docs/operations/independent-trial.md" \
   "$repo_root/docs/operations/v2-backup-restore.md" \
