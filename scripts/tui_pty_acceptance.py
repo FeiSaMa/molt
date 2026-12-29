@@ -2321,10 +2321,55 @@ def scenario_workspace_conflict_recovery(
             raise AcceptanceError(
                 f"workspace changed after recovery TUI exit: {final_status}"
             )
+        with PtySession(
+            molt_bin,
+            ["tui", "--version-workspace", str(workspace), "--base-url", "http://127.0.0.1:9"],
+            120,
+            40,
+            home,
+            env_extra=connector_env(molt_bin, binary),
+        ) as session:
+            session.wait_for(lambda t: "molt connected" in t, "A+ connected", timeout=10.0)
+            session.send(b"\x16")
+            session.wait_for(lambda t: "x switch" in t, "A+ Versions")
+            for key, action, target, generation in (
+                (b"z", "rollback", snapshot_four, 6),
+                (b"x", "switch", snapshot_five, 7),
+            ):
+                session.send(key)
+                session.wait_for(
+                    lambda t, action=action, target=target: f"Confirm {action}" in t and f"to {target}" in t,
+                    f"confirm {action}",
+                )
+                session.send(b"y")
+                session.wait_for(
+                    lambda t, action=action, generation=generation: f"{action} committed" in t and f"generation {generation}" in t,
+                    f"{action} receipt",
+                    timeout=10.0,
+                )
+                status = version_json(molt_bin, env, workspace, ["status"], action)
+                if (
+                    status.get("active") != target
+                    or status.get("generation") != generation
+                    or mapping_field(status, "branches", action).get("main") != snapshot_five
+                ):
+                    raise AcceptanceError(f"unexpected {action} status: {status}")
+            session.send(b"q\t\t")
+            session.wait_for(lambda t: "g preview active config.json" in t, "Live Settings")
+            session.send(b"g")
+            text = session.wait_for(
+                lambda t: "reply_format plain" in t and "other fields redacted" in t,
+                "read-only active config preview",
+                timeout=10.0,
+            )
+            if "pending-pty" in text:
+                raise AcceptanceError("Settings exposed free-form prefix")
+            session.send(b"\x11")
+            assert_clean_exit(session, "A+ active operations")
         assert_no_tui_temp_dirs(home, "workspace conflict and recovery")
         return (
             "stale conflict kept draft without writing, b restored predecessor at g4, "
-            "faulted pending request recovered with u at g5, clean exit"
+            "faulted pending request recovered with u at g5, rollback g6, switch g7, redacted Settings, clean exit"
         )
     finally:
         for process in kernels:

@@ -219,6 +219,19 @@ impl App {
     }
 
     fn handle_live_settings_key(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::Char('g') {
+            if let Some(workspace) = self.version_workspace.as_mut() {
+                self.config_preview = Some(workspace.config_preview().unwrap_or_else(|_| {
+                    "preview unavailable · check active managed file and pending status".into()
+                }));
+            } else {
+                self.set_status(
+                    StatusLevel::Warning,
+                    "config preview unavailable · no workspace",
+                );
+            }
+            return true;
+        }
         let message = match key.code {
             KeyCode::Char('a') => {
                 "apply unavailable in live Settings · read-only provider settings"
@@ -331,7 +344,17 @@ impl App {
         match &self.version_workspace {
             Some(workspace) => {
                 lines.push(styled_line(
-                    "WORKSPACE · local · read-only",
+                    "g preview active config.json · read-only",
+                    width,
+                    self.theme.title(),
+                ));
+                if let Some(summary) = &self.config_preview {
+                    for line in wrap_text(summary, width) {
+                        lines.push(styled_line(line, width, self.theme.text()));
+                    }
+                }
+                lines.push(styled_line(
+                    "WORKSPACE · local · read-only · cached status",
                     width,
                     self.theme.title(),
                 ));

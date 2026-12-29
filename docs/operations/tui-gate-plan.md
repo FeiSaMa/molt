@@ -5,6 +5,14 @@
 - 状态：提议，待维护者确认；本文不是验收通过记录
 - 依据：[TUI 集成契约](tui-integration.md)、[v3 Agent/TUI Spec](../v3-agent-tui-spec.md)、[架构](../architecture.md) 与当前 `crates/molt-tui/`、`scripts/` 实现
 
+## A+ 独立原型（work/gui-aplus-proto，基于 8f000fa）
+
+以下 G0 矩阵和缺口保留选项 A 基线。原型在该基线上追加以下验收范围，是否合入与正式门槛另行评审。
+
+- Versions 用 `x` 选分支头、`z` 选历史目标，`j/k` 浏览、`y` 确认、`Esc/n` 取消。确认前复查工作区，CLI 校验 generation 和 switch 的 head。冲突须刷新，未知结果先查状态并按原请求恢复。
+- Live Settings 按 `g` 只读预览 active 受管 `config.json`，仅放行已知 reply_format 枚举。配置 DAG、权限及其他未接入面板维持原有边界。详见[快速入门](tui-quickstart.md)。
+- `scripts/tui_gate.sh` 中 Rust 矩阵的 `fixed_reader` 经真实 CLI/kernel 验证取消、确认、并发过期、分支头和固定读者、80×24 脱敏渲染。pending 故障场景检查恢复提示，单测覆盖未知回执与隐藏字段。真实 PTY 在恢复后另开会话验证回退、切换、CLI 状态及 Settings 脱敏。
+
 ## 1. 决策摘要
 
 1. 本轮“完整可用 GUI/TUI”门禁**不以 TS agent / TS broker / 权限引擎为前置**。门槛建立在已交付的 Python `molt` CLI、Python `version` broker 与 Rust kernel 事务路径上。
