@@ -246,10 +246,13 @@ test("P0-R2b: URL rule queries, fragments and IDN hosts match like requests", ()
   const exactShorthand: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-short", action: "net.fetch", resource: "https://127.1/", effect: "deny", order: 2 },
+  ];
+  const exactPercent: PermissionRule[] = [
+    ...baseAllow,
     { rule_id: "deny-pct", action: "net.fetch", resource: "https://b%C3%BCcher.test/", effect: "deny", order: 2 },
   ];
   expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://127.1/" }, exactShorthand), "deny-short");
-  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://b%C3%BCcher.test/" }, exactShorthand), "deny-pct");
+  expectExplicitDeny(evaluatePermission({ action: "net.fetch", resource: "https://b%C3%BCcher.test/" }, exactPercent), "deny-pct");
   const questionGlob: PermissionRule[] = [
     ...baseAllow,
     { rule_id: "deny-qglob", action: "net.fetch", resource: "net:api.xn--bcher-kv?", effect: "deny", order: 2 },
