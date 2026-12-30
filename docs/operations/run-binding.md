@@ -29,6 +29,12 @@ one-way without changing Binding v1; see
 [Execution Descriptor sidecar](run-descriptors.md) and
 [ADR-0035](../decisions/0035-execution-descriptor.md) (Proposed).
 
+The separate Dispatch Intent and dispatch-event sidecars
+(`run-state/intents.jsonl`, `run-state/dispatch-events.jsonl`) build on the
+binding, reference projection and descriptor without modifying Binding v1 or
+sending any real request; see [Dispatch Intent and recovery](run-intents.md)
+and [ADR-0036](../decisions/0036-dispatch-intent-recovery.md) (Proposed).
+
 ## Storage and file safety
 
 The workspace must be an absolute existing directory owned by the current user.

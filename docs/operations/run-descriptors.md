@@ -143,6 +143,7 @@ result = store.evaluate("run-1")           # 声明输入可用性
 - 每个 descriptor 必须对应一条已存在的 `molt.run-binding/1` 记录，通过 `binding_record_digest`（binding canonical 行含 LF 的 SHA-256）与 `binding_seq` 单向绑定；绑定 v1 没有逆向指针。
 - 本模块不写 `bindings.jsonl`，不改变 [Run binding](run-binding.md) 的 `bind`/`verify` 语义；也不改变 [Snapshot 引用保护](run-references.md) 的只读投影。删除 binding 或修改 binding 会使已有 descriptor 查询 fail closed（`BINDING_MISMATCH`），但本切片不自动迁移或重绑。
 - Snapshot 引用保护只需 `bindings.jsonl`；descriptor 的存在不会新增或改变 Snapshot 有效引用，也不参与 release/GC。
+- Dispatch Intent 创建要求 descriptor 存在、与 binding 一致且 `evaluate(run_id).input_status == available`，并通过 `descriptor_record_digest`/`descriptor_seq` 单向关联该 descriptor；本模块不写 `descriptors.jsonl`，不改变 `register`/`evaluate` 语义。见 [Dispatch Intent 与恢复状态机](run-intents.md) 与 [ADR-0036](../decisions/0036-dispatch-intent-recovery.md)（Proposed）。
 
 ## 只读、缺失与损坏限制
 

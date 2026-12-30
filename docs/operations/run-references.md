@@ -6,6 +6,8 @@
 
 Execution Descriptor 是独立的 `run-state/descriptors.jsonl` sidecar（不修改绑定记录，也不改变本模块的引用投影），见 [Execution Descriptor sidecar](run-descriptors.md) 与 [ADR-0035](../decisions/0035-execution-descriptor.md)（Accepted，2026-12-30）。
 
+Dispatch Intent 创建前要求本模块的引用投影为 `referenced` 且包含该 run，但 Dispatch Intent/事件写入不新增、不修改也不释放本模块的 Snapshot 引用投影；见 [Dispatch Intent 与恢复状态机](run-intents.md) 与 [ADR-0036](../decisions/0036-dispatch-intent-recovery.md)（Proposed）。
+
 ## 引用模型
 
 - 引用完全派生自 `RunBindingStore(workspace, scope=scope).list_bindings()` 返回的有效记录；任何查询都复用其完整链、顺序、scope、权限与文件安全校验。
