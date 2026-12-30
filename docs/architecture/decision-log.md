@@ -58,6 +58,7 @@ ADR states; "implementation token" is the closed-set assessment of what the code
 | [0036](../decisions/0036-dispatch-intent-recovery.md) | Local Dispatch Intent sidecar and conservative recovery state machine | Accepted (2026-12-30, maintainer FeiSaMa; two limitations recorded) | `PARTIAL` (local intent/event store and recovery implemented; real dispatch and adapter capabilities not implemented) |
 | [0037](../decisions/0037-real-closure-verification.md) | Read-only real Kernel + OpenCode no-model pinned-read closure verification | Accepted (limited verification conclusion, 2026-12-30, maintainer FeiSaMa) | `PARTIAL` (real kernel and opencode debug-agents integration tests pass locally; no model calls, real dispatch or adapter capabilities) |
 | [0038](../decisions/0038-phase2-entry-and-m5-slice.md) | Phase 2 entry eligibility and first M5 slice (Session metadata + checkpoint minimal slice) | Accepted (2026-12-30, maintainer FeiSaMa; Phase 2 / M5-S1 started) | `IN PROGRESS` (M5-S1 starting; M4 remaining items tracked in parallel) |
+| [0039](../decisions/0039-session-metadata-checkpoint.md) | M5-S1 Session metadata and checkpoint sidecar; restore is read-only and never switches Workspace Snapshot | Proposed (2026-12-30, awaiting maintainer ruling) | `PARTIAL` (implementation + tests in worktree; independent Critic PASS; awaiting acceptance) |
 
 The statuses above are the ADRs' own; the implementation tokens are this audit's and are not
 ADR amendments.
@@ -211,11 +212,12 @@ The following record what remains open or is not a decision. Where an ADR has be
    reference projection/protection and Execution Descriptor semantics. Local Dispatch
    Intent/recovery and real Kernel/OpenCode no-model closure verification are implemented;
    ADR-0036 and ADR-0037 (limited verification conclusion) are Accepted (2026-12-30).
-   Real dispatch, adapter capability verification (query/replay/confirm-not-dispatched/
-   cancel) and Phase 2 entry remain open; Binding must not drive real dispatch.
-   Current evidence and gaps: [M4 acceptance matrix](../recovery/m4-acceptance-matrix.md);
-   proposed Phase 2 entry eligibility and first M5 slice:
-   [ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md) (Proposed, awaiting ruling).
+   Real dispatch and adapter capability verification (query/replay/confirm-not-dispatched/
+   cancel) remain open; Binding must not drive real dispatch.
+   ADR-0038 (2026-12-30) accepts Phase 2 entry and starts M5-S1; M5-S2/S3 remain planned.
+   Current evidence: [M4 acceptance matrix](../recovery/m4-acceptance-matrix.md) and
+   [ADR-0039](../decisions/0039-session-metadata-checkpoint.md) (M5-S1 Proposed, independent
+   Critic PASS, awaiting acceptance).
    See the [invariant map](invariant-map.md#run-contract-r1-r16) for coverage gaps.
 2. **Kernel extension for project trees.** ADR-0027 lists kernel extension, tree GC, and the
    independent trial as remaining (`docs/decisions/0027-project-mode-and-advise.md:9`). The
@@ -245,7 +247,7 @@ The following record what remains open or is not a decision. Where an ADR has be
 ## How to add a decision
 
 1. Create `docs/decisions/NNNN-slug.md` with the next unused number. The highest present is
-   `0038`; `0016` and `0017` are retired and must not be reused.
+   `0039`; `0016` and `0017` are retired and must not be reused.
 2. Include the status table used by the recent ADRs (status, date, baseline; add
    implementation status when the ADR is a draft that has partial delivery).
 3. State the decision, the alternatives considered, the consequences, and the alternatives
