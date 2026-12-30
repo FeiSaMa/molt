@@ -13,7 +13,8 @@
 - **2026-12-30 ADR-0033 裁决：** 维护者 FeiSaMa 裁决 ADR-0033 Accepted 并冻结最小 Binding v1 语义；实施顺序为 1 保留路径 → 2 裁决 ADR-0033（本轮） → 3 Snapshot 引用生命周期 → 4 Execution Descriptor → 5 Dispatch Intent + 恢复状态机 → 6 真实 Kernel/Harness 闭环。第 3–5 项具备必要保证前，不允许 Binding 驱动真实派发。
 - **2026-12-30 ADR-0034/0035 接受：** 维护者 FeiSaMa 接受 ADR-0034 与 ADR-0035，冻结 Snapshot 引用保护与 Execution Descriptor 最小语义，并明确五项不变量：Descriptor 必须关联唯一且有效的 Binding；同一 Run 不允许静默替换已登记的 Descriptor；版本字符串、可变路径或 `latest` 不能独立证明输入固定；缺失或无法核验的必要输入明确标为 `unavailable`；输入不可用时不得进入真实 Dispatch。下一步为第 5 项 Dispatch Intent 与恢复状态机；派发边界不变，输入不可用不得进入真实 Dispatch。
 - **2026-12-30 ADR-0036/0037 接受：** 维护者接受 ADR-0036（附两项限制：进程内一次性 IntentHandle 不构成跨进程恰好一次执行保证；确定性 dispatch_request_id 不等于外部 Harness 已支持幂等执行）；接受 ADR-0037 有限验证结论。暂停功能扩展，先对整个 `work/m4-run-binding` 分支进行跨切片整体审查。
-- **2026-12-30 PR #176 与 M4 验收矩阵：** `work/m4-run-binding` 已推送为 PR #176，CI run 52767152372 全部 checks 通过（含 native packages 3 个发行版构建/安装检查）；[M4 验收矩阵](recovery/m4-acceptance-matrix.md)已建立（不声明 M4/Phase 2 完成）；[ADR-0038](decisions/0038-phase2-entry-and-m5-slice.md) 为 Proposed，等待维护者裁决 Phase 2 进入资格与首个 M5 切片。Phase 1 DONE 与当前 route 不变。
+- **Phase 2（Agent Platform）为 IN PROGRESS（2026-12-30，ADR-0038）：** 维护者正式启动 Phase 2；执行路线为 M4 补齐剩余不变量与正式验收（PARTIAL，并行追踪，真实派发所需安全与一致性保证在真实执行前解决）→ M5-S1 Session Metadata / Checkpoint（NEXT）→ M5-S2 Deny-first / 三态审批（PLANNED）→ M5-S3 外部执行最小接线（PLANNED）→ Phase 2 完整平台闭环验收（PENDING）；M6/M7 预研独立推进。
+- **2026-12-30 PR #176 与 M4 验收矩阵：** `work/m4-run-binding` 已推送为 PR #176，CI run 52767152372 全部 checks 通过（含 native packages 3 个发行版构建/安装检查）；[M4 验收矩阵](recovery/m4-acceptance-matrix.md)已建立（不声明 M4/Phase 2 完成）；[ADR-0038](decisions/0038-phase2-entry-and-m5-slice.md) 随后由维护者接受并正式启动 Phase 2 / M5-S1。Phase 1 保持 DONE。
 - PR #62 已合并 #42 的 Project 树元数据与 `trees` 索引。此前 post-#81 的试用和 M2 原生生命周期调查见 [Harness 历史记录](operations/harness-adapters.md)；调查不升级正式能力。下文 R01–R04 是绑定旧候选 `3e7d01b` 和 run `45972772110` 的历史执行记录，不代表当前 main 的 CI 或验收结论。
 
 ## 当前候选包边界

@@ -14,7 +14,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
-| Current route | [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md) — M4 first; M6/M7 pre-research in parallel | 2026-12-30 |
+| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 Session Metadata/Checkpoint NEXT; M4 remaining tracked in parallel | 2026-12-30 |
 
 ## Top blockers
 
@@ -47,6 +47,8 @@ verified_at: 2026-12-29
 2026-12-30 — [ADR-0033](../docs/decisions/0033-m4-run-binding-minimal-slice.md) Accepted by maintainer FeiSaMa, freezing minimal Binding v1 semantics; `run-state/` added as a reserved project path. Current order: 1 reserved paths → 2 ADR-0033 ruling → 3 Snapshot live-reference lifecycle → 4 Execution Descriptor → 5 Dispatch Intent + recovery state machine → 6 real Kernel/Harness closure. Binding must not drive real dispatch before items 3–5 guarantees. Phase 1 remains DONE; route unchanged.
 
 2026-12-30 — maintainer FeiSaMa accepted [ADR-0034](../docs/decisions/0034-snapshot-reference-lifecycle.md) and [ADR-0035](../docs/decisions/0035-execution-descriptor.md), freezing minimal Snapshot reference protection and Execution Descriptor semantics with five invariants: Descriptor must associate a unique valid Binding; no silent Descriptor replacement for the same Run; version strings, mutable paths or `latest` cannot alone prove fixed input; missing or unverifiable required inputs are explicitly `unavailable`; unavailable inputs must not enter real Dispatch. Work is now at item 5 (Dispatch Intent + recovery state machine), still to do; the dispatch boundary is unchanged. Phase 1 remains DONE; route state and phase status unchanged.
+
+2026-12-30 — maintainer FeiSaMa accepted [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) and formally started Phase 2 / M5-S1. M5-S1 acceptance is limited to stable session_id create/query, explicit-identity Session Checkpoint, durable idempotent/conflict records, restore without implicit Workspace Snapshot switch, fail-closed missing/corrupt/unverifiable states, tests/contract docs/independent Critic review; no full Session Tree, Memory, model routing or self-built Runtime. Route: M4 remaining invariants/acceptance (PARTIAL, parallel) → M5-S1 NEXT → M5-S2 Deny-first/three-state approval PLANNED → M5-S3 external execution wiring PLANNED → Phase 2 closure PENDING; M6/M7 pre-research independent. Phase 1 remains DONE.
 
 2026-12-30 — items 5 and 6 implemented on `work/m4-run-binding` for maintainer review: [ADR-0036](../docs/decisions/0036-dispatch-intent-recovery.md) (local dispatch intent + conservative recovery, Proposed), [ADR-0037](../docs/decisions/0037-real-closure-verification.md) (real kernel + real OpenCode `debug agents` no-model pinned-read closure, Proposed). Verified ad-hoc 66 tests passed with real `MOLT_KERNEL_BIN` and real `opencode`, ruff clean. No model inference, real dispatch, external side effects or adapter capability verification; `ready` remains false. Phase 1 remains DONE; route state and phase status unchanged.
 
