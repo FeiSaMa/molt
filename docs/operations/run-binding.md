@@ -23,6 +23,12 @@ The read-only Snapshot reference projection and reclaim guard derived from these
 bindings are described in [Snapshot reference protection](run-references.md)
 and [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md) (Proposed).
 
+The separate Execution Descriptor sidecar (`run-state/descriptors.jsonl`,
+`molt.run-descriptor/1`) requires an existing valid binding and links to it
+one-way without changing Binding v1; see
+[Execution Descriptor sidecar](run-descriptors.md) and
+[ADR-0035](../decisions/0035-execution-descriptor.md) (Proposed).
+
 ## Storage and file safety
 
 The workspace must be an absolute existing directory owned by the current user.

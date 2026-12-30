@@ -4,6 +4,8 @@
 
 状态：Proposed 最小切片，见 [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md)（待维护者评审）。它不声明 M4 或 Phase 2 完成，不实现 release、tombstone、删除或 GC。
 
+Execution Descriptor 是独立的 `run-state/descriptors.jsonl` sidecar（不修改绑定记录，也不改变本模块的引用投影），见 [Execution Descriptor sidecar](run-descriptors.md) 与 [ADR-0035](../decisions/0035-execution-descriptor.md)（Proposed）。
+
 ## 引用模型
 
 - 引用完全派生自 `RunBindingStore(workspace, scope=scope).list_bindings()` 返回的有效记录；任何查询都复用其完整链、顺序、scope、权限与文件安全校验。
