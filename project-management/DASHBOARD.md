@@ -44,6 +44,8 @@ verified_at: 2026-12-29
 
 2026-12-30 — [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md) records the next route: Phase 2 mainline starts with M4 Run Binding, M5 minimal slices, permissions/approval/evidence closure; M6/M7 pre-research runs in parallel on real Miyu tasks with `formal=false` boundary.
 
+2026-12-30 — [ADR-0033](../docs/decisions/0033-m4-run-binding-minimal-slice.md) Accepted by maintainer FeiSaMa, freezing minimal Binding v1 semantics; `run-state/` added as a reserved project path. Current order: 1 reserved paths → 2 ADR-0033 ruling → 3 Snapshot live-reference lifecycle → 4 Execution Descriptor → 5 Dispatch Intent + recovery state machine → 6 real Kernel/Harness closure. Binding must not drive real dispatch before items 3–5 guarantees. Phase 1 remains DONE; route unchanged.
+
 ## Evidence index
 
 | Document | Covers |

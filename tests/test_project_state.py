@@ -583,7 +583,7 @@ def test_sidecar_rejects_unknown_temporary_file(edit_project, directory):
     assert _tree(state) == before
 
 
-@pytest.mark.parametrize("path", ["project-state", "project-state/x"])
+@pytest.mark.parametrize("path", ["project-state", "project-state/x", "run-state", "run-state/x"])
 def test_project_rejects_reserved_managed_path(tmp_path, path):
     _, config = _setup(tmp_path, _binary())
     data = json.loads(config.read_bytes()) | {"files": [path]}

@@ -4,6 +4,12 @@
 sidecar for M4 Run–Snapshot binding records. It stores immutable local Run
 bindings under `<workspace>/run-state/bindings.jsonl`.
 
+Status: Accepted minimal slice, [ADR-0033](../decisions/0033-m4-run-binding-minimal-slice.md)
+(maintainer FeiSaMa, 2026-12-30), freezing the minimal Binding v1 semantics.
+Before items 3–5 (Snapshot live-reference lifecycle, Execution Descriptor,
+Dispatch Intent and recovery state machine) provide the necessary guarantees,
+Binding must not drive real dispatch.
+
 This slice implements only the local binding record and its review query. It
 does not implement Run execution, Execution Descriptor, Dispatch Intent, Event
 History, Session/Runtime, or lifecycle recovery. It does not change kernel,
@@ -16,6 +22,7 @@ execution happened, that an executor consumed the bound Snapshot, or that a
 ## Storage and file safety
 
 The workspace must be an absolute existing directory owned by the current user.
+`run-state/` is a reserved project path and must not appear in `project.json` `files`.
 The sidecar directory `run-state/` must be a real directory owned by the current
 user with mode `0700`; the file `bindings.jsonl` must be a regular file owned by
 the current user with mode `0600` and a single link. Symbolic links, hard links,

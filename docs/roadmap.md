@@ -10,6 +10,7 @@
 - **M3：历史记录（独立试用材料就绪，2026-12-29 起不再作为 Phase 1 门槛）。** 合并后基线制品 `molt-harness-submit-recovery-9f19712.tar` 为 3,850,240 bytes，共 339 个成员；289 个普通文件的路径及 SHA-256 与源提交逐一匹配。制品 SHA-256 为 `de9c70dc9c24ed25dea45a55ea131a4965441edf0e8464e5b1d693475c07f1b7`。公开接收者块从相邻 `SHA256SUMS` 读取包名和摘要，不绑定固定源码版本。全新无 checkout、空缓存环境中 Bash 与 Node 均通过；篡改、错误摘要、畸形或多条校验和及不安全成员列表均以 `1` 退出，未解包、构建或运行示例。没有独立参与者或参与者反馈。详见 [M3 当前候选与接收者记录](operations/independent-trial.md)。2026-12-07 已刷新 `ac4eba4` 制品（3,952,640 bytes、355 成员，302/302 blob 匹配，11/11 负向样本拒绝），但其干净空缓存接收者复跑因国际出口不可用而 BLOCKED；`9f19712` 仍是最后完整验证候选，M3 仍为 `ready_for_independent_trial`，参与者字段留空。
 - **2026-12-29 收口：** 独立参与者条件已从 Phase 1 删除；C-1/C-3/C-4/C-5 证据与限制见 [ADR-0031](decisions/0031-phase1-closure-2026-12-29.md)。
 - **2026-12-30 推进路线（ADR-0032）：** 工程主线先做 **M4 Run Binding**，M5 Session/Runtime 采用最小切片，再收口权限/审批/证据与 Phase 2 验收；M6/M7 研究支线并行积累 Miyu 真实任务集、observations 与评价函数实验，预研数据标 `pre-research`/`formal=false`，不冒充正式 M6 验收；正式 M6/M7 仍等 Phase 2 完成与真实 Run 证据。
+- **2026-12-30 ADR-0033 裁决：** 维护者 FeiSaMa 裁决 ADR-0033 Accepted 并冻结最小 Binding v1 语义；实施顺序为 1 保留路径 → 2 裁决 ADR-0033（本轮） → 3 Snapshot 引用生命周期 → 4 Execution Descriptor → 5 Dispatch Intent + 恢复状态机 → 6 真实 Kernel/Harness 闭环。第 3–5 项具备必要保证前，不允许 Binding 驱动真实派发。
 - PR #62 已合并 #42 的 Project 树元数据与 `trees` 索引。此前 post-#81 的试用和 M2 原生生命周期调查见 [Harness 历史记录](operations/harness-adapters.md)；调查不升级正式能力。下文 R01–R04 是绑定旧候选 `3e7d01b` 和 run `45972772110` 的历史执行记录，不代表当前 main 的 CI 或验收结论。
 
 ## 当前候选包边界

@@ -70,8 +70,8 @@ this slice. Tree metadata and indexing cover `begin`, `read-tree`, and `opencode
 ## Storage and validation
 
 Keep the version workspace outside Git and separate from the edit and export
-directories. Project configuration rejects `project-state` and paths below
-it in the managed file list. Only the committed managed file contents enter
+directories. Project configuration rejects `project-state`, `run-state` and paths below
+either as reserved in the managed file list. Only the committed managed file contents enter
 exported trees. The sidecar and its `drafts/` and `blobs/` directories use
 mode `0700`. The audit, tree index, draft metadata and blobs use mode `0600`;
 tree slot `meta.json` also uses mode `0600`. Entries must be

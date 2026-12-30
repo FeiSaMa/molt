@@ -1,10 +1,10 @@
-# ADR-0033：M4 Run–Snapshot 绑定的最小记录切片（Proposed）
+# ADR-0033：M4 Run–Snapshot 绑定的最小记录切片（Accepted）
 
 | 项 | 值 |
 |---|---|
-| 状态 | Proposed（最小切片草案，待维护者评审，未验收） |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-30；最小 Binding v1 语义冻结） |
 | 日期 | 2026-12-30 |
-| 基线 | `189f9bb`（分支 `work/m4-run-binding`） |
+| 基线 | `4fb9ad2`（分支 `work/m4-run-binding`，基于 `189f9bb`） |
 | 关联 | [Run 绑定语义](0029-run-snapshot-binding.md)、[M4 优先路线](0032-m4-first-m6m7-preresearch.md)、[M4 最小 Run Contract](../research/run-contract.md)、[契约测试向量](../research/run-contract-vectors.md)、[Run binding 运维说明](../operations/run-binding.md) |
 
 ## 背景
@@ -44,14 +44,22 @@ ADR-0029 已接受 Run 与 Snapshot 绑定语义（D1–D4），但明确不预�
 - 本地哈希链只能检查所提供记录的内部链接，不能识别整链重写或完整后缀截断；不声称 tamper-proof。
 - 本地绑定不证明执行真实发生、外部副作用或执行端实际消费了该 Snapshot。
 - 不实现跨 workspace 共享 scope、多 scope 混合文件、清理或保留期限；错误 owner 检查已实现但常规非 root 测试不可构造。
-- 本文与 `docs/operations/run-binding.md` 中的人工评审材料获取方式仍待维护者确认。
+- 完整独立复核的评审材料获取方式不在本切片范围，需由后续 M4 契约或独立验证器另行定义。
 
-## 待维护者评审的问题
+## 维护者裁决（2026-12-30）
 
-1. 是否接受本最小切片的字段集合、`scope` 由调用方提供及单 scope 文件约束，还是需要 workspace 作用域派生规则或跨作用域共享规则。
-2. 是否接受 `run-state/bindings.jsonl` 布局、大小上限与失败回滚策略（无既有记录时保留空文件，有并发既有记录时保留既有记录）。
-3. 是否接受 `verify` 的材料参数、原因码与 `PASS`/`FAIL`/`INDETERMINATE` 分支，以及 `execution_authorized`/`execution_proof` 输出字段。
-4. 是否将本切片升格为 Accepted，或在纳入正式 M4 契约时调整字段、API、存储或验证材料。
+维护者 FeiSaMa 于 2026-12-30 裁决，接受本最小切片并冻结为最小 Binding v1 语义：
+
+1. 接受 D2 的字段集合；`scope` 由调用方提供，`run-state/bindings.jsonl` 为单 workspace、单 scope 文件。
+2. 接受 `run-state/bindings.jsonl` 的布局、记录数/字节/行大小上限与失败回滚策略（无既有记录时保留空文件，有并发既有记录时保留既有记录）。
+3. 接受 `verify` 的材料参数、原因码、`PASS`/`FAIL`/`INDETERMINATE` 三值判定，以及始终为 `false` 的 `execution_authorized`/`execution_proof` 字段。
+4. 将 ADR-0033 升格为 Accepted，并冻结最小 Binding v1 语义。
+
+冻结约束：后续 Execution Descriptor、Dispatch Intent、Event History 等必须使用独立 sidecar 文件或新的 format 版本，不得向现有 `molt.run-binding/1` 记录追加字段，不得破坏 v1 读取兼容。
+
+维护者指令约束：在 Snapshot 有效引用与生命周期管理、Execution Descriptor、Dispatch Intent 与恢复状态机（实施顺序第 3–5 项）具备必要保证之前，不允许 Binding 驱动真实派发。
+
+非声明保持不变：本 ADR 不声明 M4 或 Phase 2 完成；`verify` 仍只是调用方材料匹配，不是独立复核。
 
 ## 被否决的备选方案
 
