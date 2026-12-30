@@ -24,7 +24,7 @@ import unicodedata
 from pathlib import Path
 
 from molt.core.hash import canonical_json_bytes, is_sha256_hex, sha256_bytes
-from molt.version_files import validate_paths
+from molt.version_files import MAX_FILE_BYTES, MAX_TREE_BYTES, validate_paths, validate_sizes
 
 SNAPSHOT_CONTENT_DOMAIN = "molt.snapshot-content/1"
 DIGEST_PREFIX = "sha256:"
@@ -119,6 +119,10 @@ def _normalize_files(entries) -> dict[str, dict]:
                 f"snapshot file size must be a non-negative integer: {path}",
             )
         normalized[path] = {"sha256": digest, "size": size}
+    try:
+        validate_sizes([entry["size"] for entry in normalized.values()])
+    except (ValueError, TypeError):
+        raise RunIntegrationError("snapshot files exceed the size limit") from None
     return normalized
 
 
@@ -230,6 +234,8 @@ def _read_regular_digest(name: str, directory_fd: int, relative: str) -> tuple[s
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise RunIntegrationError(f"export entry is not a regular file: {relative}")
+        if info.st_size > MAX_FILE_BYTES:
+            raise RunIntegrationError(f"export file exceeds the size limit: {relative}")
         digest = hashlib.sha256()
         size = 0
         while True:
@@ -239,8 +245,12 @@ def _read_regular_digest(name: str, directory_fd: int, relative: str) -> tuple[s
                 raise RunIntegrationError(f"cannot read export file: {relative}") from None
             if not chunk:
                 break
-            digest.update(chunk)
             size += len(chunk)
+            if size > MAX_FILE_BYTES:
+                raise RunIntegrationError(
+                    f"export file exceeds the size limit: {relative}",
+                )
+            digest.update(chunk)
         try:
             after = os.fstat(fd)
         except OSError:
@@ -258,6 +268,7 @@ def _walk_export(
     directory_fd: int,
     prefix: str,
     found: dict[str, dict],
+    dirs: set[str],
     expected: dict[str, dict],
 ) -> None:
     try:
@@ -274,6 +285,7 @@ def _walk_export(
         if stat.S_ISLNK(info.st_mode):
             raise RunIntegrationError(f"export tree contains a symlink: {relative}")
         if stat.S_ISDIR(info.st_mode):
+            dirs.add(relative)
             try:
                 child_fd = os.open(name, _DIR_FLAGS, dir_fd=directory_fd)
             except OSError:
@@ -286,7 +298,7 @@ def _walk_export(
                     os.stat(name, dir_fd=directory_fd, follow_symlinks=False),
                 ):
                     raise RunIntegrationError(f"export directory changed: {relative}")
-                _walk_export(child_fd, relative, found, expected)
+                _walk_export(child_fd, relative, found, dirs, expected)
             finally:
                 os.close(child_fd)
             continue
@@ -296,6 +308,17 @@ def _walk_export(
         found[relative] = {"sha256": digest, "size": size}
         if len(found) > len(expected):
             raise RunIntegrationError("export tree contains extra files")
+        if sum(entry["size"] for entry in found.values()) > MAX_TREE_BYTES:
+            raise RunIntegrationError("export tree exceeds the size limit")
+
+
+def _expected_directories(expected: dict[str, dict]) -> set[str]:
+    directories: set[str] = set()
+    for path in expected:
+        parts = path.split("/")[:-1]
+        for index in range(1, len(parts) + 1):
+            directories.add("/".join(parts[:index]))
+    return directories
 
 
 def verify_export_tree(material: dict, tree: Path) -> None:
@@ -303,8 +326,9 @@ def verify_export_tree(material: dict, tree: Path) -> None:
 
     The tree root must be a real directory and not a symlink. Symlinks,
     special files and non-regular entries anywhere in the tree are rejected.
-    Relative path sets, tagged SHA-256 digests and file sizes must match the
-    material exactly; missing, extra or tampered entries fail closed.
+    Relative path sets (including directories) tagged SHA-256 digests and
+    file sizes must match the material exactly; missing, extra, empty extra
+    directories or tampered entries fail closed.
     """
     expected = _material_files(material)
     try:
@@ -313,10 +337,23 @@ def verify_export_tree(material: dict, tree: Path) -> None:
     except (OSError, TypeError, ValueError):
         raise RunIntegrationError("export tree must be a real, readable directory") from None
     found: dict[str, dict] = {}
+    dirs: set[str] = set()
     try:
-        _walk_export(directory_fd, "", found, expected)
+        _walk_export(directory_fd, "", found, dirs, expected)
     finally:
         os.close(directory_fd)
+    expected_dirs = _expected_directories(expected)
+    if dirs != expected_dirs:
+        missing_dirs = sorted(expected_dirs - dirs)
+        extra_dirs = sorted(dirs - expected_dirs)
+        detail = []
+        if missing_dirs:
+            detail.append(f"missing_dirs={missing_dirs}")
+        if extra_dirs:
+            detail.append(f"extra_dirs={extra_dirs}")
+        raise RunIntegrationError(
+            "export tree directories do not match snapshot material: " + ", ".join(detail),
+        )
     if found.keys() != expected.keys():
         missing = sorted(expected.keys() - found.keys())
         extra = sorted(found.keys() - expected.keys())

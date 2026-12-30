@@ -11,7 +11,7 @@
 - 编码：每行 canonical JSON（键排序、UTF-8、无多余空格）加 LF。
 - 链：`seq` 从 1 连续；首条 `prev` 为 `null`，后续 `prev` 为前一行含 LF 的 SHA-256 十六进制摘要。
 - 上限：10,000 条、64 MiB 总大小、单行 64 KiB。
-- 锁与写入：写入持有排他非阻塞 `flock`，读取持有共享非阻塞 `flock`；争用抛 `RunBindingBusy`。写入先读取并校验现有完整链再追加，随后 `fsync` 文件与 sidecar 目录；失败截断回滚到追加前实际长度，保留并发写入者已有记录；新建文件失败时保留空 `0600` 文件，不删除名字。
+- 锁与写入：写入持有排他非阻塞 `flock`，读取持有共享非阻塞 `flock`；争用抛 `RunBindingBusy`。写入先读取并校验现有完整链再追加，随后 `fsync` 文件与 sidecar 目录，并从同一 fd 读回完整内容核对等于追加前字节加新行；短写、同步失败或读回不一致均截断回滚到追加前实际长度（读回不一致抛 `RunDescriptorCorrupt`），保留并发写入者已有记录；新建文件失败时保留空 `0600` 文件，不删除名字。跨文件 `BINDING_MISMATCH` 读取最多完整重读 3 次以容忍并发提交，仍不一致才 fail closed。
 - 只读查询：`get`、`list_descriptors`、`evaluate` 严格只读，不创建 `run-state/` 与 `descriptors.jsonl`，不写文件。
 
 ## 记录字段
@@ -49,7 +49,7 @@
 | --- | --- | --- | --- |
 | `local_file` | `source`（文本）、`content_digest`（tagged） | — | 固定；但 `source` 为字面 `latest`/`head` 词元（大小写不敏感，按 `/ : @ ? # & =` 分段）或以 `http://`/`https://`/`ftp://` 开头时 → `unavailable` / `config` / `CONFIG_MUTABLE`（即使带 `content_digest`）。 |
 | `git` | `repository`（文本）、`commit`（7–64 位小写 hex）、`path`（文本） | `content_digest`（tagged） | 固定；`repository` 可为 URL，`commit` 固定内容。 |
-| `external_service` | `service`、`resource`、`version_scope`、`version_id`（均文本） | `content_digest`（tagged）、`version_binding_verified`（布尔） | `version_id` 或 `version_scope` 命中字面 `latest`/`head` 词元或 `http(s)/ftp` URL → `unavailable` / `config` / `CONFIG_MUTABLE`（即使有 `content_digest` 或 `version_binding_verified is True`）；否则有 `content_digest` 或 `version_binding_verified is True` 时固定，其余 `unavailable` / `config` / `CONFIG_VERSION_BINDING_UNVERIFIED`。 |
+| `external_service` | `service`、`resource`、`version_scope`、`version_id`（均文本） | `content_digest`（tagged）、`version_binding_verified`（布尔） | `version_id` 或 `version_scope` 命中字面 `latest`/`head` 词元或 `http(s)/ftp` URL → `unavailable` / `config` / `CONFIG_MUTABLE`（即使有 `content_digest` 或 `version_binding_verified is True`）；否则仅在存在 `content_digest` 时视为固定；`version_binding_verified` 只是调用方声明，不能替代 `content_digest` 或独立核验，无论其 true/false/缺失，无 `content_digest` 一律 `unavailable` / `config` / `CONFIG_VERSION_BINDING_UNVERIFIED`。 |
 | `mutable` | `reference`（文本） | — | 始终 `unavailable` / `config` / `CONFIG_MUTABLE`。 |
 | `unverifiable` | `note`（文本） | — | 始终 `unavailable` / `config` / `CONFIG_UNVERIFIABLE`。 |
 
@@ -128,7 +128,7 @@ result = store.evaluate("run-1")           # 声明输入可用性
 | `config_ref.kind=mutable` | `unavailable` | `config` / `CONFIG_MUTABLE` | record |
 | `local_file.source` 或 `external_service.version_id`/`version_scope` 为字面 `latest`/`head` 词元或 `http(s)/ftp` URL | `unavailable` | `config` / `CONFIG_MUTABLE` | record |
 | `config_ref.kind=unverifiable` | `unavailable` | `config` / `CONFIG_UNVERIFIABLE` | record |
-| `external_service` 无 `content_digest` 且未 `version_binding_verified is True`（且未命中可变引用） | `unavailable` | `config` / `CONFIG_VERSION_BINDING_UNVERIFIED` | record |
+| `external_service` 无 `content_digest`（无论 `version_binding_verified` 为 true/false/缺失，且未命中可变引用） | `unavailable` | `config` / `CONFIG_VERSION_BINDING_UNVERIFIED` | record |
 | `executor=None` | `unavailable` | `executor` / `EXECUTOR_MISSING` | record |
 | `executor.artifact_digest` 缺失或 `null` | `unavailable` | `executor` / `EXECUTOR_ARTIFACT_DIGEST_MISSING` | record |
 | `adapter=None` | `unavailable` | `adapter` / `ADAPTER_MISSING` | record |
@@ -143,15 +143,15 @@ result = store.evaluate("run-1")           # 声明输入可用性
 - 每个 descriptor 必须对应一条已存在的 `molt.run-binding/1` 记录，通过 `binding_record_digest`（binding canonical 行含 LF 的 SHA-256）与 `binding_seq` 单向绑定；绑定 v1 没有逆向指针。
 - 本模块不写 `bindings.jsonl`，不改变 [Run binding](run-binding.md) 的 `bind`/`verify` 语义；也不改变 [Snapshot 引用保护](run-references.md) 的只读投影。删除 binding 或修改 binding 会使已有 descriptor 查询 fail closed（`BINDING_MISMATCH`），但本切片不自动迁移或重绑。
 - Snapshot 引用保护只需 `bindings.jsonl`；descriptor 的存在不会新增或改变 Snapshot 有效引用，也不参与 release/GC。
-- Dispatch Intent 创建要求 descriptor 存在、与 binding 一致且 `evaluate(run_id).input_status == available`，并通过 `descriptor_record_digest`/`descriptor_seq` 单向关联该 descriptor；本模块不写 `descriptors.jsonl`，不改变 `register`/`evaluate` 语义。见 [Dispatch Intent 与恢复状态机](run-intents.md) 与 [ADR-0036](../decisions/0036-dispatch-intent-recovery.md)（Proposed）。
-- 真实 Kernel 输入派生、导出树核验与 Harness pinned read 的只读桥接（含 `descriptor_inputs` 生成 `register` 参数）见 [Run 集成验证](run-integration.md) 与 [ADR-0037](../decisions/0037-real-closure-verification.md)（Proposed）。
+- Dispatch Intent 创建要求 descriptor 存在、与 binding 一致且 `evaluate(run_id).input_status == available`，并通过 `descriptor_record_digest`/`descriptor_seq` 单向关联该 descriptor；本模块不写 `descriptors.jsonl`，不改变 `register`/`evaluate` 语义。见 [Dispatch Intent 与恢复状态机](run-intents.md) 与 [ADR-0036](../decisions/0036-dispatch-intent-recovery.md)（Accepted，2026-12-30）。
+- 真实 Kernel 输入派生、导出树核验与 Harness pinned read 的只读桥接（含 `descriptor_inputs` 生成 `register` 参数）见 [Run 集成验证](run-integration.md) 与 [ADR-0037](../decisions/0037-real-closure-verification.md)（Accepted，有限验证结论，2026-12-30）。
 
 ## 只读、缺失与损坏限制
 
 - `get`/`list_descriptors`/`evaluate` 不创建 `run-state/` 或 `descriptors.jsonl`；空 workspace 上调用返回空/未找到，不产生文件。
 - 整文件删除、整链重写、尾截断以及 binding/descriptor 成对替换在本地**不可检测**；哈希链只检查所提供文件的内部链接与跨文件摘要。需要外部可信检查点才能发现截断/重写。
 - descriptor 文件缺失而 binding 存在时按“尚未登记 descriptor”处理（`get=None`、`evaluate` 为 `DESCRIPTOR_NOT_FOUND`）；descriptor 文件存在但对应 binding 缺失/被改写时 fail closed（`BINDING_MISMATCH`）。
-- 不校验真实 kernel/versioning/CAS/外部配置服务，不验证 `content_digest` 内容真实性；`version_binding_verified` 与 `provenance` 只是调用方声明。真实 Kernel/Harness 校验留待实施顺序第 6 项。
+- 不校验真实 kernel/versioning/CAS/外部配置服务，不验证 `content_digest` 内容真实性；`version_binding_verified` 与 `provenance` 只是调用方声明，`version_binding_verified` 不能替代独立核验或 `content_digest` 单独放行 `available`。真实 Kernel/Harness 校验留待实施顺序第 6 项。
 - 固定性判定按 shape 与字面可变引用检测进行；已识别 `local_file.source` 及 `external_service.version_id`/`version_scope` 中的字面 `latest`/`head` 词元与可变 URL，但仍不校验真实内容/外部服务，也不能识别其它被误声明为固定 shape 的可变引用，需第 6 项的真实 Kernel/Harness 或独立材料核验。
 - 错误 owner 检查已实现，但常规非 root 测试无法构造。
 

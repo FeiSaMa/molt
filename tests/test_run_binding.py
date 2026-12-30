@@ -647,6 +647,38 @@ def test_short_write_rolls_back(tmp_path, monkeypatch):
     assert store.get("run-2") is None
 
 
+def test_append_readback_mismatch_rolls_back(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    _bind(store, "run-1")
+    path = store.bindings_path
+    raw_before = path.read_bytes()
+
+    real_fsync = run_binding._fsync
+    real_read = run_binding._read_fd
+    armed = {"after_sync": False}
+
+    def tracking_fsync(fd):
+        real_fsync(fd)
+        armed["after_sync"] = True
+
+    def truncated_readback(fd, limit):
+        data = real_read(fd, limit)
+        if armed["after_sync"]:
+            return data[:-1]
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_binding, "_fsync", tracking_fsync)
+        patch.setattr(run_binding, "_read_fd", truncated_readback)
+        with pytest.raises(RunBindingCorrupt):
+            _bind(store, "run-2", snapshot=SNAP2, content_digest=CONTENT2)
+
+    assert path.read_bytes() == raw_before
+    assert store.get("run-2") is None
+    record = _bind(store, "run-2", snapshot=SNAP2, content_digest=CONTENT2)
+    assert store.get("run-2") == record
+
+
 def test_failure_rollback(tmp_path, monkeypatch):
     store = _store(tmp_path)
     _bind(store, "run-1")

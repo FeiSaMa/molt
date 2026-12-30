@@ -523,6 +523,12 @@ class RunBindingStore:
                 raise OSError("short append")
             _fsync(fd)
             _fsync(sidecar_fd)
+            expected = raw + line
+            readback = _read_fd(fd, MAX_STATE_BYTES)
+            if readback != expected:
+                raise RunBindingCorrupt(
+                    "run binding append readback does not match the written record",
+                )
             written = True
             return record
         finally:

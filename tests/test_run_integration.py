@@ -3,7 +3,8 @@
 These cases drive a real ``molt-kernel`` process (``MOLT_KERNEL_BIN``) and a
 real project workspace, then exercise the M4 sidecar stores end to end:
 binding -> references -> descriptor -> intent -> send_started -> terminal.
-They never call a model, adapter or external service.
+Real-OpenCode cases run with an isolated temporary HOME/XDG and model-fetch/
+auto-update disabled as environment controls; no model request is intended.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from molt.run_intent import (
     derive_dispatch_request_id,
 )
 from molt.run_reference import SnapshotReferenceManager
+from molt.version_files import MAX_FILE_BYTES
 from molt.versioning import VersionSandbox
 
 pytestmark = pytest.mark.integration
@@ -247,6 +249,7 @@ def test_real_kernel_binding_descriptor_intent_closed_loop(tmp_path):
             ready = intents.evaluate_dispatch_ready(run_id)
             assert ready["ready"] is False
             assert ready["intent_creation_ready"] is True
+            assert verify_kernel_material(sandbox, material_a) == material_a
             creation = intents.create_intent(run_id)
             assert creation.created is True
             assert creation.handle is not None
@@ -380,6 +383,13 @@ def test_integration_fail_closed_on_missing_or_tampered_snapshot(tmp_path):
         {"snapshot": valid_hex, "files": {
             "opencode.json": {"sha256": entry["sha256"], "size": "1"},
         }},
+        {"snapshot": valid_hex, "files": {
+            "opencode.json": {**entry, "size": MAX_FILE_BYTES + 1},
+        }},
+        {"snapshot": valid_hex, "files": {
+            f"file-{index}": {**entry, "size": MAX_FILE_BYTES}
+            for index in range(9)
+        }},
         {"snapshot": valid_hex, "files": {"../escape": entry}},
         {"snapshot": valid_hex, "files": {"/etc/passwd": entry}},
         {"snapshot": valid_hex, "files": {".git/config": entry}},
@@ -428,6 +438,16 @@ def test_integration_fail_closed_on_missing_or_tampered_snapshot(tmp_path):
         (extra / "extra.txt").write_bytes(b"extra\n")
         with pytest.raises(RunIntegrationError):
             verify_export_tree(pure_material, extra)
+
+        extra_dir = _write_tree(root / "extra-dir", files)
+        (extra_dir / "empty").mkdir()
+        with pytest.raises(RunIntegrationError):
+            verify_export_tree(pure_material, extra_dir)
+
+        oversized = _write_tree(root / "oversized", files)
+        (oversized / "opencode.json").write_bytes(b"x" * (MAX_FILE_BYTES + 1))
+        with pytest.raises(RunIntegrationError):
+            verify_export_tree(pure_material, oversized)
 
         link_file = _write_tree(root / "link-file", files)
         (link_file / "extra-link").symlink_to(link_file / "opencode.json")

@@ -1,7 +1,7 @@
 """Application-layer Dispatch Intent and dispatch event sidecar slice.
 
 This module implements the minimal local Dispatch Intent slice for the M4 Run
-contract (ADR-0033/0034/0035 and proposed ADR-0036). It stores two independent
+contract (ADR-0033/0034/0035 and accepted ADR-0036). It stores two independent
 append-only sidecar chains under ``<workspace>/run-state``:
 
 - ``intents.jsonl`` (format ``molt.dispatch-intent/1``) records one immutable
@@ -35,6 +35,7 @@ import fcntl
 import json
 import os
 import stat
+import threading
 import unicodedata
 from contextlib import suppress
 from dataclasses import dataclass
@@ -680,6 +681,7 @@ class DispatchIntentStore:
         # Immutable issuance record per handle: handle -> (run_id, record_digest).
         # Stored separately so tampering with the handle's attributes is detected.
         self._issued_handles: dict[IntentHandle, tuple[str, str]] = {}
+        self._handle_lock = threading.Lock()
 
     @property
     def intents_path(self) -> Path:
@@ -759,8 +761,11 @@ class DispatchIntentStore:
         except RunBindingBusy:
             raise
         except RunDescriptorCorrupt as exc:
-            if REASON_BINDINGS_CORRUPT in str(exc):
+            text = str(exc)
+            if REASON_BINDINGS_CORRUPT in text:
                 raise _StoreIssue(REASON_BINDINGS_CORRUPT) from None
+            if REASON_BINDING_MISMATCH in text:
+                raise _StoreIssue(REASON_BINDING_MISMATCH) from None
             raise _StoreIssue(REASON_DESCRIPTORS_CORRUPT) from None
 
     def _load_intents_events(self) -> tuple[list[dict], list[dict]]:
@@ -790,13 +795,65 @@ class DispatchIntentStore:
         finally:
             os.close(fd)
 
+    def _load_bound_state(
+        self, intents: list[dict],
+    ) -> tuple[list[dict], list[dict]]:
+        """Load bindings/descriptors and validate intents against them.
+
+        The three sidecar files are written independently, so another Run's
+        committed write can be observed across files as a transient mismatch.
+        Retry a bounded number of full reloads for cross-file inconsistency;
+        structural corruption and lock contention fail immediately.
+        """
+        for attempt in range(3):
+            try:
+                bindings = self._load_bindings()
+                descriptors = self._load_descriptors()
+            except _StoreIssue as failure:
+                if failure.reason_code == REASON_BINDING_MISMATCH and attempt < 2:
+                    continue
+                raise
+            try:
+                _validate_intents_against(intents, bindings, descriptors)
+            except RunIntentCorrupt:
+                if attempt < 2:
+                    continue
+                raise
+            return bindings, descriptors
+        raise RunIntentCorrupt("run intent cross-file validation did not converge")
+
+    def _load_intents_events_validated(self) -> tuple[list[dict], list[dict]]:
+        """Load intents/events and validate their order with bounded retries."""
+        for attempt in range(3):
+            intents, events = self._load_intents_events()
+            try:
+                _validate_events_against(events, intents)
+            except RunIntentCorrupt:
+                if attempt < 2:
+                    continue
+                raise
+            return intents, events
+        raise RunIntentCorrupt("run dispatch event validation did not converge")
+
     def _load_strict(self) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
-        bindings = self._load_bindings()
-        descriptors = self._load_descriptors()
-        intents, events = self._load_intents_events()
-        _validate_intents_against(intents, bindings, descriptors)
-        _validate_events_against(events, intents)
-        return bindings, descriptors, intents, events
+        for attempt in range(3):
+            try:
+                bindings = self._load_bindings()
+                descriptors = self._load_descriptors()
+            except _StoreIssue as failure:
+                if failure.reason_code == REASON_BINDING_MISMATCH and attempt < 2:
+                    continue
+                raise
+            intents, events = self._load_intents_events()
+            try:
+                _validate_intents_against(intents, bindings, descriptors)
+                _validate_events_against(events, intents)
+            except RunIntentCorrupt:
+                if attempt < 2:
+                    continue
+                raise
+            return bindings, descriptors, intents, events
+        raise RunIntentCorrupt("run intent cross-file validation did not converge")
 
     def _load_strict_or_raise(self) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
         try:
@@ -1048,87 +1105,113 @@ class DispatchIntentStore:
         intent = None
         run_events: list[dict] = []
         dispatch_request_id = None
-
-        try:
-            intents, events = self._load_intents_events()
-            _validate_events_against(events, intents)
-        except RunBindingBusy:
-            issues.append(_reason("store", REASON_STORE_BUSY))
-            return self._recover_result(
-                run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
-                DISPATCH_STATUS_UNKNOWN, None, None, [], issues,
-            )
-        except RunIntentCorrupt:
-            issues.append(_reason("store", REASON_INTENT_STORE_CORRUPT))
-            return self._recover_result(
-                run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
-                DISPATCH_STATUS_UNKNOWN, None, None, [], issues,
-            )
-
-        intent_record = next(
-            (item for item in intents if item["run_id"] == run_id), None,
-        )
-        if intent_record is not None:
-            intent = dict(intent_record)
-            dispatch_request_id = intent_record["dispatch_request_id"]
-            run_events = [
-                dict(item) for item in events if item["run_id"] == run_id
-            ]
-        terminal = self._find_terminal(run_events, run_id)
-
-        # Load binding and descriptor storage, capturing failure reasons.
         bindings = None
         descriptors = None
-        store_corrupt_reasons: list[str] = []
-        try:
-            bindings = self._load_bindings()
-        except RunBindingBusy:
-            issues.append(_reason("store", REASON_STORE_BUSY))
-            return self._recover_result(
-                run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
-                DISPATCH_STATUS_UNKNOWN, dispatch_request_id, intent, run_events, issues,
-            )
-        except _StoreIssue as failure:
-            store_corrupt_reasons.append(failure.reason_code)
-        if bindings is not None:
+        cross_error = None
+
+        for attempt in range(3):
             try:
-                descriptors = self._load_descriptors()
+                intents, events = self._load_intents_events()
             except RunBindingBusy:
                 issues.append(_reason("store", REASON_STORE_BUSY))
                 return self._recover_result(
                     run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
-                    DISPATCH_STATUS_UNKNOWN, dispatch_request_id, intent, run_events, issues,
+                    DISPATCH_STATUS_UNKNOWN, None, None, [], issues,
+                )
+            except RunIntentCorrupt:
+                issues.append(_reason("store", REASON_INTENT_STORE_CORRUPT))
+                return self._recover_result(
+                    run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
+                    DISPATCH_STATUS_UNKNOWN, None, None, [], issues,
+                )
+            try:
+                _validate_events_against(events, intents)
+            except RunIntentCorrupt:
+                if attempt < 2:
+                    continue
+                issues.append(_reason("store", REASON_INTENT_STORE_CORRUPT))
+                return self._recover_result(
+                    run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
+                    DISPATCH_STATUS_UNKNOWN, None, None, [], issues,
+                )
+
+            intent = None
+            run_events = []
+            dispatch_request_id = None
+            intent_record = next(
+                (item for item in intents if item["run_id"] == run_id), None,
+            )
+            if intent_record is not None:
+                intent = dict(intent_record)
+                dispatch_request_id = intent_record["dispatch_request_id"]
+                run_events = [
+                    dict(item) for item in events if item["run_id"] == run_id
+                ]
+            terminal = self._find_terminal(run_events, run_id)
+
+            # Load binding and descriptor storage, capturing failure reasons.
+            bindings = None
+            descriptors = None
+            store_corrupt_reasons: list[str] = []
+            try:
+                bindings = self._load_bindings()
+            except RunBindingBusy:
+                issues.append(_reason("store", REASON_STORE_BUSY))
+                return self._recover_result(
+                    run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
+                    DISPATCH_STATUS_UNKNOWN, dispatch_request_id, intent,
+                    run_events, issues,
                 )
             except _StoreIssue as failure:
                 store_corrupt_reasons.append(failure.reason_code)
+            if bindings is not None:
+                try:
+                    descriptors = self._load_descriptors()
+                except RunBindingBusy:
+                    issues.append(_reason("store", REASON_STORE_BUSY))
+                    return self._recover_result(
+                        run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
+                        DISPATCH_STATUS_UNKNOWN, dispatch_request_id, intent,
+                        run_events, issues,
+                    )
+                except _StoreIssue as failure:
+                    store_corrupt_reasons.append(failure.reason_code)
 
-        if store_corrupt_reasons:
-            for code in store_corrupt_reasons:
-                issues.append(_reason("store", code))
-            if terminal is not None:
-                return self._recover_result(
-                    run_id, terminal["terminal_status"], INPUT_STATUS_INDETERMINATE,
-                    DISPATCH_STATUS_POSSIBLY_SENT, dispatch_request_id, intent,
-                    run_events, issues,
-                )
-            if intent is not None:
+            if store_corrupt_reasons:
+                if (
+                    attempt < 2
+                    and all(code == REASON_BINDING_MISMATCH for code in store_corrupt_reasons)
+                ):
+                    continue
+                for code in store_corrupt_reasons:
+                    issues.append(_reason("store", code))
+                if terminal is not None:
+                    return self._recover_result(
+                        run_id, terminal["terminal_status"], INPUT_STATUS_INDETERMINATE,
+                        DISPATCH_STATUS_POSSIBLY_SENT, dispatch_request_id, intent,
+                        run_events, issues,
+                    )
+                if intent is not None:
+                    return self._recover_result(
+                        run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
+                        DISPATCH_STATUS_POSSIBLY_SENT, dispatch_request_id, intent,
+                        run_events, issues,
+                    )
                 return self._recover_result(
                     run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
-                    DISPATCH_STATUS_POSSIBLY_SENT, dispatch_request_id, intent,
-                    run_events, issues,
+                    DISPATCH_STATUS_UNKNOWN, None, None, [], issues,
                 )
-            return self._recover_result(
-                run_id, RUN_STATUS_UNKNOWN, INPUT_STATUS_INDETERMINATE,
-                DISPATCH_STATUS_UNKNOWN, None, None, [], issues,
-            )
+
+            assert bindings is not None and descriptors is not None
+            try:
+                _validate_intents_against(intents, bindings, descriptors)
+            except RunIntentCorrupt:
+                if attempt < 2:
+                    continue
+                cross_error = True
+            break
 
         assert bindings is not None and descriptors is not None
-        cross_error = None
-        try:
-            _validate_intents_against(intents, bindings, descriptors)
-        except RunIntentCorrupt:
-            cross_error = True
-
         input_status, eval_issues = self._input_evaluation(run_id)
 
         if cross_error:
@@ -1250,13 +1333,11 @@ class DispatchIntentStore:
             raw = _read_locked_fd(fd, sidecar_fd, INTENTS_NAME)
             intents = _parse_intent_records(raw, self.scope)
             try:
-                bindings = self._load_bindings()
-                descriptors = self._load_descriptors()
+                bindings, descriptors = self._load_bound_state(intents)
             except _StoreIssue as failure:
                 raise RunIntentCorrupt(
                     f"run intent store is corrupt or inconsistent: {failure.reason_code}",
                 ) from None
-            _validate_intents_against(intents, bindings, descriptors)
             events = self._read_records(sidecar_fd, EVENTS_NAME, _parse_event_records)
             _validate_events_against(events, intents)
 
@@ -1325,10 +1406,17 @@ class DispatchIntentStore:
                 raise OSError("short append")
             _fsync(fd)
             _fsync(sidecar_fd)
+            expected = raw + line
+            readback = _read_fd(fd, MAX_STATE_BYTES)
+            if readback != expected:
+                raise RunIntentCorrupt(
+                    "run dispatch intent append readback does not match the written record",
+                )
             written = True
             digest = "sha256:" + sha256_bytes(line)
             handle = IntentHandle(self._token, run_id, digest)
-            self._issued_handles[handle] = (run_id, digest)
+            with self._handle_lock:
+                self._issued_handles[handle] = (run_id, digest)
             return IntentCreation(record=record, handle=handle, created=True)
         finally:
             try:
@@ -1364,43 +1452,50 @@ class DispatchIntentStore:
         without writing an event. A terminal event or an existing
         ``send_started`` for the run raises ``RunIntentConflict``. A consumed
         handle raises ``RunIntentInvalid``. The store never sends a request.
-        """
-        run_id, record_digest = self._validate_handle(handle)
-        try:
-            bindings, descriptors, intents, events = self._load_strict()
-        except _StoreIssue as failure:
-            raise RunIntentCorrupt(
-                f"run intent store is corrupt or inconsistent: {failure.reason_code}",
-            ) from None
-        intent = next((item for item in intents if item["run_id"] == run_id), None)
-        if intent is None:
-            raise RunIntentConflict(f"no dispatch intent exists for run_id {run_id!r}")
-        if _line_digest(intent) != record_digest:
-            raise RunIntentInvalid("IntentHandle does not match the recorded intent")
-        if self._find_terminal(events, run_id) is not None:
-            raise RunIntentConflict(f"run_id {run_id!r} already has a terminal event")
-        if self._find_send_started(events, run_id) is not None:
-            raise RunIntentConflict(f"run_id {run_id!r} already has send_started")
-        binding, descriptor = self._precondition_input_available(run_id)
-        if not _intent_matches_components(intent, binding, descriptor):
-            raise RunIntentCorrupt(
-                "run dispatch intent does not match the current binding and descriptor",
-            )
 
-        workspace_fd = self._open_workspace()
-        try:
-            sidecar = self._open_sidecar(workspace_fd, create=False)
-            if sidecar is None:
-                raise RunIntentCorrupt("run intent sidecar is missing")
-            sidecar_fd = sidecar[0]
+        Handle validation and consumption are serialized in-process so that
+        concurrent threads using the same store and handle can append at most
+        one event; all other callers receive ``RunIntentInvalid``.
+        """
+        with self._handle_lock:
+            run_id, record_digest = self._validate_handle(handle)
             try:
-                return self._mark_send_started_in_sidecar(
-                    sidecar_fd, handle, run_id, record_digest,
+                bindings, descriptors, intents, events = self._load_strict()
+            except _StoreIssue as failure:
+                raise RunIntentCorrupt(
+                    f"run intent store is corrupt or inconsistent: {failure.reason_code}",
+                ) from None
+            intent = next((item for item in intents if item["run_id"] == run_id), None)
+            if intent is None:
+                raise RunIntentConflict(
+                    f"no dispatch intent exists for run_id {run_id!r}",
                 )
+            if _line_digest(intent) != record_digest:
+                raise RunIntentInvalid("IntentHandle does not match the recorded intent")
+            if self._find_terminal(events, run_id) is not None:
+                raise RunIntentConflict(f"run_id {run_id!r} already has a terminal event")
+            if self._find_send_started(events, run_id) is not None:
+                raise RunIntentConflict(f"run_id {run_id!r} already has send_started")
+            binding, descriptor = self._precondition_input_available(run_id)
+            if not _intent_matches_components(intent, binding, descriptor):
+                raise RunIntentCorrupt(
+                    "run dispatch intent does not match the current binding and descriptor",
+                )
+
+            workspace_fd = self._open_workspace()
+            try:
+                sidecar = self._open_sidecar(workspace_fd, create=False)
+                if sidecar is None:
+                    raise RunIntentCorrupt("run intent sidecar is missing")
+                sidecar_fd = sidecar[0]
+                try:
+                    return self._mark_send_started_in_sidecar(
+                        sidecar_fd, handle, run_id, record_digest,
+                    )
+                finally:
+                    os.close(sidecar_fd)
             finally:
-                os.close(sidecar_fd)
-        finally:
-            os.close(workspace_fd)
+                os.close(workspace_fd)
 
     def _mark_send_started_in_sidecar(
         self, sidecar_fd: int, handle: IntentHandle, run_id: str, record_digest: str,
@@ -1420,13 +1515,11 @@ class DispatchIntentStore:
                 raw_events = _read_locked_fd(event_fd, sidecar_fd, EVENTS_NAME)
                 events = _parse_event_records(raw_events, self.scope)
                 try:
-                    bindings = self._load_bindings()
-                    descriptors = self._load_descriptors()
+                    bindings, descriptors = self._load_bound_state(intents)
                 except _StoreIssue as failure:
                     raise RunIntentCorrupt(
                         f"run intent store is corrupt or inconsistent: {failure.reason_code}",
                     ) from None
-                _validate_intents_against(intents, bindings, descriptors)
                 _validate_events_against(events, intents)
                 intent = next(
                     (item for item in intents if item["run_id"] == run_id), None,
@@ -1489,6 +1582,13 @@ class DispatchIntentStore:
                     raise OSError("short append")
                 _fsync(event_fd)
                 _fsync(sidecar_fd)
+                expected = raw_events + line
+                readback = _read_fd(event_fd, MAX_STATE_BYTES)
+                if readback != expected:
+                    raise RunIntentCorrupt(
+                        "run dispatch event append readback does not match "
+                        "the written record",
+                    )
                 written = True
                 handle._consumed = True
                 self._issued_handles.pop(handle, None)
@@ -1509,19 +1609,15 @@ class DispatchIntentStore:
         Intent must exist; ``completed`` requires a preceding ``send_started``
         while ``failed``/``cancelled`` may precede it. Repeating the same
         terminal status is idempotent and returns the original event; a
-        different status raises ``RunIntentConflict``. Input availability is
-        not rechecked: a terminal state is preserved even when input becomes
-        unavailable.
+        different status raises ``RunIntentConflict``. Input availability and
+        current bindings/descriptors are not loaded or rechecked: an already
+        observed terminal state is appended even if binding or descriptor
+        storage later becomes missing, corrupt or inconsistent.
         """
         _validate_run_id(run_id)
         if status not in TERMINAL_STATUSES:
             raise RunIntentInvalid("terminal status must be completed, failed or cancelled")
-        try:
-            bindings, descriptors, intents, events = self._load_strict()
-        except _StoreIssue as failure:
-            raise RunIntentCorrupt(
-                f"run intent store is corrupt or inconsistent: {failure.reason_code}",
-            ) from None
+        intents, events = self._load_intents_events_validated()
         intent = next((item for item in intents if item["run_id"] == run_id), None)
         if intent is None:
             raise RunIntentConflict(
@@ -1570,14 +1666,6 @@ class DispatchIntentStore:
                 _flock(event_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 raw_events = _read_locked_fd(event_fd, sidecar_fd, EVENTS_NAME)
                 events = _parse_event_records(raw_events, self.scope)
-                try:
-                    bindings = self._load_bindings()
-                    descriptors = self._load_descriptors()
-                except _StoreIssue as failure:
-                    raise RunIntentCorrupt(
-                        f"run intent store is corrupt or inconsistent: {failure.reason_code}",
-                    ) from None
-                _validate_intents_against(intents, bindings, descriptors)
                 _validate_events_against(events, intents)
                 intent = next(
                     (item for item in intents if item["run_id"] == run_id), None,
@@ -1628,6 +1716,13 @@ class DispatchIntentStore:
                     raise OSError("short append")
                 _fsync(event_fd)
                 _fsync(sidecar_fd)
+                expected = raw_events + line
+                readback = _read_fd(event_fd, MAX_STATE_BYTES)
+                if readback != expected:
+                    raise RunIntentCorrupt(
+                        "run dispatch event append readback does not match "
+                        "the written record",
+                    )
                 written = True
                 return record
             finally:

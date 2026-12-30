@@ -2,9 +2,9 @@
 
 `molt/run_intent.py` 是 M4 Dispatch Intent 的**独立应用层 sidecar 最小切片**，在 `<workspace>/run-state/` 下维护两份独立哈希链文件：`intents.jsonl` 与 `dispatch-events.jsonl`。它只持久记录“拟派发”意图、最小发送/终态事件，并提供只读就绪评估与保守恢复视图；**本轮不发送任何真实请求、不调用外部 adapter**。它不修改 `bindings.jsonl`、`descriptors.jsonl`、`molt/run_binding.py`、`molt/run_reference.py`、`molt/run_descriptor.py`、冻结 schema、kernel 或 protocol。
 
-状态：Proposed 最小切片，见 [ADR-0036](../decisions/0036-dispatch-intent-recovery.md)（待维护者评审）。它不声明 M4 或 Phase 2 完成，不授权执行或真实派发。
+状态：Accepted 最小切片，见 [ADR-0036](../decisions/0036-dispatch-intent-recovery.md)（维护者 FeiSaMa，2026-12-30）。它不声明 M4 或 Phase 2 完成，不授权执行或真实派发。
 
-真实 Kernel 输入派生与 Harness pinned read 的只读桥接（第 6 项验证切片，不发送请求）见 [Run 集成验证](run-integration.md) 与 [ADR-0037](../decisions/0037-real-closure-verification.md)（Proposed）。
+真实 Kernel 输入派生与 Harness pinned read 的只读桥接（第 6 项验证切片，不发送请求）见 [Run 集成验证](run-integration.md) 与 [ADR-0037](../decisions/0037-real-closure-verification.md)（Accepted，有限验证结论，2026-12-30）。
 
 ## 存储与文件安全
 
@@ -14,7 +14,7 @@
 - 权限：`run-state/` 目录 `0700`、两文件 `0600`，仅当前用户所有，单链接；拒绝 symlink、硬链接、错误 owner/perms/类型与路径替换（`RunIntentCorrupt`）。
 - 编码与链：每行 canonical JSON（键排序、UTF-8、无多余空格）加 LF；各自独立链，`seq` 从 1 连续，首条 `prev` 为 `null`，后续 `prev` 为前一行含 LF 的 SHA-256 十六进制摘要。
 - 上限：各自 10,000 条、64 MiB 总大小、单行 64 KiB（超限 `RunIntentLimit`，读取超限按损坏拒绝）。
-- 锁与写入：写入持有排他非阻塞 `flock`，读取持有共享非阻塞 `flock`，争用抛 `RunBindingBusy`。写入先读取并校验现有完整链再追加，随后 `fsync` 文件与 `run-state/` 目录；失败截断回滚到追加前实际长度，保留并发写入者已有记录；新建文件失败保留空 `0600` 文件。
+- 锁与写入：写入持有排他非阻塞 `flock`，读取持有共享非阻塞 `flock`，争用抛 `RunBindingBusy`。写入先读取并校验现有完整链再追加，随后 `fsync` 文件与 `run-state/` 目录，并从同一 fd 读回完整内容核对等于追加前字节加新行；短写、同步失败或读回不一致均截断回滚到追加前实际长度（读回不一致抛 `RunIntentCorrupt`），保留并发写入者已有记录；新建文件失败保留空 `0600` 文件。跨文件校验瞬态不一致最多完整重试 3 次，仍不一致才报损坏。
 - 只读查询：`get_intent`、`list_intents`、`evaluate_dispatch_ready`、`recover`/`status` 严格只读，不创建 `run-state/` 或任何文件、不改写记录。
 
 ## 记录字段
@@ -94,8 +94,8 @@ same = store.status("run-1")                # 等价别名
 
 - 构造：`workspace` 必须绝对路径，`scope` 必须 `sha256:<64hex>`，`provenance` 非空文本；非法抛 `RunIntentInvalid`。
 - `create_intent(run_id) -> IntentCreation`：先只读验证 binding/descriptor 存在且一致、`SnapshotReferenceManager` 投影 `referenced` 且包含该 run、descriptor `evaluate(run_id).input_status == available`；任一不满足抛 `RunIntentNotReady` 且不创建/追加 sidecar。新创建返回 `IntentCreation(record, handle, created=True)`；同 run 同内容重复创建幂等返回原记录、`handle=None`、`created=False`；同 run 已有 intent 但与当前 binding/descriptor 不一致或损坏按 fail closed 抛 `RunIntentCorrupt`，已有终态等状态冲突抛 `RunIntentConflict`。并发同 run 最多一条 intent，另一方可抛 `RunBindingBusy` 或读到既有记录。
-- `get_intent(run_id)` / `list_intents()`：校验 binding → descriptor → intents → events 完整链与关联；损坏/不匹配抛 `RunIntentCorrupt`，锁忙抛 `RunBindingBusy`，不返回部分。
-- `mark_send_started(handle) -> dict`：只接受本 store 实例新创建且未消耗的 `IntentHandle`。签发时保存不可变 `(run_id, record_digest)` 映射，校验时核对句柄字段与签发值完全一致；字段被篡改（如改成另一已存在 intent 的 `run_id`/摘要）也抛 `RunIntentInvalid`。伪造、`None`、旧 store、重复使用均抛 `RunIntentInvalid`（重复使用固定为拒绝，不幂等返回原事件）。追加前重新验证 binding/descriptor/引用/`input_status=available` 及与原 intent 一致性；不满足拒绝且不写事件。已有终态或已有 `send_started` 抛 `RunIntentConflict`。成功追加后消耗句柄并清理签发映射。
+- `get_intent(run_id)` / `list_intents()`：校验 binding → descriptor → intents → events 完整链与关联；跨文件校验遇到并发提交造成的瞬态不一致时最多完整重读 3 次，仍不一致才抛 `RunIntentCorrupt`，结构损坏立即失败，锁忙抛 `RunBindingBusy`，不返回部分。
+- `mark_send_started(handle) -> dict`：只接受本 store 实例新创建且未消耗的 `IntentHandle`。签发时保存不可变 `(run_id, record_digest)` 映射，校验时核对句柄字段与签发值完全一致；字段被篡改（如改成另一已存在 intent 的 `run_id`/摘要）也抛 `RunIntentInvalid`。伪造、`None`、旧 store、重复使用均抛 `RunIntentInvalid`（重复使用固定为拒绝，不幂等返回原事件）。追加前重新验证 binding/descriptor/引用/`input_status=available` 及与原 intent 一致性；不满足拒绝且不写事件。已有终态或已有 `send_started` 抛 `RunIntentConflict`。成功追加后消耗句柄并清理签发映射。同一 store 多线程并发使用同一 handle 时，进程内锁串行化校验与消耗，至多一个成功追加事件，其余 `RunIntentInvalid`。
 - `record_terminal(run_id, status) -> dict`：`status ∈ {completed, failed, cancelled}`；必须已有 intent；`completed` 需已有 `send_started`；`failed`/`cancelled` 可在发送前；同状态重复幂等返回原事件，不同状态冲突。**不要求 input 仍 available**。
 - `evaluate_dispatch_ready(run_id) -> dict`：只读；返回 `run_id, ready, intent_creation_ready, reasons, input_status, intent_exists, terminal_status, dispatch_authorized=False, execution_proof=False`。**`ready` 在本切片始终为 `False`**（真实派发未授权、无 adapter 能力，`reasons` 始终含 `{"category":"dispatch","reason_code":"DISPATCH_NOT_AUTHORIZED"}`）；`intent_creation_ready=True` 仅表示本地允许创建首个 Intent 的前置条件满足：无 intent、binding/descriptor/引用一致且 `input_status=available`，其余情况 `intent_creation_ready=False` 并给出 `reasons`（`{"category","reason_code"}`）。`reasons` 按 `(category, reason_code)` 稳定去重。始终 `dispatch_authorized=False`、`execution_proof=False`。
 
@@ -146,7 +146,7 @@ same = store.status("run-1")                # 等价别名
 
 - 创建 intent 前必须存在当前有效的 `molt.run-binding/1` 记录与 `molt.run-descriptor/1` 记录，且 descriptor 与 binding 一致、`evaluate(run_id).input_status == available`。
 - 创建 intent 前必须通过 [Snapshot 引用保护](run-references.md) 确认该 binding 的 Snapshot 处于 `referenced` 且包含该 run；引用投影完全由 binding 派生，不新增引用账本。
-- intent 通过 `binding_record_digest`/`binding_seq` 与 `descriptor_record_digest`/`descriptor_seq` 单向关联到具体不可变记录；不向 Binding v1 或 Descriptor 追加逆向字段。删除或篡改 binding/descriptor 会使既有 intent 读取 fail closed（终态 `recover` 仍保留终态与原 id，但 `input_status` 报告不可用/未决）。
+- intent 通过 `binding_record_digest`/`binding_seq` 与 `descriptor_record_digest`/`descriptor_seq` 单向关联到具体不可变记录；不向 Binding v1 或 Descriptor 追加逆向字段。删除或篡改 binding/descriptor 会使既有 intent 读取 fail closed（终态 `recover` 仍保留终态与原 id，但 `input_status` 报告不可用/未决）。`record_terminal` 只依赖 intents/events 链与合法顺序，不加载或要求当前 binding/descriptor 有效，因此 binding/descriptor 之后缺失、损坏或不匹配时仍可追加已观察终态并保留原 `dispatch_request_id`。
 - 本模块不写 `bindings.jsonl`/`descriptors.jsonl`，不改变 [Run binding](run-binding.md) 的 `bind`/`verify` 与 [Execution Descriptor](run-descriptors.md) 的 `register`/`evaluate` 语义。
 
 ## 示例

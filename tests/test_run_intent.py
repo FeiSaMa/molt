@@ -5,6 +5,7 @@ import json
 import os
 import pickle
 import stat
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -44,6 +45,7 @@ from molt.run_intent import (
     INTENT_FORMAT,
     INTENT_KIND,
     INTENTS_NAME,
+    REASON_BINDING_MISMATCH,
     REASON_BINDING_NOT_FOUND,
     REASON_BINDINGS_CORRUPT,
     REASON_DESCRIPTOR_NOT_FOUND,
@@ -992,6 +994,296 @@ def test_resource_limits_and_failure_rollback(tmp_path, monkeypatch):
 
     event = store.mark_send_started(creation.handle)
     assert event["seq"] == 1
+
+
+def test_append_readback_mismatch_rolls_back(tmp_path, monkeypatch):
+    workspace = tmp_path / "intent"
+    workspace.mkdir()
+    _ready(workspace, "run-1")
+    store = _store(workspace)
+    real_fsync = run_intent._fsync
+    real_read = run_intent._read_fd
+    armed = {"after_sync": False}
+
+    def tracking_fsync(fd):
+        real_fsync(fd)
+        armed["after_sync"] = True
+
+    def truncated_readback(fd, limit):
+        data = real_read(fd, limit)
+        if armed["after_sync"]:
+            return data[:-1]
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_intent, "_fsync", tracking_fsync)
+        patch.setattr(run_intent, "_read_fd", truncated_readback)
+        with pytest.raises(RunIntentCorrupt):
+            store.create_intent("run-1")
+
+    assert store.intents_path.read_bytes() == b""
+    assert store.get_intent("run-1") is None
+    armed["after_sync"] = False
+    creation = store.create_intent("run-1")
+    assert creation.created is True
+    assert store.get_intent("run-1") == creation.record
+
+    armed["after_sync"] = False
+    with monkeypatch.context() as patch:
+        patch.setattr(run_intent, "_fsync", tracking_fsync)
+        patch.setattr(run_intent, "_read_fd", truncated_readback)
+        with pytest.raises(RunIntentCorrupt):
+            store.mark_send_started(creation.handle)
+    assert store.events_path.read_bytes() == b""
+    assert store.recover("run-1")["events"] == []
+    armed["after_sync"] = False
+    event = store.mark_send_started(creation.handle)
+    assert event["event"] == EVENT_SEND_STARTED
+    assert store.events_path.read_bytes().count(b"\n") == 1
+
+    armed["after_sync"] = False
+    with monkeypatch.context() as patch:
+        patch.setattr(run_intent, "_fsync", tracking_fsync)
+        patch.setattr(run_intent, "_read_fd", truncated_readback)
+        with pytest.raises(RunIntentCorrupt):
+            store.record_terminal("run-1", "completed")
+    assert store.events_path.read_bytes().count(b"\n") == 1
+    assert store.recover("run-1")["run_status"] == RUN_STATUS_UNKNOWN
+    armed["after_sync"] = False
+    terminal = store.record_terminal("run-1", "completed")
+    assert terminal["terminal_status"] == "completed"
+    assert store.events_path.read_bytes().count(b"\n") == 2
+
+
+def test_concurrent_same_handle_allows_one_send_started(tmp_path):
+    _ready(tmp_path, "run-1")
+    store = _store(tmp_path)
+    handle = store.create_intent("run-1").handle
+    assert handle is not None
+    barrier = threading.Barrier(6)
+    outcomes = [None] * 6
+
+    def worker(index):
+        barrier.wait()
+        try:
+            outcomes[index] = ("ok", store.mark_send_started(handle))
+        except RunIntentInvalid:
+            outcomes[index] = ("invalid", None)
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+            outcomes[index] = ("error", exc)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(worker, range(6)))
+    successful = [record for kind, record in outcomes if kind == "ok"]
+    invalid = [kind for kind, _ in outcomes if kind == "invalid"]
+    assert len(successful) == 1
+    assert successful[0]["event"] == EVENT_SEND_STARTED
+    assert len(invalid) == 5
+    assert store.events_path.read_bytes().count(b"\n") == 1
+
+
+def test_load_strict_retries_transient_cross_file_mismatch(tmp_path, monkeypatch):
+    _ready(tmp_path, "run-1")
+    store = _store(tmp_path)
+    creation = store.create_intent("run-1")
+    real_bindings = store._load_bindings
+    calls = []
+
+    def stale_first():
+        calls.append(1)
+        if len(calls) == 1:
+            return []
+        return real_bindings()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_bindings", stale_first)
+        assert store.get_intent("run-1") == creation.record
+    assert len(calls) == 2
+
+    calls.clear()
+
+    def always_stale():
+        calls.append(1)
+        return []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_bindings", always_stale)
+        with pytest.raises(RunIntentCorrupt):
+            store.get_intent("run-1")
+    assert len(calls) == 3
+
+    real_events = store._load_intents_events
+    event_calls = []
+
+    def stale_events_first():
+        event_calls.append(1)
+        intents, events = real_events()
+        if len(event_calls) == 1:
+            return [], events
+        return intents, events
+
+    store.mark_send_started(creation.handle)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_intents_events", stale_events_first)
+        assert store.get_intent("run-1") == creation.record
+    assert len(event_calls) == 2
+
+    event_calls.clear()
+
+    def always_missing_intents():
+        event_calls.append(1)
+        _, events = real_events()
+        return [], events
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_intents_events", always_missing_intents)
+        with pytest.raises(RunIntentCorrupt):
+            store.get_intent("run-1")
+    assert len(event_calls) == 3
+
+
+def test_recover_retries_transient_cross_file_mismatch(tmp_path, monkeypatch):
+    _ready(tmp_path, "run-1")
+    store = _store(tmp_path)
+    creation = store.create_intent("run-1")
+    real_bindings = store._load_bindings
+    calls = []
+
+    def stale_first():
+        calls.append(1)
+        if len(calls) == 1:
+            return []
+        return real_bindings()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_bindings", stale_first)
+        view = store.recover("run-1")
+    assert len(calls) == 2
+    assert view["run_status"] == RUN_STATUS_UNKNOWN
+    assert view["dispatch_status"] == DISPATCH_STATUS_POSSIBLY_SENT
+    assert view["dispatch_request_id"] == creation.record["dispatch_request_id"]
+    assert not any(
+        issue["reason_code"] == REASON_BINDING_MISMATCH for issue in view["issues"]
+    )
+
+    calls.clear()
+
+    def always_stale():
+        calls.append(1)
+        return []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_bindings", always_stale)
+        view = store.recover("run-1")
+    assert len(calls) == 3
+    assert view["dispatch_status"] == DISPATCH_STATUS_POSSIBLY_SENT
+    assert view["dispatch_request_id"] == creation.record["dispatch_request_id"]
+    assert any(
+        issue["reason_code"] == REASON_BINDING_MISMATCH for issue in view["issues"]
+    )
+
+
+def test_observations_retry_concurrent_other_run_commit(tmp_path, monkeypatch):
+    _ready(tmp_path, "run-1")
+    store = _store(tmp_path)
+    creation = store.create_intent("run-1")
+    real_descriptors = store._load_descriptors
+    calls = []
+
+    def inject_concurrent_run():
+        calls.append(1)
+        if len(calls) == 1:
+            _ready(tmp_path, "run-2", snapshot=SNAP2, generation=2, content_digest=CONTENT2)
+            _store(tmp_path).create_intent("run-2")
+        return real_descriptors()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_descriptors", inject_concurrent_run)
+        assert store.get_intent("run-1") == creation.record
+        intents = store.list_intents()
+    assert [item["run_id"] for item in intents] == ["run-1", "run-2"]
+    assert len(calls) >= 2
+
+    workspace = tmp_path / "recover"
+    workspace.mkdir()
+    _ready(workspace, "run-1")
+    recovery_store = _store(workspace)
+    recovery_creation = recovery_store.create_intent("run-1")
+    stale_bindings = recovery_store._load_bindings()
+    _ready(workspace, "run-2", snapshot=SNAP2, generation=2, content_digest=CONTENT2)
+    _store(workspace).create_intent("run-2")
+    real_recover_bindings = recovery_store._load_bindings
+    recover_calls = []
+
+    def stale_bindings_first():
+        recover_calls.append(1)
+        if len(recover_calls) == 1:
+            return stale_bindings
+        return real_recover_bindings()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recovery_store, "_load_bindings", stale_bindings_first)
+        view = recovery_store.recover("run-1")
+    assert len(recover_calls) == 2
+    assert view["dispatch_status"] == DISPATCH_STATUS_POSSIBLY_SENT
+    assert view["dispatch_request_id"] == recovery_creation.record["dispatch_request_id"]
+    assert not any(
+        issue["reason_code"] == REASON_BINDING_MISMATCH for issue in view["issues"]
+    )
+
+
+def test_record_terminal_independent_of_binding_and_descriptor(tmp_path):
+    scenarios = (
+        "bindings-corrupt",
+        "bindings-truncated",
+        "bindings-deleted",
+        "bindings-chmod",
+        "descriptors-corrupt",
+        "descriptors-truncated",
+        "descriptors-deleted",
+        "descriptors-chmod",
+    )
+    for name in scenarios:
+        workspace = tmp_path / name
+        workspace.mkdir()
+        _ready(workspace, "run-1")
+        store = _store(workspace)
+        creation = store.create_intent("run-1")
+        store.mark_send_started(creation.handle)
+        request_id = creation.record["dispatch_request_id"]
+        bindings_path = workspace / STATE_NAME / BINDINGS_NAME
+        descriptors_path = workspace / STATE_NAME / DESCRIPTORS_NAME
+        target = bindings_path if name.startswith("bindings") else descriptors_path
+        if name.endswith("corrupt"):
+            target.write_bytes(b"corrupt\n")
+            target.chmod(0o600)
+        elif name.endswith("truncated"):
+            target.write_bytes(target.read_bytes()[:-1])
+            target.chmod(0o600)
+        elif name.endswith("deleted"):
+            target.unlink()
+        else:
+            target.chmod(0o644)
+
+        terminal = _store(workspace).record_terminal("run-1", "completed")
+        assert terminal["event"] == EVENT_TERMINAL_RECORDED, name
+        assert terminal["terminal_status"] == "completed", name
+        events_raw = (workspace / STATE_NAME / EVENTS_NAME).read_bytes()
+        assert events_raw.count(b"\n") == 2, name
+        assert _store(workspace).record_terminal("run-1", "completed") == terminal, name
+        assert (workspace / STATE_NAME / EVENTS_NAME).read_bytes() == events_raw, name
+        with pytest.raises(RunIntentConflict):
+            _store(workspace).record_terminal("run-1", "failed")
+
+        view = _store(workspace).recover("run-1")
+        assert view["run_status"] == "completed", name
+        assert view["dispatch_status"] == DISPATCH_STATUS_POSSIBLY_SENT, name
+        assert view["dispatch_request_id"] == request_id, name
+        assert view["intent"] == creation.record, name
+        if name == "descriptors-deleted":
+            assert view["input_status"] == INPUT_STATUS_UNAVAILABLE, name
+        else:
+            assert view["input_status"] == INPUT_STATUS_INDETERMINATE, name
 
 
 def test_exception_hierarchy_and_api_surface(tmp_path):

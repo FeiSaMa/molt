@@ -2,7 +2,7 @@
 
 `molt/run_integration.py` 是 M4 Run sidecar 与**真实 Kernel / 真实 Harness**之间的**纯只读桥接模块**，用于验证完整闭环：真实 `molt-kernel` 的 Snapshot material 派生、Run Binding / 引用投影 / Execution Descriptor / Dispatch Intent / 事件的真实串联，以及真实 `opencode debug agents` 对 pinned tree 的无模型读取。
 
-状态：Proposed 验证/桥接切片，见 [ADR-0037](../decisions/0037-real-closure-verification.md)（待维护者评审）。它不声明 M4 或 Phase 2 完成，不授权执行或真实派发。
+状态：Accepted 验证/桥接切片（有限验证结论），见 [ADR-0037](../decisions/0037-real-closure-verification.md)（维护者 FeiSaMa，2026-12-30）。它不声明 M4 或 Phase 2 完成，不授权执行或真实派发。
 
 本模块不持久化任何 M4/kernel 状态记录、不自行创建或写入状态文件、不调用 adapter、不发送请求、不新增公开 CLI，也不导入 `kernel_client`、`versioning` 或 `adapters`（`export_verified_tree` 仅按调用方指定的父目录物化只读导出树）；调用方只需传入暴露 `show` / `export_tree` 的对象。所有错误统一为 `RunIntegrationError`（`ValueError` 子类）。
 
@@ -13,9 +13,9 @@
 | `normalize_snapshot(snapshot) -> str` | 接受裸 64 位小写 hex 或 `sha256:<64hex>`，返回 `sha256:<64hex>`；拒绝 `latest`、`active`、`HEAD`、分支名、空串、非确定性/非法 hex。 |
 | `bare_snapshot(snapshot) -> str` | 返回裸 64 位小写 hex。 |
 | `scope_from_status(status) -> str` | 取 `status["state_id"]`，要求其已经是 `sha256:<64hex>` 并**原样返回**（不再次哈希，也不把裸 hex 转 tagged）。 |
-| `derive_snapshot_material(show, generation) -> dict` | 校验 `generation` 为正整数（拒绝 bool）、`show.snapshot` 为确定性摘要、`show.files` 为受管文件 dict；逐路径校验安全路径、entry 精确键 `{"sha256","size"}`、tagged 摘要与非负 int size；返回 `{"snapshot","generation","content_digest","files"}`。无 `files` 的 echo 快照被拒绝。 |
+| `derive_snapshot_material(show, generation) -> dict` | 校验 `generation` 为正整数（拒绝 bool）、`show.snapshot` 为确定性摘要、`show.files` 为受管文件 dict；逐路径校验安全路径、entry 精确键 `{"sha256","size"}`、tagged 摘要与非负 int size，并按 `molt.version_files.validate_sizes` 限制单文件与总声明大小；返回 `{"snapshot","generation","content_digest","files"}`。无 `files` 的 echo 快照被拒绝。 |
 | `verify_binding_matches_material(binding, material) -> None` | 要求 binding 的 `snapshot`/`generation`/`content_digest` 与 material 类型和值完全一致，否则抛错。 |
-| `verify_export_tree(material, tree) -> None` | 导出根必须是真实目录且非 symlink；拒绝文件/目录 symlink 与特殊文件，只允许普通文件；精确比较路径集合、每个文件的 `sha256:` 摘要与 size；缺/多/篡改均失败。 |
+| `verify_export_tree(material, tree) -> None` | 导出根必须是真实目录且非 symlink；拒绝文件/目录 symlink 与特殊文件，只允许普通文件；按路径集合严格比较文件与目录（含拒绝额外空目录）、每个文件的 `sha256:` 摘要与 size；读取文件受单文件/总大小上限约束；缺/多/篡改/超限均失败。 |
 | `read_kernel_material(sandbox, snapshot, generation) -> dict` | 调用 `sandbox.show(bare_snapshot(snapshot))` 并用 `derive_snapshot_material` 返回 material。 |
 | `verify_kernel_material(sandbox, material) -> dict` | 重新 `sandbox.show(bare_snapshot(material["snapshot"]))`，以 `material["generation"]` 重新派生；仅当 `snapshot`/`generation`/`content_digest`/`files` 全部与传入 material 一致时返回新 material，否则失败。 |
 | `export_verified_tree(sandbox, material, parent) -> Path` | 调用 `sandbox.export_tree(parent, snapshot=<bare>)`，校验 `export["snapshot"]` 与 bare 匹配、`tree` 存在，调用 `verify_export_tree` 后返回 tree `Path`。 |
@@ -124,7 +124,7 @@ intents.record_terminal(run_id, "completed")
 
 ## 限制
 
-- **不调用模型**，不做推理；不发送真实派发请求，不产生外部副作用，不调用 adapter 发送路径。
+- **不调用模型**，不做推理；不发送真实派发请求，不产生外部副作用，不调用 adapter 发送路径。真实 OpenCode 用例通过临时 HOME/`XDG_*` 目录并设置 `OPENCODE_DISABLE_AUTOUPDATE=true`、`OPENCODE_DISABLE_MODELS_FETCH=true` 作为环境控制，禁用自动更新与模型拉取；这是环境隔离措施，不是“零网络流量”的独立证明。
 - **不验证 adapter 能力**：`query_by_request_id`、`idempotent_replay`、`confirm_not_dispatched`、`cancel` 与能力验证仍留待后续授权；`evaluate_dispatch_ready.ready` 保持 `False`。
 - **`generation` 来源限制**：`VersionSandbox.show` 不包含 generation；`verify_kernel_material` 只能用调用方提供的 generation 重新派生并核对 material 字段，无法凭 `show` 独立证明该 Snapshot 首次提交时的 generation。提交事实/generation 仍以 kernel 提交回执及 kernel 日志证据为准。
 - `content_digest` 验证的是 kernel `show` 清单与绑定/描述符/导出树的一致性，不构成外部可信检查点或独立第三方复核；本地哈希链的整链重写、整文件删除、尾截断限制不变。

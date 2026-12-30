@@ -19,11 +19,15 @@ digest is reported as ``unavailable``. ``config_ref`` entries marked
 ``mutable``, and ``local_file`` sources or ``external_service`` version
 references that look like literal ``latest``/``head`` tokens or mutable
 ``http(s)/ftp`` URLs, are reported as ``CONFIG_MUTABLE`` even when a
-``content_digest`` is present. These checks are lexical only: this slice does
-not query the real kernel or any external service, does not verify declared
-content, and does not implement Dispatch Intent, dispatch, recovery, lifecycle
-states, reference release or garbage collection. It never authorizes execution
-or dispatch.
+``content_digest`` is present. An ``external_service`` reference is fixed only
+when it has a tagged ``content_digest``: ``version_binding_verified`` is a
+caller declaration and cannot substitute for a digest or independent
+verification, so a missing digest is always
+``CONFIG_VERSION_BINDING_UNVERIFIED`` regardless of that boolean. These checks
+are lexical only: this slice does not query the real kernel or any external
+service, does not verify declared content, and does not implement Dispatch
+Intent, dispatch, recovery, lifecycle states, reference release or garbage
+collection. It never authorizes execution or dispatch.
 """
 
 from __future__ import annotations
@@ -316,7 +320,7 @@ def _validate_provider(value):
 
 
 def _is_mutable_reference(text: str) -> bool:
-    lowered = text.lower()
+    lowered = text.strip().lower()
     if lowered.startswith(("http://", "https://", "ftp://")):
         return True
     normalized = lowered
@@ -442,10 +446,7 @@ def _descriptor_issues(record: dict) -> list[dict]:
             or _is_mutable_reference(config["version_scope"])
         ):
             issues.append({"category": "config", "reason_code": REASON_CONFIG_MUTABLE})
-        elif (
-            "content_digest" not in config
-            and config.get("version_binding_verified") is not True
-        ):
+        elif "content_digest" not in config:
             issues.append({
                 "category": "config",
                 "reason_code": REASON_CONFIG_VERSION_BINDING_UNVERIFIED,
@@ -707,6 +708,16 @@ class ExecutionDescriptorStore:
         except RunBindingCorrupt:
             raise _StoreFailure(REASON_BINDINGS_CORRUPT) from None
 
+    def _load_bindings_or_raise(self) -> list[dict]:
+        try:
+            return self._load_bindings()
+        except _StoreFailure as failure:
+            if failure.reason_code == REASON_STORE_BUSY:
+                raise RunBindingBusy("run descriptor store is busy") from None
+            raise RunDescriptorCorrupt(
+                f"run descriptor binding store is corrupt: {failure.reason_code}",
+            ) from None
+
     def _load_descriptor_records(self) -> list[dict]:
         workspace_fd = self._open_workspace()
         try:
@@ -751,19 +762,31 @@ class ExecutionDescriptorStore:
             os.close(fd)
 
     def _load_validated(self) -> list[dict]:
-        bindings = self._load_bindings()
-        try:
-            records = self._load_descriptor_records()
-        except RunBindingBusy:
-            raise _StoreFailure(REASON_STORE_BUSY) from None
-        except RunDescriptorCorrupt:
-            raise _StoreFailure(REASON_DESCRIPTORS_CORRUPT) from None
-        by_run = {binding["run_id"]: binding for binding in bindings}
-        for record in records:
-            binding = by_run.get(record["run_id"])
-            if binding is None or not _matches_binding(record, binding):
+        # Bindings and descriptors are separate sidecar files without a shared
+        # lock, so a concurrent committed run can be read as a torn pair. Retry
+        # the full reload a bounded number of times on transient cross-file
+        # BINDING_MISMATCH; structural corruption and lock contention fail
+        # immediately as before.
+        for attempt in range(3):
+            bindings = self._load_bindings()
+            try:
+                records = self._load_descriptor_records()
+            except RunBindingBusy:
+                raise _StoreFailure(REASON_STORE_BUSY) from None
+            except RunDescriptorCorrupt:
+                raise _StoreFailure(REASON_DESCRIPTORS_CORRUPT) from None
+            by_run = {binding["run_id"]: binding for binding in bindings}
+            mismatch = False
+            for record in records:
+                binding = by_run.get(record["run_id"])
+                if binding is None or not _matches_binding(record, binding):
+                    mismatch = True
+                    break
+            if not mismatch:
+                return records
+            if attempt == 2:
                 raise _StoreFailure(REASON_BINDING_MISMATCH)
-        return records
+        raise _StoreFailure(REASON_BINDING_MISMATCH)
 
     def _load_or_raise(self) -> list[dict]:
         try:
@@ -778,8 +801,7 @@ class ExecutionDescriptorStore:
     def _register_in_sidecar(
         self,
         sidecar_fd: int,
-        binding: dict,
-        bindings_by_run: dict[str, dict],
+        run_id: str,
         *,
         config_ref,
         executor,
@@ -787,7 +809,6 @@ class ExecutionDescriptorStore:
         model,
         provider,
     ) -> dict:
-        run_id = binding["run_id"]
         fd, created = _open_descriptors_write(sidecar_fd)
         written = False
         start: int | None = None
@@ -800,6 +821,16 @@ class ExecutionDescriptorStore:
             if not _check_regular(info):
                 raise RunDescriptorCorrupt("run descriptor file is unsafe")
             _check_name(sidecar_fd, DESCRIPTORS_NAME, fd)
+            # Re-read bindings under the descriptor exclusive lock so that a
+            # concurrent committed run cannot be validated against a stale
+            # lock-outside binding snapshot.
+            bindings = self._load_bindings_or_raise()
+            bindings_by_run = {item["run_id"]: item for item in bindings}
+            binding = bindings_by_run.get(run_id)
+            if binding is None:
+                raise RunDescriptorConflict(
+                    f"cannot register a descriptor without a run binding for run_id {run_id!r}",
+                )
             raw = _read_fd(fd, MAX_STATE_BYTES)
             records = _parse_descriptor_records(raw, self.scope)
             for record in records:
@@ -851,6 +882,12 @@ class ExecutionDescriptorStore:
                 raise OSError("short append")
             _fsync(fd)
             _fsync(sidecar_fd)
+            expected = raw + line
+            readback = _read_fd(fd, MAX_STATE_BYTES)
+            if readback != expected:
+                raise RunDescriptorCorrupt(
+                    "run descriptor append readback does not match the written record",
+                )
             written = True
             return record
         finally:
@@ -891,14 +928,7 @@ class ExecutionDescriptorStore:
         adapter = _validate_adapter(adapter)
         model = _validate_model(model)
         provider = _validate_provider(provider)
-        try:
-            bindings = self._load_bindings()
-        except _StoreFailure as failure:
-            if failure.reason_code == REASON_STORE_BUSY:
-                raise RunBindingBusy("run descriptor store is busy") from None
-            raise RunDescriptorCorrupt(
-                f"run descriptor binding store is corrupt: {failure.reason_code}",
-            ) from None
+        bindings = self._load_bindings_or_raise()
         binding = next(
             (item for item in bindings if item["run_id"] == run_id),
             None,
@@ -907,7 +937,6 @@ class ExecutionDescriptorStore:
             raise RunDescriptorConflict(
                 f"cannot register a descriptor without a run binding for run_id {run_id!r}",
             )
-        bindings_by_run = {item["run_id"]: item for item in bindings}
         workspace_fd = self._open_workspace()
         try:
             sidecar = self._open_sidecar(workspace_fd, create=True)
@@ -916,8 +945,7 @@ class ExecutionDescriptorStore:
             try:
                 return self._register_in_sidecar(
                     sidecar_fd,
-                    binding,
-                    bindings_by_run,
+                    run_id,
                     config_ref=config_ref,
                     executor=executor,
                     adapter=adapter,

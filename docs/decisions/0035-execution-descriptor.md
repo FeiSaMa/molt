@@ -44,7 +44,7 @@ Binding v1 已冻结且没有 `descriptor_digest` 或类似逆向指针，因此
 - `config_ref`：`None` 或带 `kind` 的对象：
   - `local_file`：`source` 非空文本 + `content_digest` tagged 摘要。`source` 若为字面可变引用——按 `/`、`:`、`@`、`?`、`#`、`&`、`=` 分段出现 `latest`/`head` 词元（大小写不敏感），或以 `http://`/`https://`/`ftp://` 开头——则标 `unavailable` / `config` / `CONFIG_MUTABLE`（即使带 `content_digest`）；否则视为固定。
   - `git`：`repository`、`path` 非空文本，`commit` 为 7–64 位小写十六进制，可选 tagged `content_digest`，视为固定；`repository` 可为 URL（commit 固定内容）。
-  - `external_service`：`service`、`resource`、`version_scope`、`version_id` 非空文本，可选 tagged `content_digest`，可选布尔 `version_binding_verified`。`version_id` 或 `version_scope` 命中同一字面可变引用规则（`latest`/`head` 词元或可变 URL 前缀）时标 `unavailable` / `config` / `CONFIG_MUTABLE`（即使带 `content_digest` 或 `version_binding_verified is True`）；否则含 `content_digest`，或 `version_binding_verified is True` 时视为固定，其余为 `unavailable` / `config` / `CONFIG_VERSION_BINDING_UNVERIFIED`。
+  - `external_service`：`service`、`resource`、`version_scope`、`version_id` 非空文本，可选 tagged `content_digest`，可选布尔 `version_binding_verified`。`version_id` 或 `version_scope` 命中同一字面可变引用规则（`latest`/`head` 词元或可变 URL 前缀）时标 `unavailable` / `config` / `CONFIG_MUTABLE`（即使带 `content_digest` 或 `version_binding_verified is True`）；否则仅在存在 tagged `content_digest` 时视为固定。`version_binding_verified` 只是调用方声明，不能替代独立核验或 `content_digest`，无论其为 true/false/缺失，无 `content_digest` 一律为 `unavailable` / `config` / `CONFIG_VERSION_BINDING_UNVERIFIED`。
   - `mutable`：`reference` 非空文本，始终 `unavailable`，category `config`，reason `CONFIG_MUTABLE`。
   - `unverifiable`：`note` 非空文本，始终 `unavailable`，category `config`，reason `CONFIG_UNVERIFIABLE`。
   - `config_ref=None`：`unavailable`，category `config`，reason `CONFIG_MISSING`；未知 `kind` 为非法 shape。

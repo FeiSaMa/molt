@@ -657,7 +657,7 @@ def test_evaluate_available_branches(tmp_path):
                 "content_digest": CONFIG_DIGEST,
             },
         }),
-        ("external-verified", {
+        ("external-digest-verified", {
             **_valid_inputs(),
             "config_ref": {
                 "kind": "external_service",
@@ -665,6 +665,7 @@ def test_evaluate_available_branches(tmp_path):
                 "resource": "agent/config",
                 "version_scope": "prod/namespace",
                 "version_id": "v-123",
+                "content_digest": CONFIG_DIGEST,
                 "version_binding_verified": True,
             },
         }),
@@ -711,6 +712,16 @@ def test_evaluate_unavailable_branches(tmp_path):
                 "resource": "agent/config",
                 "version_scope": "prod/namespace",
                 "version_id": "v-123",
+            },
+        }, "config", REASON_CONFIG_VERSION_BINDING_UNVERIFIED),
+        ("external-true-no-digest", {
+            "config_ref": {
+                "kind": "external_service",
+                "service": "cfg-service",
+                "resource": "agent/config",
+                "version_scope": "prod/namespace",
+                "version_id": "v-123",
+                "version_binding_verified": True,
             },
         }, "config", REASON_CONFIG_VERSION_BINDING_UNVERIFIED),
         ("external-false", {
@@ -839,6 +850,8 @@ def test_local_file_mutable_reference_detection(tmp_path):
         ("refs-latest", "refs/latest/config.yaml"),
         ("upper-latest", "refs/LATEST/config.yaml"),
         ("head", "HEAD"),
+        ("padded-latest", " latest "),
+        ("padded-url", " https://example.com/configs/agent.yaml "),
         ("https-latest", "https://example.com/latest.json"),
         ("http-config", "http://example.com/configs/agent.yaml"),
         ("ftp-config", "ftp://example.com/configs/agent.yaml"),
@@ -900,6 +913,13 @@ def test_external_service_mutable_reference_detection(tmp_path):
         }),
         ("version-scope-head-verified", {
             "version_scope": "prod:HEAD", "version_binding_verified": True,
+        }),
+        ("padded-version-id-latest", {
+            "version_id": " latest ", "content_digest": CONFIG_DIGEST,
+        }),
+        ("padded-version-scope-url", {
+            "version_scope": " https://example.com/v1 ",
+            "content_digest": CONFIG_DIGEST,
         }),
     ]
     for index, (name, overrides) in enumerate(cases):
@@ -1129,6 +1149,119 @@ def test_failure_rollback_and_fresh_empty_file(tmp_path, monkeypatch):
     assert created["seq"] == 1
     assert created["prev"] is None
     assert fresh_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_append_readback_mismatch_rolls_back(tmp_path, monkeypatch):
+    _bind(tmp_path, "run-1")
+    store = _store(tmp_path)
+    store.register("run-1", **_valid_inputs())
+    path = store.descriptors_path
+    raw_before = path.read_bytes()
+    _bind(tmp_path, "run-2")
+
+    real_fsync = run_descriptor._fsync
+    real_read = run_descriptor._read_fd
+    armed = {"after_sync": False}
+
+    def tracking_fsync(fd):
+        real_fsync(fd)
+        armed["after_sync"] = True
+
+    def truncated_readback(fd, limit):
+        data = real_read(fd, limit)
+        if armed["after_sync"]:
+            return data[:-1]
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_descriptor, "_fsync", tracking_fsync)
+        patch.setattr(run_descriptor, "_read_fd", truncated_readback)
+        with pytest.raises(RunDescriptorCorrupt):
+            store.register("run-2", **_valid_inputs())
+
+    assert path.read_bytes() == raw_before
+    assert store.get("run-2") is None
+    record = store.register("run-2", **_valid_inputs())
+    assert store.get("run-2") == record
+
+
+def test_load_validated_retries_transient_binding_mismatch(tmp_path, monkeypatch):
+    _bind(tmp_path, "run-1")
+    store = _store(tmp_path)
+    record = store.register("run-1", **_valid_inputs())
+
+    real_load = store._load_bindings
+    calls = []
+
+    def stale_first():
+        calls.append(1)
+        if len(calls) == 1:
+            return []
+        return real_load()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_bindings", stale_first)
+        assert store.get("run-1") == record
+    assert len(calls) == 2
+
+    calls.clear()
+
+    def always_stale():
+        calls.append(1)
+        return []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_bindings", always_stale)
+        with pytest.raises(RunDescriptorCorrupt):
+            store.list_descriptors()
+        result = store.evaluate("run-1")
+    assert len(calls) == 6
+    assert result["input_status"] == STATUS_INDETERMINATE
+    assert result["issues"] == [{
+        "category": "store", "reason_code": REASON_BINDING_MISMATCH,
+    }]
+
+
+def test_load_validated_retries_injected_concurrent_run(tmp_path, monkeypatch):
+    _bind(tmp_path, "run-1")
+    store = _store(tmp_path)
+    record_1 = store.register("run-1", **_valid_inputs())
+
+    real_load_records = store._load_descriptor_records
+    calls = []
+
+    def load_with_concurrent_commit():
+        calls.append(1)
+        if len(calls) == 1:
+            _bind(tmp_path, "run-2", snapshot=SNAP2, generation=2, content_digest=CONTENT2)
+            _store(tmp_path).register("run-2", **_valid_inputs())
+        return real_load_records()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_load_descriptor_records", load_with_concurrent_commit)
+        records = store.list_descriptors()
+    assert [item["run_id"] for item in records] == ["run-1", "run-2"]
+    assert records[0] == record_1
+
+
+def test_register_reloads_bindings_under_descriptor_lock(tmp_path, monkeypatch):
+    _bind(tmp_path, "run-1")
+    store = _store(tmp_path)
+    real_open_sidecar = store._open_sidecar
+    injected = {"done": False}
+
+    def inject_concurrent_run(workspace_fd, *, create):
+        if not injected["done"]:
+            injected["done"] = True
+            _bind(tmp_path, "run-2", snapshot=SNAP2, generation=2, content_digest=CONTENT2)
+            _store(tmp_path).register("run-2", **_valid_inputs())
+        return real_open_sidecar(workspace_fd, create=create)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_open_sidecar", inject_concurrent_run)
+        record = store.register("run-1", **_valid_inputs())
+    assert record["run_id"] == "run-1"
+    assert [item["run_id"] for item in store.list_descriptors()] == ["run-2", "run-1"]
 
 
 def test_exception_hierarchy_and_api_surface(tmp_path):

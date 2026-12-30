@@ -21,19 +21,24 @@ execution happened, that an executor consumed the bound Snapshot, or that a
 
 The read-only Snapshot reference projection and reclaim guard derived from these
 bindings are described in [Snapshot reference protection](run-references.md)
-and [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md) (Proposed).
+and [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md) (Accepted, 2026-12-30).
 
 The separate Execution Descriptor sidecar (`run-state/descriptors.jsonl`,
 `molt.run-descriptor/1`) requires an existing valid binding and links to it
 one-way without changing Binding v1; see
 [Execution Descriptor sidecar](run-descriptors.md) and
-[ADR-0035](../decisions/0035-execution-descriptor.md) (Proposed).
+[ADR-0035](../decisions/0035-execution-descriptor.md) (Accepted, 2026-12-30).
 
 The separate Dispatch Intent and dispatch-event sidecars
 (`run-state/intents.jsonl`, `run-state/dispatch-events.jsonl`) build on the
 binding, reference projection and descriptor without modifying Binding v1 or
 sending any real request; see [Dispatch Intent and recovery](run-intents.md)
-and [ADR-0036](../decisions/0036-dispatch-intent-recovery.md) (Proposed).
+and [ADR-0036](../decisions/0036-dispatch-intent-recovery.md) (Accepted, 2026-12-30).
+
+The read-only real Kernel/OpenCode closure verification bridge is described in
+[Run 集成验证](run-integration.md) and
+[ADR-0037](../decisions/0037-real-closure-verification.md) (Accepted, limited
+verification conclusion, 2026-12-30).
 
 ## Storage and file safety
 
@@ -53,10 +58,13 @@ Every write acquires the exclusive nonblocking advisory lock (`flock`) on
 `bindings.jsonl`, then always reads and validates the actual file contents
 (even when this call created the file) before appending; reads take a shared
 nonblocking lock. Lock contention raises `RunBindingBusy`. A write appends one
-canonical JSON line with LF, then `fsync`s the file and the sidecar directory.
-A short write or sync failure truncates the file back to its actual pre-append
-length and attempts to sync again before the original error is raised, so
-records already written by a concurrent writer are preserved. If the first
+canonical JSON line with LF, then `fsync`s the file and the sidecar directory,
+then reads the file back from the same open descriptor and requires it to
+equal the pre-append bytes plus the new line. A short write, sync failure or
+read-back mismatch truncates the file back to its actual pre-append length and
+attempts to sync again before the original error (`OSError` or
+`RunBindingCorrupt`) is raised, so records already written by a concurrent
+writer are preserved. Only a matching read-back counts as a persisted append. If the first
 append created the file and there were no existing records, a failed rollback
 leaves an empty `0600` file rather than unlinking it, so concurrent openers
 cannot observe a disappearing name; if concurrent records already exist, the
