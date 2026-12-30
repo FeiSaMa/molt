@@ -19,6 +19,10 @@ A local binding record is a local declaration only. It does not prove that an
 execution happened, that an executor consumed the bound Snapshot, or that a
 `PASS` verification authorizes execution. See [Limitations](#limitations).
 
+The read-only Snapshot reference projection and reclaim guard derived from these
+bindings are described in [Snapshot reference protection](run-references.md)
+and [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md) (Proposed).
+
 ## Storage and file safety
 
 The workspace must be an absolute existing directory owned by the current user.
