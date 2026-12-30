@@ -1,8 +1,8 @@
-# ADR-0036：Dispatch Intent 与恢复状态机最小切片（Proposed，待维护者评审）
+# ADR-0036：Dispatch Intent 与恢复状态机最小切片（Accepted）
 
 | 项 | 值 |
 |---|---|
-| 状态 | Proposed（待维护者评审） |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-30；附两项限制） |
 | 日期 | 2026-12-30 |
 | 基线 | `1d08421`（分支 `work/m4-run-binding`） |
 | 关联 | [M4 Run–Snapshot 绑定最小切片](0033-m4-run-binding-minimal-slice.md)、[Snapshot 有效引用与生命周期保护](0034-snapshot-reference-lifecycle.md)、[Execution Descriptor](0035-execution-descriptor.md)、[Run 绑定语义](0029-run-snapshot-binding.md)、[M4 最小 Run Contract](../research/run-contract.md)（R5/R11、身份模型、生命周期、状态维度、未知结果与恢复、持久化边界）、[契约测试向量](../research/run-contract-vectors.md)（V-CRASH、V-COV）、[Dispatch Intent 运维说明](../operations/run-intents.md)、[Run binding 运维说明](../operations/run-binding.md)、[Snapshot 引用运维说明](../operations/run-references.md)、[Execution Descriptor 运维说明](../operations/run-descriptors.md) |
@@ -95,14 +95,17 @@ ADR-0033 冻结了最小 Binding v1 语义（`molt.run-binding/1`），ADR-0034 
 - 不把 intent/event 链校验通过、`send_started` 记录或 `dispatch_status=possibly_sent` 当作执行发生、执行端实际消费、恰一次执行或 tamper-proof 证明。
 - 不实现跨 workspace 共享 scope、多 scope 混合文件或迁移；错误 owner 检查已实现但常规非 root 测试不可构造。
 
-## 待维护者裁决
+## 维护者裁决（2026-12-30）
 
-1. 是否接受两个独立 sidecar 文件（`intents.jsonl`、`dispatch-events.jsonl`）与上述字段集合、链/权限/上限/回滚语义（D1）并冻结为最小 Dispatch Intent v1。
-2. 是否接受 `dispatch_request_id` 的确定性派生格式与 domain 分隔（D2），以及调用方不可指定/不可重新分配。
-3. 是否接受 `mark_send_started` 重复使用句柄固定为拒绝（`RunIntentInvalid`），已有 `send_started`/终态按 `RunIntentConflict` 处理；是否接受句柄仅进程内、新 store 幂等创建返回 `handle=None`（D4）。
-4. 是否接受保守恢复中“无 intent 报 `unknown`/`unknown`（`DISPATCH_STATUS_UNVERIFIED`），不报告 `bound`/`not_sent`；有 intent 即 `unknown`/`possibly_sent`；`failed`/`cancelled` 在发送前记录也报告 `possibly_sent`”（D3/D6），并接受精确 `not_sent` 与 `running` 留待第 6 项能力与证据；是否接受 `evaluate_dispatch_ready` 以 `ready=False` + `intent_creation_ready` 双字段表达（D4）。
-5. 是否接受 `recover` 在终态已持久后即使 binding/descriptor 后续损坏仍保留终态与原 `dispatch_request_id`（仅将 `input_status` 报为 `indeterminate`/不可用并列出 reason）。
-6. 是否接受本切片不实现任何真实发送与 adapter 调用，并接受 ADR 维持 Proposed 直至维护者评审通过。
+维护者 FeiSaMa 接受 ADR-0036，裁决如下：
+
+1. 接受 D1–D6，冻结最小 Dispatch Intent 与本地恢复状态机语义（`intents.jsonl`、`dispatch-events.jsonl` 字段/链/权限/回滚；确定性 `dispatch_request_id`；进程内一次性 `IntentHandle`；保守 `unknown` 恢复；不实现真实发送/adapter 调用）。
+2. 接受 `mark_send_started` 重复句柄拒绝、已有 `send_started`/终态冲突、幂等创建 `handle=None` 等 D4 语义。
+3. 接受 `recover` 无 intent 报 `unknown`/`unknown` + `DISPATCH_STATUS_UNVERIFIED`、有 intent 报 `unknown`/`possibly_sent`、终态已持久后保留终态与原 `dispatch_request_id`；`evaluate_dispatch_ready.ready` 恒为 `False`，`intent_creation_ready` 仅表示本地可创建首个 Intent。
+4. 明确并冻结以下两项限制：
+   - **进程内一次性 `IntentHandle` 不构成跨进程的恰好一次执行保证。**
+   - **确定性 `dispatch_request_id` 不等于外部 Harness 已经支持幂等执行。**
+5. Adapter 尚不支持的恢复能力保持不可用；按原身份查询、幂等重放、确认未发出、取消与能力验证留待后续另行授权与验收。
 
 ## 被否决的备选方案
 

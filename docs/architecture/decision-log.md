@@ -55,8 +55,8 @@ ADR states; "implementation token" is the closed-set assessment of what the code
 | [0033](../decisions/0033-m4-run-binding-minimal-slice.md) | Minimal M4 Run–Snapshot binding record slice (`molt.run-binding/1`) with frozen v1 semantics | Accepted (2026-12-30, maintainer FeiSaMa ruling; minimal Binding v1 semantics frozen) | `PARTIAL` (local sidecar record/query implemented; refs/descriptor/intent/recovery/real closure not implemented) |
 | [0034](../decisions/0034-snapshot-reference-lifecycle.md) | Read-only derived Snapshot reference projection and active-only protection | Accepted (2026-12-30, maintainer FeiSaMa; minimal projection/protection semantics frozen) | `PARTIAL` (reference protection implemented; release/tombstone/GC and real closure not implemented) |
 | [0035](../decisions/0035-execution-descriptor.md) | Minimal Execution Descriptor sidecar with one-way binding association and declared input availability evaluation | Accepted (2026-12-30, maintainer FeiSaMa; minimal Descriptor semantics and five invariants frozen) | `PARTIAL` (descriptor record/query and evaluate implemented; Dispatch Intent/recovery and real closure not implemented) |
-| [0036](../decisions/0036-dispatch-intent-recovery.md) | Local Dispatch Intent sidecar and conservative recovery state machine | Proposed (awaiting maintainer ruling) | `PARTIAL` (local intent/event store and recovery implemented; real dispatch and adapter capabilities not implemented) |
-| [0037](../decisions/0037-real-closure-verification.md) | Read-only real Kernel + OpenCode no-model pinned-read closure verification | Proposed (awaiting maintainer ruling) | `PARTIAL` (real kernel and opencode debug-agents integration tests pass locally; no model calls, real dispatch or adapter capabilities) |
+| [0036](../decisions/0036-dispatch-intent-recovery.md) | Local Dispatch Intent sidecar and conservative recovery state machine | Accepted (2026-12-30, maintainer FeiSaMa; two limitations recorded) | `PARTIAL` (local intent/event store and recovery implemented; real dispatch and adapter capabilities not implemented) |
+| [0037](../decisions/0037-real-closure-verification.md) | Read-only real Kernel + OpenCode no-model pinned-read closure verification | Accepted (limited verification conclusion, 2026-12-30, maintainer FeiSaMa) | `PARTIAL` (real kernel and opencode debug-agents integration tests pass locally; no model calls, real dispatch or adapter capabilities) |
 
 The statuses above are the ADRs' own; the implementation tokens are this audit's and are not
 ADR amendments.
@@ -207,10 +207,10 @@ The following record what remains open or is not a decision. Where an ADR has be
    ADR-0033 (2026-12-30) has ruled and frozen the minimal Binding v1 record layer.
    ADR-0034 and ADR-0035 (2026-12-30) are Accepted and freeze the minimal Snapshot
    reference projection/protection and Execution Descriptor semantics. Local Dispatch
-   Intent/recovery and real Kernel/OpenCode no-model closure verification are implemented
-   but remain Proposed under ADR-0036/0037 awaiting maintainer ruling. Real dispatch and
-   adapter capability verification (query/replay/confirm-not-dispatched/cancel) remain
-   open; Binding must not drive real dispatch until items 3–5 guarantees are accepted.
+   Intent/recovery and real Kernel/OpenCode no-model closure verification are implemented;
+   ADR-0036 and ADR-0037 (limited verification conclusion) are Accepted (2026-12-30).
+   Real dispatch, adapter capability verification (query/replay/confirm-not-dispatched/
+   cancel) and Phase 2 entry remain open; Binding must not drive real dispatch.
    See the [invariant map](invariant-map.md#run-contract-r1-r16) for coverage gaps.
 2. **Kernel extension for project trees.** ADR-0027 lists kernel extension, tree GC, and the
    independent trial as remaining (`docs/decisions/0027-project-mode-and-advise.md:9`). The

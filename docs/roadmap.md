@@ -12,6 +12,7 @@
 - **2026-12-30 推进路线（ADR-0032）：** 工程主线先做 **M4 Run Binding**，M5 Session/Runtime 采用最小切片，再收口权限/审批/证据与 Phase 2 验收；M6/M7 研究支线并行积累 Miyu 真实任务集、observations 与评价函数实验，预研数据标 `pre-research`/`formal=false`，不冒充正式 M6 验收；正式 M6/M7 仍等 Phase 2 完成与真实 Run 证据。
 - **2026-12-30 ADR-0033 裁决：** 维护者 FeiSaMa 裁决 ADR-0033 Accepted 并冻结最小 Binding v1 语义；实施顺序为 1 保留路径 → 2 裁决 ADR-0033（本轮） → 3 Snapshot 引用生命周期 → 4 Execution Descriptor → 5 Dispatch Intent + 恢复状态机 → 6 真实 Kernel/Harness 闭环。第 3–5 项具备必要保证前，不允许 Binding 驱动真实派发。
 - **2026-12-30 ADR-0034/0035 接受：** 维护者 FeiSaMa 接受 ADR-0034 与 ADR-0035，冻结 Snapshot 引用保护与 Execution Descriptor 最小语义，并明确五项不变量：Descriptor 必须关联唯一且有效的 Binding；同一 Run 不允许静默替换已登记的 Descriptor；版本字符串、可变路径或 `latest` 不能独立证明输入固定；缺失或无法核验的必要输入明确标为 `unavailable`；输入不可用时不得进入真实 Dispatch。下一步为第 5 项 Dispatch Intent 与恢复状态机；派发边界不变，输入不可用不得进入真实 Dispatch。
+- **2026-12-30 ADR-0036/0037 接受：** 维护者接受 ADR-0036（附两项限制：进程内一次性 IntentHandle 不构成跨进程恰好一次执行保证；确定性 dispatch_request_id 不等于外部 Harness 已支持幂等执行）；接受 ADR-0037 有限验证结论。暂停功能扩展，先对整个 `work/m4-run-binding` 分支进行跨切片整体审查。
 - PR #62 已合并 #42 的 Project 树元数据与 `trees` 索引。此前 post-#81 的试用和 M2 原生生命周期调查见 [Harness 历史记录](operations/harness-adapters.md)；调查不升级正式能力。下文 R01–R04 是绑定旧候选 `3e7d01b` 和 run `45972772110` 的历史执行记录，不代表当前 main 的 CI 或验收结论。
 
 ## 当前候选包边界

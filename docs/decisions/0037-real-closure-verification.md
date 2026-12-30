@@ -1,8 +1,8 @@
-# ADR-0037：真实 Kernel 与 Harness 闭环验证（Proposed，待维护者评审）
+# ADR-0037：真实 Kernel 与 Harness 闭环验证（Accepted — 有限验证结论）
 
 | 项 | 值 |
 |---|---|
-| 状态 | Proposed（待维护者评审） |
+| 状态 | Accepted（有限验证结论，维护者 FeiSaMa，2026-12-30） |
 | 日期 | 2026-12-30 |
 | 基线 | `f60c7da`（分支 `work/m4-run-binding`） |
 | 关联 | [M4 Run–Snapshot 绑定最小切片](0033-m4-run-binding-minimal-slice.md)、[Snapshot 有效引用与生命周期保护](0034-snapshot-reference-lifecycle.md)、[Execution Descriptor](0035-execution-descriptor.md)、[Dispatch Intent 与恢复状态机](0036-dispatch-intent-recovery.md)、[Run 绑定语义](0029-run-snapshot-binding.md)、[M4 最小 Run Contract](../research/run-contract.md)（R1–R16、身份模型、状态维度与恢复）、[Run 集成验证运维说明](../operations/run-integration.md)、[Run binding 运维说明](../operations/run-binding.md)、[Snapshot 引用运维说明](../operations/run-references.md)、[Execution Descriptor 运维说明](../operations/run-descriptors.md)、[Dispatch Intent 运维说明](../operations/run-intents.md) |
@@ -113,14 +113,15 @@ MOLT_KERNEL_BIN=/path/to/molt-kernel PATH="$HOME/bin:$PATH" PYTHONDONTWRITEBYTEC
 PYTHONDONTWRITEBYTECODE=1 ruff check molt/run_integration.py tests/test_run_integration.py tests/test_run_integration_harness.py
 ```
 
-### D7：待维护者裁决
+### D7：维护者裁决（2026-12-30）
 
-1. 是否接受 `molt/run_integration.py` 的纯只读桥接定位与上述函数/异常集合（D4），并接受其暂不提供公开 CLI。
-2. 是否接受 `scope` 直接使用内核 `state_id` 原样（不重哈希，D2）以及 `content_digest` 的 `molt.snapshot-content/1` 域分隔公式。
-3. 是否接受 `generation` 仅由已提交回执提供、`verify_kernel_material` 不能独立证明该 generation 与内核日志的对应关系（见非声明）；是否需要在后续切片引入内核 commit/log 证据核验 generation。
-4. 是否接受真实 harness 的无模型 `opencode debug agents` 安全模式、临时 HOME/XDG 约束与“skip 不算通过”的 CI 策略（D5）。
-5. 是否接受本切片保持验证/桥接边界，不实现按原身份查询/幂等重放/确认未发出/取消及 adapter 能力验证；后者需另行授权与验收。
-6. ADR-0037 是否维持 Proposed 直至维护者评审通过。
+维护者 FeiSaMa 接受 ADR-0037 的**有限验证结论**：
+
+1. 接受 `molt/run_integration.py` 的纯只读桥接定位与函数/异常集合，暂不提供公开 CLI。
+2. 接受 `scope` 原样取内核 `state_id`、`snapshot` 归一化与 `content_digest` 的 `molt.snapshot-content/1` 公式；接受 `generation` 仅由提交回执提供且 `verify_kernel_material` 不能独立证明 generation 的限制。
+3. 接受真实 harness 的无模型 `opencode debug agents` 安全模式、临时 HOME/XDG 约束与“skip 不算通过”。
+4. 本结论仅覆盖真实 Kernel + 真实 OpenCode 无模型 pinned read 的有限闭环验证；不声明 M4、Phase 2、真实派发、模型执行或 adapter 能力验证完成。Adapter 尚不支持的恢复能力保持不可用，不为实现全能力矩阵长期阻塞。
+5. ADR-0037 升格为 Accepted（有限验证结论），上述边界与限制继续生效。
 
 ## 非声明与边界
 
