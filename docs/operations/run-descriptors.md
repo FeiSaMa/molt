@@ -2,7 +2,7 @@
 
 `molt/run_descriptor.py` 是 M4 Execution Descriptor 的**独立应用层 sidecar**，把每个已绑定 Run 的执行输入描述保存在 `<workspace>/run-state/descriptors.jsonl`。它只保存不透明引用与摘要，为 `evaluate` 提供声明输入可用性判定；它不修改 `bindings.jsonl`、`molt/run_binding.py`、冻结 schema、kernel 或 protocol，也不实现 Dispatch Intent、派发、恢复状态机或 GC。
 
-状态：Proposed 最小切片，见 [ADR-0035](../decisions/0035-execution-descriptor.md)（待维护者评审）。它不声明 M4 或 Phase 2 完成，不授权执行或派发。
+状态：Accepted 最小切片，见 [ADR-0035](../decisions/0035-execution-descriptor.md)（维护者 FeiSaMa，2026-12-30）。它不声明 M4 或 Phase 2 完成，不授权执行或派发。
 
 ## 存储与文件安全
 
@@ -47,20 +47,22 @@
 
 | `kind` | 必需键 | 可选键 | 固定性 |
 | --- | --- | --- | --- |
-| `local_file` | `source`（文本）、`content_digest`（tagged） | — | 固定。 |
-| `git` | `repository`（文本）、`commit`（7–64 位小写 hex）、`path`（文本） | `content_digest`（tagged） | 固定。 |
-| `external_service` | `service`、`resource`、`version_scope`、`version_id`（均文本） | `content_digest`（tagged）、`version_binding_verified`（布尔） | 有 `content_digest` 或 `version_binding_verified is True` 时固定；否则 `unavailable` / `config` / `CONFIG_VERSION_BINDING_UNVERIFIED`。 |
+| `local_file` | `source`（文本）、`content_digest`（tagged） | — | 固定；但 `source` 为字面 `latest`/`head` 词元（大小写不敏感，按 `/ : @ ? # & =` 分段）或以 `http://`/`https://`/`ftp://` 开头时 → `unavailable` / `config` / `CONFIG_MUTABLE`（即使带 `content_digest`）。 |
+| `git` | `repository`（文本）、`commit`（7–64 位小写 hex）、`path`（文本） | `content_digest`（tagged） | 固定；`repository` 可为 URL，`commit` 固定内容。 |
+| `external_service` | `service`、`resource`、`version_scope`、`version_id`（均文本） | `content_digest`（tagged）、`version_binding_verified`（布尔） | `version_id` 或 `version_scope` 命中字面 `latest`/`head` 词元或 `http(s)/ftp` URL → `unavailable` / `config` / `CONFIG_MUTABLE`（即使有 `content_digest` 或 `version_binding_verified is True`）；否则有 `content_digest` 或 `version_binding_verified is True` 时固定，其余 `unavailable` / `config` / `CONFIG_VERSION_BINDING_UNVERIFIED`。 |
 | `mutable` | `reference`（文本） | — | 始终 `unavailable` / `config` / `CONFIG_MUTABLE`。 |
 | `unverifiable` | `note`（文本） | — | 始终 `unavailable` / `config` / `CONFIG_UNVERIFIABLE`。 |
 
 `config_ref=None` → `unavailable` / `config` / `CONFIG_MISSING`。未知 `kind` → `RunDescriptorInvalid`。
+
+可变引用检测为字面规则：对相应文本按 `/`、`:`、`@`、`?`、`#`、`&`、`=` 分段，任一分段为 `latest` 或 `head`（大小写不敏感）即视为可变；以 `http://`、`https://`、`ftp://` 开头同样视为可变。命中即标 `CONFIG_MUTABLE`，即使已提供 `content_digest`。
 
 ### `executor` / `adapter` / `model` / `provider`
 
 - `executor`：`None` 或 `{identity, version, artifact_digest?}`（`identity`/`version` 文本，`artifact_digest` 可为 `null` 或 tagged）。`None` → `unavailable` / `executor` / `EXECUTOR_MISSING`；`artifact_digest` 缺失或 `null` → fail-closed `unavailable` / `executor` / `EXECUTOR_ARTIFACT_DIGEST_MISSING`。
 - `adapter`：`None` 或可含 `revision`（文本）、`artifact_digest`（tagged）的对象；允许 `{}` 表达缺 `revision`。`None` → `unavailable` / `adapter` / `ADAPTER_MISSING`；缺 `revision` → `ADAPTER_REVISION_MISSING`。
 - `model`：`None`（未纳入，不检查）或 `{identity, version, artifact_digest?}`；提供时同 executor 规则，`artifact_digest` 缺失或 `null` → `unavailable` / `model` / `MODEL_ARTIFACT_DIGEST_MISSING`。
-- `provider`：`None`（未纳入，不检查）或 `{identity, version}`（均文本且必需，缺失字段为非法 shape）。提供即视为已固定。
+- `provider`：`None`（未纳入，不检查）或 `{identity, version, artifact_digest?}`（`identity`/`version` 文本且必需，缺失字段为非法 shape；`artifact_digest` 可为 `null` 或 tagged）。提供时 `artifact_digest` 缺失或 `null` → fail-closed `unavailable` / `provider` / `PROVIDER_ARTIFACT_DIGEST_MISSING`（版本字符串不能独立证明输入固定）。
 
 ## API 与错误
 
@@ -124,13 +126,15 @@ result = store.evaluate("run-1")           # 声明输入可用性
 | `descriptors.jsonl` 或 `bindings.jsonl` 锁忙 | `indeterminate` | `store` / `STORE_BUSY` | `None` |
 | `config_ref=None` | `unavailable` | `config` / `CONFIG_MISSING` | record |
 | `config_ref.kind=mutable` | `unavailable` | `config` / `CONFIG_MUTABLE` | record |
+| `local_file.source` 或 `external_service.version_id`/`version_scope` 为字面 `latest`/`head` 词元或 `http(s)/ftp` URL | `unavailable` | `config` / `CONFIG_MUTABLE` | record |
 | `config_ref.kind=unverifiable` | `unavailable` | `config` / `CONFIG_UNVERIFIABLE` | record |
-| `external_service` 无 `content_digest` 且未 `version_binding_verified is True` | `unavailable` | `config` / `CONFIG_VERSION_BINDING_UNVERIFIED` | record |
+| `external_service` 无 `content_digest` 且未 `version_binding_verified is True`（且未命中可变引用） | `unavailable` | `config` / `CONFIG_VERSION_BINDING_UNVERIFIED` | record |
 | `executor=None` | `unavailable` | `executor` / `EXECUTOR_MISSING` | record |
 | `executor.artifact_digest` 缺失或 `null` | `unavailable` | `executor` / `EXECUTOR_ARTIFACT_DIGEST_MISSING` | record |
 | `adapter=None` | `unavailable` | `adapter` / `ADAPTER_MISSING` | record |
 | `adapter` 缺 `revision` | `unavailable` | `adapter` / `ADAPTER_REVISION_MISSING` | record |
 | `model.artifact_digest` 缺失或 `null` | `unavailable` | `model` / `MODEL_ARTIFACT_DIGEST_MISSING` | record |
+| `provider.artifact_digest` 缺失或 `null` | `unavailable` | `provider` / `PROVIDER_ARTIFACT_DIGEST_MISSING` | record |
 
 多个输入 issue 时返回全部 issues，顺序固定为 `config → executor → adapter → model → provider`。`execution_authorized`、`dispatch_authorized`、`execution_proof` 在任何状态下恒为 `False`；`available` 只表示“本地记录中声明的输入固定且形状可核对”，不是执行/派发授权，也不是执行事实或独立复核证明。
 
@@ -146,7 +150,7 @@ result = store.evaluate("run-1")           # 声明输入可用性
 - 整文件删除、整链重写、尾截断以及 binding/descriptor 成对替换在本地**不可检测**；哈希链只检查所提供文件的内部链接与跨文件摘要。需要外部可信检查点才能发现截断/重写。
 - descriptor 文件缺失而 binding 存在时按“尚未登记 descriptor”处理（`get=None`、`evaluate` 为 `DESCRIPTOR_NOT_FOUND`）；descriptor 文件存在但对应 binding 缺失/被改写时 fail closed（`BINDING_MISMATCH`）。
 - 不校验真实 kernel/versioning/CAS/外部配置服务，不验证 `content_digest` 内容真实性；`version_binding_verified` 与 `provenance` 只是调用方声明。真实 Kernel/Harness 校验留待实施顺序第 6 项。
-- 固定性判定只按本切片声明的 shape 规则；若调用方把 `latest`、可变 URL 或其他可变引用误声明为 `local_file`/`git`/`external_service` 固定 shape，本切片不会识别其可变性，需要第 6 项的真实 Kernel/Harness 或独立材料核验。
+- 固定性判定按 shape 与字面可变引用检测进行；已识别 `local_file.source` 及 `external_service.version_id`/`version_scope` 中的字面 `latest`/`head` 词元与可变 URL，但仍不校验真实内容/外部服务，也不能识别其它被误声明为固定 shape 的可变引用，需第 6 项的真实 Kernel/Harness 或独立材料核验。
 - 错误 owner 检查已实现，但常规非 root 测试无法构造。
 
 ## 非声明

@@ -2,9 +2,9 @@
 
 `molt/run_reference.py` 是基于 `molt.run-binding/1` 的**只读 Snapshot 引用投影与保护层**。它从已完整校验的本地 Run Binding 记录派生引用，回答“某个 Snapshot 当前是否仍被有效绑定引用”。本模块不新增可写账本，不修改 `run-state/bindings.jsonl`，不修改 kernel、versioning、schema 或 protocol。
 
-状态：Proposed 最小切片，见 [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md)（待维护者评审）。它不声明 M4 或 Phase 2 完成，不实现 release、tombstone、删除或 GC。
+状态：Accepted 最小切片，见 [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md)（维护者 FeiSaMa，2026-12-30）。它不声明 M4 或 Phase 2 完成，不实现 release、tombstone、删除或 GC。
 
-Execution Descriptor 是独立的 `run-state/descriptors.jsonl` sidecar（不修改绑定记录，也不改变本模块的引用投影），见 [Execution Descriptor sidecar](run-descriptors.md) 与 [ADR-0035](../decisions/0035-execution-descriptor.md)（Proposed）。
+Execution Descriptor 是独立的 `run-state/descriptors.jsonl` sidecar（不修改绑定记录，也不改变本模块的引用投影），见 [Execution Descriptor sidecar](run-descriptors.md) 与 [ADR-0035](../decisions/0035-execution-descriptor.md)（Accepted，2026-12-30）。
 
 ## 引用模型
 

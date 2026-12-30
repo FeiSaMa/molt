@@ -1,10 +1,10 @@
-# ADR-0034：Snapshot 有效引用与生命周期保护的最小切片（Proposed）
+# ADR-0034：Snapshot 有效引用与生命周期保护的最小切片（Accepted）
 
 | 项 | 值 |
 |---|---|
-| 状态 | Proposed（待维护者评审） |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-30） |
 | 日期 | 2026-12-30 |
-| 基线 | `900f887`（分支 `work/m4-run-binding`） |
+| 基线 | `03575f8`（分支 `work/m4-run-binding`；原提案基线 `900f887`） |
 | 关联 | [M4 Run–Snapshot 绑定最小切片](0033-m4-run-binding-minimal-slice.md)、[Run 绑定语义](0029-run-snapshot-binding.md)、[M4 最小 Run Contract](../research/run-contract.md)（R13）、[Tree Lifecycle 提案](../research/tree-lifecycle.md)、[Run binding 运维说明](../operations/run-binding.md)、[Snapshot 引用运维说明](../operations/run-references.md) |
 
 ## 背景
@@ -63,12 +63,14 @@ ADR-0033 已接受并冻结最小 Binding v1 语义（`molt.run-binding/1`），
 - 不把 `unreferenced` 或空列表当作删除授权；不声称 tamper-proof。
 - 不实现跨 workspace 共享 scope、多 scope 混合文件或引用迁移。
 
-## 待维护者裁决问题
+## 维护者裁决（2026-12-30）
 
-1. 是否接受“从已校验 Binding 派生引用、不设独立可写账本”的方案（D1），还是要求独立引用记录/账本？
-2. 是否接受本切片不查询 kernel 的 Snapshot 存在/提交状态（D4），并把真实 Kernel 校验留到第 6 项？
-3. 是否接受 `run-state/` 或 `bindings.jsonl` 整体缺失按无记录处理、返回 `unreferenced`/`NO_BINDINGS`，并明确该结果不构成删除授权（D6）？
-4. ADR-0034 是否在评审后升格为 Accepted 并冻结该最小引用投影语义？release/tombstone/终态释放是否继续留待后续独立 ADR？
+维护者 FeiSaMa 明确“接受”ADR-0034，裁决如下：
+
+1. 接受 D1–D7，冻结最小 Snapshot 引用投影与保护语义：引用从已完整校验的 Binding 只读派生，不设独立可写账本（D1）；绑定的 `fsync` 为唯一提交点（D2）；三值 fail-closed 与 active-only 保护（D3）；不校验 kernel 存在或提交状态（D4）；不触发或改变 kernel GC（D5）；整文件缺失与哈希链损坏的本地检测限制，`unreferenced` 不构成删除授权（D6）；严格只读（D7）。
+2. 本切片不查询 kernel 的 Snapshot 存在/提交状态，真实 Kernel/Harness 校验留到实施顺序第 6 项。
+3. `run-state/` 或 `bindings.jsonl` 整体缺失按无记录处理、返回 `unreferenced`/`NO_BINDINGS`，并明确该结果不构成删除授权。
+4. ADR-0034 升格为 Accepted，冻结该最小引用投影语义。release、tombstone、终态释放、引用删除与 GC 继续留待后续独立 ADR。
 
 ## 被否决的备选方案
 

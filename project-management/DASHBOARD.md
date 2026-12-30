@@ -46,6 +46,8 @@ verified_at: 2026-12-29
 
 2026-12-30 — [ADR-0033](../docs/decisions/0033-m4-run-binding-minimal-slice.md) Accepted by maintainer FeiSaMa, freezing minimal Binding v1 semantics; `run-state/` added as a reserved project path. Current order: 1 reserved paths → 2 ADR-0033 ruling → 3 Snapshot live-reference lifecycle → 4 Execution Descriptor → 5 Dispatch Intent + recovery state machine → 6 real Kernel/Harness closure. Binding must not drive real dispatch before items 3–5 guarantees. Phase 1 remains DONE; route unchanged.
 
+2026-12-30 — maintainer FeiSaMa accepted [ADR-0034](../docs/decisions/0034-snapshot-reference-lifecycle.md) and [ADR-0035](../docs/decisions/0035-execution-descriptor.md), freezing minimal Snapshot reference protection and Execution Descriptor semantics with five invariants: Descriptor must associate a unique valid Binding; no silent Descriptor replacement for the same Run; version strings, mutable paths or `latest` cannot alone prove fixed input; missing or unverifiable required inputs are explicitly `unavailable`; unavailable inputs must not enter real Dispatch. Work is now at item 5 (Dispatch Intent + recovery state machine), still to do; the dispatch boundary is unchanged. Phase 1 remains DONE; route state and phase status unchanged.
+
 ## Evidence index
 
 | Document | Covers |

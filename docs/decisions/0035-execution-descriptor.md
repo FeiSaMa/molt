@@ -1,10 +1,10 @@
-# ADR-0035：Execution Descriptor 最小切片（Proposed）
+# ADR-0035：Execution Descriptor 最小切片（Accepted）
 
 | 项 | 值 |
 |---|---|
-| 状态 | Proposed（待维护者评审） |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-30） |
 | 日期 | 2026-12-30 |
-| 基线 | `c92c710`（分支 `work/m4-run-binding`） |
+| 基线 | `03575f8`（分支 `work/m4-run-binding`；原提案基线 `c92c710`） |
 | 关联 | [M4 Run–Snapshot 绑定最小切片](0033-m4-run-binding-minimal-slice.md)、[Snapshot 有效引用与生命周期保护](0034-snapshot-reference-lifecycle.md)、[Run 绑定语义](0029-run-snapshot-binding.md)、[M4 最小 Run Contract](../research/run-contract.md)（R16）、[契约测试向量](../research/run-contract-vectors.md)、[Execution Descriptor 运维说明](../operations/run-descriptors.md)、[Run binding 运维说明](../operations/run-binding.md)、[Snapshot 引用运维说明](../operations/run-references.md) |
 
 ## 背景
@@ -42,16 +42,16 @@ Binding v1 已冻结且没有 `descriptor_digest` 或类似逆向指针，因此
 身份字段允许表达缺失或可变，以便 `evaluate` 显式报告 `unavailable`；写入时校验类型、必填/可选键集合与摘要形状，非法 shape 抛 `RunDescriptorInvalid`。
 
 - `config_ref`：`None` 或带 `kind` 的对象：
-  - `local_file`：`source` 非空文本 + `content_digest` tagged 摘要，视为固定。
-  - `git`：`repository`、`path` 非空文本，`commit` 为 7–64 位小写十六进制，可选 tagged `content_digest`，视为固定。
-  - `external_service`：`service`、`resource`、`version_scope`、`version_id` 非空文本，可选 tagged `content_digest`，可选布尔 `version_binding_verified`。含 `content_digest`，或 `version_binding_verified is True` 时视为固定；否则 `unavailable`，category `config`，reason `CONFIG_VERSION_BINDING_UNVERIFIED`。
+  - `local_file`：`source` 非空文本 + `content_digest` tagged 摘要。`source` 若为字面可变引用——按 `/`、`:`、`@`、`?`、`#`、`&`、`=` 分段出现 `latest`/`head` 词元（大小写不敏感），或以 `http://`/`https://`/`ftp://` 开头——则标 `unavailable` / `config` / `CONFIG_MUTABLE`（即使带 `content_digest`）；否则视为固定。
+  - `git`：`repository`、`path` 非空文本，`commit` 为 7–64 位小写十六进制，可选 tagged `content_digest`，视为固定；`repository` 可为 URL（commit 固定内容）。
+  - `external_service`：`service`、`resource`、`version_scope`、`version_id` 非空文本，可选 tagged `content_digest`，可选布尔 `version_binding_verified`。`version_id` 或 `version_scope` 命中同一字面可变引用规则（`latest`/`head` 词元或可变 URL 前缀）时标 `unavailable` / `config` / `CONFIG_MUTABLE`（即使带 `content_digest` 或 `version_binding_verified is True`）；否则含 `content_digest`，或 `version_binding_verified is True` 时视为固定，其余为 `unavailable` / `config` / `CONFIG_VERSION_BINDING_UNVERIFIED`。
   - `mutable`：`reference` 非空文本，始终 `unavailable`，category `config`，reason `CONFIG_MUTABLE`。
   - `unverifiable`：`note` 非空文本，始终 `unavailable`，category `config`，reason `CONFIG_UNVERIFIABLE`。
   - `config_ref=None`：`unavailable`，category `config`，reason `CONFIG_MISSING`；未知 `kind` 为非法 shape。
 - `executor`：`None` 或 `{identity, version, artifact_digest}`（`identity`/`version` 非空文本，`artifact_digest` 可为 `null` 或 tagged，可选键缺省视为缺失）。`None` → `unavailable` / `executor` / `EXECUTOR_MISSING`；`artifact_digest` 缺失或 `null` → fail-closed `unavailable` / `executor` / `EXECUTOR_ARTIFACT_DIGEST_MISSING`（本地无法证明版本串唯一识别制品）。
 - `adapter`：`None` 或 `{revision, artifact_digest?}`（`revision` 非空文本，可选 tagged `artifact_digest`；允许缺 `revision` 表达缺失）。`None` → `ADAPTER_MISSING`；缺 `revision` → `ADAPTER_REVISION_MISSING`；均 category `adapter`。
 - `model`：`None`（未纳入，不检查）或 `{identity, version, artifact_digest}`；提供时同 executor 规则，缺 `artifact_digest`/为 `null` → `unavailable` / `model` / `MODEL_ARTIFACT_DIGEST_MISSING`。
-- `provider`：`None`（未纳入，不检查）或 `{identity, version}`（均非空文本；缺失字段按非法 shape 处理）。提供时视为已固定，不再检查外部可用性。
+- `provider`：`None`（未纳入，不检查）或 `{identity, version, artifact_digest}`（`identity`/`version` 非空文本必需，`artifact_digest` 可选键，可为 `null` 或 tagged；缺 `identity`/`version` 为非法 shape）。提供时 `artifact_digest` 缺失或 `null` → fail-closed `unavailable` / `provider` / `PROVIDER_ARTIFACT_DIGEST_MISSING`（版本字符串不能独立证明输入固定）。
 
 所有身份对象均精确校验键集合（允许的可选键可缺省，禁止额外键）。所有声明输入固定且无 issue 才返回 `input_status=available`；任一 issue 则 `unavailable` 并列出全部 issues，按 `config → executor → adapter → model → provider` 稳定排序。
 
@@ -63,7 +63,7 @@ Binding v1 已冻结且没有 `descriptor_digest` 或类似逆向指针，因此
 - `get(run_id) -> dict | None`、`list_descriptors() -> list[dict]`：同时校验 descriptor 链与 binding 关联；损坏或不一致抛 `RunDescriptorCorrupt`，锁忙抛 `RunBindingBusy`，不返回部分结果。
 - `evaluate(run_id) -> dict`：返回 `{"run_id", "input_status", "issues", "descriptor", "execution_authorized": False, "dispatch_authorized": False, "execution_proof": False}`。`input_status`：
   - `available`：所有声明输入固定且可核对，issues 为 `[{"category": "input", "reason_code": "INPUT_AVAILABLE"}]`。
-  - `unavailable`：descriptor 不存在（category `descriptor` / `DESCRIPTOR_NOT_FOUND`），或存在但有一个或多个身份输入 issue（列出全部 issues）。
+  - `unavailable`：descriptor 不存在（category `descriptor` / `DESCRIPTOR_NOT_FOUND`），或存在但有一个或多个身份输入 issue（列出全部 issues）。config 的 `CONFIG_MUTABLE` 覆盖 `kind=mutable` 以及 `local_file`/`external_service` 的字面可变引用检测。
   - `indeterminate`：存储损坏/不安全（`DESCRIPTORS_CORRUPT`）、binding 损坏（`BINDINGS_CORRUPT`）、binding-descriptor 不一致/缺失（`BINDING_MISMATCH`）或锁忙（`STORE_BUSY`），category 为 `store`，descriptor 为 `None`。
   - `evaluate` 严格只读，不创建 `run-state/`；永远不授权执行或派发，`execution_authorized`、`dispatch_authorized`、`execution_proof` 恒为 `False`。
 
@@ -71,7 +71,7 @@ Binding v1 已冻结且没有 `descriptor_digest` 或类似逆向指针，因此
 
 ### D6：不校验真实 kernel/外部服务，不做派发/Intent/恢复/GC
 
-本切片只校验本地记录格式、hash 链、跨文件一致性与声明身份的固定性规则；固定性判定按 shape 进行，不能识别被误声明为固定 shape 的 `latest`/可变 URL，这需要第 6 项的外部核验。它不查询 kernel、versioning、CAS、外部配置服务或执行端，不校验 Snapshot 是否存在/已提交，不验证 `content_digest` 真实性，也不验证 `version_binding_verified` 的独立来源（该值只是调用方声明）。真实 Kernel/Harness 校验留待实施顺序第 6 项。
+本切片只校验本地记录格式、hash 链、跨文件一致性与声明身份的固定性规则；固定性判定按 shape 与字面可变引用检测进行，已能识别 `local_file` `source` 及 `external_service` `version_id`/`version_scope` 中字面 `latest`/`head` 词元与 `http(s)/ftp` URL，但仍不校验真实内容或外部服务，也不能识别其它被误声明为固定 shape 的可变引用，这需要第 6 项的外部核验。它不查询 kernel、versioning、CAS、外部配置服务或执行端，不校验 Snapshot 是否存在/已提交，不验证 `content_digest` 真实性，也不验证 `version_binding_verified` 的独立来源（该值只是调用方声明）。真实 Kernel/Harness 校验留待实施顺序第 6 项。
 
 本切片不实现或定义 Dispatch Intent、派发、Runtime、Run 生命周期状态、未知结果恢复、Session、引用释放、tombstone、删除或 GC，也不提供 release/delete/gc API。
 
@@ -85,13 +85,21 @@ Binding v1 已冻结且没有 `descriptor_digest` 或类似逆向指针，因此
 - 本地哈希链不声称 tamper-proof；整文件缺失、整链重写、尾截断与成对替换不可本地检测。
 - 不实现跨 workspace 共享 scope、多 scope 混合文件或迁移；错误 owner 检查已实现但常规非 root 测试不可构造。
 
-## 待维护者裁决问题
+## 维护者裁决（2026-12-30）
 
-1. 是否接受独立 sidecar `run-state/descriptors.jsonl`（`molt.run-descriptor/1`）与 binding 单向关联方案（D1、D3），而不改 Binding v1 增加逆向字段？
-2. 是否接受 `evaluate` 的三值 `input_status`、reason/category 命名与固定顺序（D4、D5）？特别是 `available` 使用 issue `{"category": "input", "reason_code": "INPUT_AVAILABLE"}`，以及 `indeterminate` 使用 category `store`。
-3. 是否接受 `adapter` 允许缺 `revision`、`executor`/`model` 允许缺 `artifact_digest` 表达缺失并在 `evaluate` 标 `unavailable`，而不是在 `register` 时直接拒绝该 shape？
-4. 是否接受本切片不校验真实 kernel/外部服务、不验证 `version_binding_verified` 独立来源，并留待第 6 项（D6）？
-5. ADR-0035 是否在评审后升格为 Accepted 并冻结该最小 Descriptor 语义？Dispatch Intent/恢复/GC 是否继续留待后续独立 ADR？
+维护者 FeiSaMa 明确“接受”ADR-0035，裁决如下：
+
+1. 接受 D1–D6，冻结 Execution Descriptor 最小语义；接受独立 sidecar `run-state/descriptors.jsonl`（`molt.run-descriptor/1`）与 binding 单向关联方案（D1、D3），不改 Binding v1 增加逆向字段。
+2. 接受 `evaluate` 的三值 `input_status`、reason/category 命名与固定顺序（D4、D5），包括 `available` 使用 issue `{"category": "input", "reason_code": "INPUT_AVAILABLE"}`，以及 `indeterminate` 使用 category `store`。
+3. 接受 `adapter` 允许缺 `revision`、`executor`/`model`/`provider` 允许缺 `artifact_digest` 表达缺失并在 `evaluate` 标 `unavailable`，而不是在 `register` 时直接拒绝该 shape。
+4. 接受本切片不校验真实 kernel/外部服务、不验证 `version_binding_verified` 独立来源，并留待第 6 项（D6）。
+5. ADR-0035 升格为 Accepted，冻结该最小 Descriptor 语义；Dispatch Intent、恢复状态机与 GC 另立独立 ADR。
+6. 同时明确五项不变量（原文）：
+   - 身份关联：Descriptor 必须关联唯一且有效的 Binding
+   - 不可变性：同一 Run 不允许静默替换已登记的 Descriptor
+   - 内容身份：版本字符串、可变路径或 `latest` 不能独立证明输入固定
+   - 缺失语义：缺失或无法核验的必要输入明确标为 `unavailable`
+   - 派发边界：输入不可用时不得进入真实 Dispatch
 
 ## 被否决的备选方案
 

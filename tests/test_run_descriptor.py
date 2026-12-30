@@ -44,6 +44,7 @@ from molt.run_descriptor import (
     REASON_EXECUTOR_MISSING,
     REASON_INPUT_AVAILABLE,
     REASON_MODEL_ARTIFACT_DIGEST_MISSING,
+    REASON_PROVIDER_ARTIFACT_DIGEST_MISSING,
     REASON_STORE_BUSY,
     STATUS_AVAILABLE,
     STATUS_INDETERMINATE,
@@ -111,8 +112,12 @@ def _model(digest=MODEL_DIGEST):
     return {"identity": "model-a", "version": "2.0", "artifact_digest": digest}
 
 
-def _provider():
-    return {"identity": "provider-a", "version": "3.0"}
+def _provider(digest=EXEC_DIGEST):
+    return {
+        "identity": "provider-a",
+        "version": "3.0",
+        "artifact_digest": digest,
+    }
 
 
 def _valid_inputs():
@@ -776,6 +781,151 @@ def test_evaluate_unavailable_branches(tmp_path):
         {"category": "adapter", "reason_code": REASON_ADAPTER_REVISION_MISSING},
         {"category": "model", "reason_code": REASON_MODEL_ARTIFACT_DIGEST_MISSING},
     ]
+
+
+def test_provider_artifact_digest_and_shape_rules(tmp_path):
+    store = _store(tmp_path)
+
+    available_cases = [
+        ("provider-digest", {**_valid_inputs(), "provider": _provider()}),
+    ]
+    for index, (name, kwargs) in enumerate(available_cases):
+        run_id = f"run-{name}-{index}"
+        _bind(tmp_path, run_id)
+        store.register(run_id, **kwargs)
+        result = store.evaluate(run_id)
+        assert result["input_status"] == STATUS_AVAILABLE, name
+        assert result["issues"] == [{
+            "category": "input", "reason_code": REASON_INPUT_AVAILABLE,
+        }], name
+
+    unavailable_cases = [
+        ("provider-no-digest", {"identity": "provider-a", "version": "3.0"}),
+        ("provider-null-digest", {
+            "identity": "provider-a", "version": "3.0", "artifact_digest": None,
+        }),
+    ]
+    for index, (name, provider) in enumerate(unavailable_cases):
+        run_id = f"run-{name}-{index}"
+        _bind(tmp_path, run_id)
+        store.register(run_id, **{**_valid_inputs(), "provider": provider})
+        result = store.evaluate(run_id)
+        assert result["input_status"] == STATUS_UNAVAILABLE, name
+        assert result["issues"] == [{
+            "category": "provider",
+            "reason_code": REASON_PROVIDER_ARTIFACT_DIGEST_MISSING,
+        }], name
+        assert result["execution_authorized"] is False
+        assert result["dispatch_authorized"] is False
+        assert result["execution_proof"] is False
+
+    invalid_providers = [
+        {"identity": "provider-a"},
+        {"version": "3.0"},
+        {"identity": "provider-a", "version": "3.0", "artifact_digest": "sha256:bad"},
+        {"identity": "provider-a", "version": "3.0", "extra": 1},
+    ]
+    for provider in invalid_providers:
+        with pytest.raises(RunDescriptorInvalid):
+            store.register("run-provider-invalid", **{
+                **_valid_inputs(), "provider": provider,
+            })
+
+
+def test_local_file_mutable_reference_detection(tmp_path):
+    store = _store(tmp_path)
+    cases = [
+        ("latest", "latest"),
+        ("refs-latest", "refs/latest/config.yaml"),
+        ("upper-latest", "refs/LATEST/config.yaml"),
+        ("head", "HEAD"),
+        ("https-latest", "https://example.com/latest.json"),
+        ("http-config", "http://example.com/configs/agent.yaml"),
+        ("ftp-config", "ftp://example.com/configs/agent.yaml"),
+    ]
+    for index, (name, source) in enumerate(cases):
+        run_id = f"run-local-mutable-{name}-{index}"
+        _bind(tmp_path, run_id)
+        store.register(run_id, **{
+            **_valid_inputs(),
+            "config_ref": {
+                "kind": "local_file",
+                "source": source,
+                "content_digest": CONFIG_DIGEST,
+            },
+        })
+        result = store.evaluate(run_id)
+        assert result["input_status"] == STATUS_UNAVAILABLE, name
+        assert result["issues"] == [{
+            "category": "config", "reason_code": REASON_CONFIG_MUTABLE,
+        }], name
+
+    for index, source in enumerate(("configs/agent.yaml", "configs/latest2.yaml")):
+        run_id = f"run-local-fixed-{index}"
+        _bind(tmp_path, run_id)
+        store.register(run_id, **{
+            **_valid_inputs(),
+            "config_ref": {
+                "kind": "local_file",
+                "source": source,
+                "content_digest": CONFIG_DIGEST,
+            },
+        })
+        assert store.evaluate(run_id)["input_status"] == STATUS_AVAILABLE, source
+
+
+def test_external_service_mutable_reference_detection(tmp_path):
+    store = _store(tmp_path)
+
+    def _external(**overrides):
+        ref = {
+            "kind": "external_service",
+            "service": "cfg-service",
+            "resource": "agent/config",
+            "version_scope": "prod/namespace",
+            "version_id": "v-123",
+        }
+        ref.update(overrides)
+        return ref
+
+    cases = [
+        ("version-id-latest", {
+            "version_id": "latest", "content_digest": CONFIG_DIGEST,
+        }),
+        ("version-id-latest-verified", {
+            "version_id": "latest", "version_binding_verified": True,
+        }),
+        ("version-scope-latest", {
+            "version_scope": "prod/latest", "content_digest": CONFIG_DIGEST,
+        }),
+        ("version-scope-head-verified", {
+            "version_scope": "prod:HEAD", "version_binding_verified": True,
+        }),
+    ]
+    for index, (name, overrides) in enumerate(cases):
+        run_id = f"run-external-mutable-{name}-{index}"
+        _bind(tmp_path, run_id)
+        store.register(run_id, **{
+            **_valid_inputs(),
+            "config_ref": _external(**overrides),
+        })
+        result = store.evaluate(run_id)
+        assert result["input_status"] == STATUS_UNAVAILABLE, name
+        assert result["issues"] == [{
+            "category": "config", "reason_code": REASON_CONFIG_MUTABLE,
+        }], name
+
+    run_id = "run-external-fixed"
+    _bind(tmp_path, run_id)
+    store.register(run_id, **{
+        **_valid_inputs(),
+        "config_ref": _external(
+            version_scope="prod/namespace",
+            version_id="v-123",
+            content_digest=CONFIG_DIGEST,
+        ),
+    })
+    assert store.evaluate(run_id)["input_status"] == STATUS_AVAILABLE
 
 
 def test_evaluate_descriptor_not_found_and_read_only(tmp_path):

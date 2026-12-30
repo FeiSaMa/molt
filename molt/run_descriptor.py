@@ -13,10 +13,17 @@ fields (``scope``, ``snapshot``, ``generation``, ``content_digest``,
 pointer to a descriptor, so complete file removal, whole-chain rewrite or
 suffix truncation of either file cannot be detected locally.
 
-This slice does not query the real kernel or any external service, does not
-verify declared content, and does not implement Dispatch Intent, dispatch,
-recovery, lifecycle states, reference release or garbage collection. It never
-authorizes execution or dispatch.
+Declared input availability is checked locally from shape rules. Executor,
+model and provider require a tagged ``artifact_digest``; a missing or null
+digest is reported as ``unavailable``. ``config_ref`` entries marked
+``mutable``, and ``local_file`` sources or ``external_service`` version
+references that look like literal ``latest``/``head`` tokens or mutable
+``http(s)/ftp`` URLs, are reported as ``CONFIG_MUTABLE`` even when a
+``content_digest`` is present. These checks are lexical only: this slice does
+not query the real kernel or any external service, does not verify declared
+content, and does not implement Dispatch Intent, dispatch, recovery, lifecycle
+states, reference release or garbage collection. It never authorizes execution
+or dispatch.
 """
 
 from __future__ import annotations
@@ -70,6 +77,7 @@ REASON_EXECUTOR_ARTIFACT_DIGEST_MISSING = "EXECUTOR_ARTIFACT_DIGEST_MISSING"
 REASON_ADAPTER_MISSING = "ADAPTER_MISSING"
 REASON_ADAPTER_REVISION_MISSING = "ADAPTER_REVISION_MISSING"
 REASON_MODEL_ARTIFACT_DIGEST_MISSING = "MODEL_ARTIFACT_DIGEST_MISSING"
+REASON_PROVIDER_ARTIFACT_DIGEST_MISSING = "PROVIDER_ARTIFACT_DIGEST_MISSING"
 
 _RECORD_KEYS = frozenset({
     "format", "kind", "scope", "run_id",
@@ -304,17 +312,17 @@ def _validate_adapter(value):
 
 
 def _validate_provider(value):
-    if value is None:
-        return None
-    _require_shape(
-        value,
-        frozenset({"identity", "version"}),
-        frozenset(),
-        "provider",
-    )
-    _require_text(value["identity"], "provider.identity")
-    _require_text(value["version"], "provider.version")
-    return value
+    return _validate_executor_like(value, "provider")
+
+
+def _is_mutable_reference(text: str) -> bool:
+    lowered = text.lower()
+    if lowered.startswith(("http://", "https://", "ftp://")):
+        return True
+    normalized = lowered
+    for separator in ("/", ":", "@", "?", "#", "&", "="):
+        normalized = normalized.replace(separator, "/")
+    return any(token in ("latest", "head") for token in normalized.split("/"))
 
 
 def _validate_descriptor_record(record) -> dict:
@@ -425,8 +433,16 @@ def _descriptor_issues(record: dict) -> list[dict]:
         issues.append({"category": "config", "reason_code": REASON_CONFIG_MUTABLE})
     elif config["kind"] == "unverifiable":
         issues.append({"category": "config", "reason_code": REASON_CONFIG_UNVERIFIABLE})
+    elif config["kind"] == "local_file":
+        if _is_mutable_reference(config["source"]):
+            issues.append({"category": "config", "reason_code": REASON_CONFIG_MUTABLE})
     elif config["kind"] == "external_service":
         if (
+            _is_mutable_reference(config["version_id"])
+            or _is_mutable_reference(config["version_scope"])
+        ):
+            issues.append({"category": "config", "reason_code": REASON_CONFIG_MUTABLE})
+        elif (
             "content_digest" not in config
             and config.get("version_binding_verified") is not True
         ):
@@ -455,6 +471,12 @@ def _descriptor_issues(record: dict) -> list[dict]:
         issues.append({
             "category": "model",
             "reason_code": REASON_MODEL_ARTIFACT_DIGEST_MISSING,
+        })
+    provider = record["provider"]
+    if provider is not None and provider.get("artifact_digest") is None:
+        issues.append({
+            "category": "provider",
+            "reason_code": REASON_PROVIDER_ARTIFACT_DIGEST_MISSING,
         })
     return issues
 
@@ -1012,6 +1034,7 @@ __all__ = [
     "REASON_EXECUTOR_MISSING",
     "REASON_INPUT_AVAILABLE",
     "REASON_MODEL_ARTIFACT_DIGEST_MISSING",
+    "REASON_PROVIDER_ARTIFACT_DIGEST_MISSING",
     "REASON_STORE_BUSY",
     "STATUS_AVAILABLE",
     "STATUS_INDETERMINATE",
