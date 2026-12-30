@@ -14,8 +14,10 @@ pointer to a descriptor, so complete file removal, whole-chain rewrite or
 suffix truncation of either file cannot be detected locally.
 
 Declared input availability is checked locally from shape rules. Executor,
-model and provider require a tagged ``artifact_digest``; a missing or null
-digest is reported as ``unavailable``. ``config_ref`` entries marked
+model and provider require a tagged ``artifact_digest``; ``adapter`` requires
+both a ``revision`` and a tagged ``artifact_digest`` because a revision string
+alone cannot fixedly identify an input; a missing or null digest is reported
+as ``unavailable``. ``config_ref`` entries marked
 ``mutable``, and ``local_file`` sources or ``external_service`` version
 references that look like literal ``latest``/``head`` tokens or mutable
 ``http(s)/ftp`` URLs, are reported as ``CONFIG_MUTABLE`` even when a
@@ -80,6 +82,7 @@ REASON_EXECUTOR_MISSING = "EXECUTOR_MISSING"
 REASON_EXECUTOR_ARTIFACT_DIGEST_MISSING = "EXECUTOR_ARTIFACT_DIGEST_MISSING"
 REASON_ADAPTER_MISSING = "ADAPTER_MISSING"
 REASON_ADAPTER_REVISION_MISSING = "ADAPTER_REVISION_MISSING"
+REASON_ADAPTER_ARTIFACT_DIGEST_MISSING = "ADAPTER_ARTIFACT_DIGEST_MISSING"
 REASON_MODEL_ARTIFACT_DIGEST_MISSING = "MODEL_ARTIFACT_DIGEST_MISSING"
 REASON_PROVIDER_ARTIFACT_DIGEST_MISSING = "PROVIDER_ARTIFACT_DIGEST_MISSING"
 
@@ -310,7 +313,7 @@ def _validate_adapter(value):
     )
     if "revision" in value:
         _require_text(value["revision"], "adapter.revision")
-    if "artifact_digest" in value:
+    if "artifact_digest" in value and value["artifact_digest"] is not None:
         _require_tagged(value["artifact_digest"], "adapter.artifact_digest")
     return value
 
@@ -466,6 +469,11 @@ def _descriptor_issues(record: dict) -> list[dict]:
         issues.append({
             "category": "adapter",
             "reason_code": REASON_ADAPTER_REVISION_MISSING,
+        })
+    elif adapter.get("artifact_digest") is None:
+        issues.append({
+            "category": "adapter",
+            "reason_code": REASON_ADAPTER_ARTIFACT_DIGEST_MISSING,
         })
     model = record["model"]
     if model is not None and model.get("artifact_digest") is None:
@@ -1048,6 +1056,7 @@ __all__ = [
     "MAX_STATE_BYTES",
     "MAX_TEXT",
     "MIN_COMMIT",
+    "REASON_ADAPTER_ARTIFACT_DIGEST_MISSING",
     "REASON_ADAPTER_MISSING",
     "REASON_ADAPTER_REVISION_MISSING",
     "REASON_BINDINGS_CORRUPT",

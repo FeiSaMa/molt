@@ -98,6 +98,7 @@ def test_real_opencode_pinned_read_closes_m4_loop(tmp_path):
     from adapters.opencode.orchestrator import _revision
 
     adapter_revision = _revision()
+    adapter_artifact_digest = "sha256:" + adapter_revision
 
     harness_home = tmp_path / "harness-home"
     harness_home.mkdir(mode=0o700)
@@ -142,6 +143,7 @@ def test_real_opencode_pinned_read_closes_m4_loop(tmp_path):
                 executor_version=version,
                 executor_artifact_digest=binary_digest,
                 adapter_revision=adapter_revision,
+                adapter_artifact_digest=adapter_artifact_digest,
                 config_path="opencode.json",
             )
             assert inputs["config_ref"]["content_digest"] == (
@@ -153,7 +155,10 @@ def test_real_opencode_pinned_read_closes_m4_loop(tmp_path):
             descriptor = descriptors.register(run_id, **inputs)
             assert descriptor["snapshot"] == material["snapshot"]
             assert descriptor["executor"]["identity"] == "opencode"
-            assert descriptor["adapter"]["revision"] == adapter_revision
+            assert descriptor["adapter"] == {
+                "revision": adapter_revision,
+                "artifact_digest": adapter_artifact_digest,
+            }
             assert descriptors.evaluate(run_id)["input_status"] == "available"
 
             intents = DispatchIntentStore(workspace, scope=scope, provenance="synthetic")

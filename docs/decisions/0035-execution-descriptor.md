@@ -49,7 +49,7 @@ Binding v1 已冻结且没有 `descriptor_digest` 或类似逆向指针，因此
   - `unverifiable`：`note` 非空文本，始终 `unavailable`，category `config`，reason `CONFIG_UNVERIFIABLE`。
   - `config_ref=None`：`unavailable`，category `config`，reason `CONFIG_MISSING`；未知 `kind` 为非法 shape。
 - `executor`：`None` 或 `{identity, version, artifact_digest}`（`identity`/`version` 非空文本，`artifact_digest` 可为 `null` 或 tagged，可选键缺省视为缺失）。`None` → `unavailable` / `executor` / `EXECUTOR_MISSING`；`artifact_digest` 缺失或 `null` → fail-closed `unavailable` / `executor` / `EXECUTOR_ARTIFACT_DIGEST_MISSING`（本地无法证明版本串唯一识别制品）。
-- `adapter`：`None` 或 `{revision, artifact_digest?}`（`revision` 非空文本，可选 tagged `artifact_digest`；允许缺 `revision` 表达缺失）。`None` → `ADAPTER_MISSING`；缺 `revision` → `ADAPTER_REVISION_MISSING`；均 category `adapter`。
+- `adapter`：`None` 或 `{revision?, artifact_digest?}`（可选 `revision` 非空文本，可选 tagged `artifact_digest` 或 `null`；非法类型或额外键为非法 shape）。`None` → `ADAPTER_MISSING`；缺 `revision` → `ADAPTER_REVISION_MISSING`；有 `revision` 但 `artifact_digest` 缺失或 `null` → `ADAPTER_ARTIFACT_DIGEST_MISSING`；均 category `adapter`。仅 `revision` 不足以固定输入：只有 `revision` 与 tagged `artifact_digest` 同时存在才视为无 adapter issue（2026-12-30 架构审查澄清，对应五项不变量#3：版本字符串、可变路径或 `latest` 不能独立证明输入固定）。
 - `model`：`None`（未纳入，不检查）或 `{identity, version, artifact_digest}`；提供时同 executor 规则，缺 `artifact_digest`/为 `null` → `unavailable` / `model` / `MODEL_ARTIFACT_DIGEST_MISSING`。
 - `provider`：`None`（未纳入，不检查）或 `{identity, version, artifact_digest}`（`identity`/`version` 非空文本必需，`artifact_digest` 可选键，可为 `null` 或 tagged；缺 `identity`/`version` 为非法 shape）。提供时 `artifact_digest` 缺失或 `null` → fail-closed `unavailable` / `provider` / `PROVIDER_ARTIFACT_DIGEST_MISSING`（版本字符串不能独立证明输入固定）。
 

@@ -409,13 +409,17 @@ def descriptor_inputs(
     executor_version: str,
     executor_artifact_digest: str,
     adapter_revision: str,
+    adapter_artifact_digest: str,
     config_path: str = "opencode.json",
 ) -> dict:
     """Return keyword inputs for ``ExecutionDescriptorStore.register``.
 
     The pinned config is taken from the managed Snapshot files: its
     ``local_file`` content digest is the file's tagged SHA-256 from the
-    material. ``model`` and ``provider`` are not declared by this slice.
+    material. The adapter is described by both ``adapter_revision`` text and
+    a tagged ``adapter_artifact_digest``; a revision string alone does not
+    fixedly identify the adapter input. ``model`` and ``provider`` are not
+    declared by this slice.
     """
     files = _material_files(material)
     if not isinstance(config_path, str):
@@ -429,6 +433,10 @@ def descriptor_inputs(
     if not _tagged_digest(executor_artifact_digest):
         raise RunIntegrationError(
             "executor_artifact_digest must be a sha256:<64 hex> digest",
+        )
+    if not _tagged_digest(adapter_artifact_digest):
+        raise RunIntegrationError(
+            "adapter_artifact_digest must be a sha256:<64 hex> digest",
         )
     for field, value in (
         ("executor_identity", executor_identity),
@@ -450,7 +458,10 @@ def descriptor_inputs(
             "version": executor_version,
             "artifact_digest": executor_artifact_digest,
         },
-        "adapter": {"revision": adapter_revision},
+        "adapter": {
+            "revision": adapter_revision,
+            "artifact_digest": adapter_artifact_digest,
+        },
         "model": None,
         "provider": None,
     }

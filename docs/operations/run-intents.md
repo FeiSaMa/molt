@@ -170,7 +170,8 @@ ExecutionDescriptorStore(workspace, scope=scope, provenance="local").register(
                 "content_digest": "sha256:" + "66" * 32},
     executor={"identity": "harness-a", "version": "1.0.0",
               "artifact_digest": "sha256:" + "77" * 32},
-    adapter={"revision": "adapter-rev-1"},
+    adapter={"revision": "adapter-rev-1",
+             "artifact_digest": "sha256:" + "77" * 32},
 )
 
 intents = DispatchIntentStore(workspace, scope=scope, provenance="local")
@@ -194,6 +195,7 @@ assert view["execution_proof"] is False
 - **不发送任何真实请求**，不调用 adapter/harness/kernel/versioning/外部服务；`dispatch_authorized`/`execution_proof` 恒 `False`。
 - 整文件缺失、整链重写、尾截断在本地不可检测；intents/events 整文件缺失按空链处理，不证明从未发生派发；需要外部可信检查点。
 - 缺少 intent 本身不证明未发出：无 intent 时 `recover` 报告 `unknown`/`unknown` + `DISPATCH_STATUS_UNVERIFIED`，不报告 `bound`/`not_sent`；`possibly_sent` 为保守视图。`evaluate_dispatch_ready` 的 `ready` 恒为 `False`，仅 `intent_creation_ready` 表示本地可创建首个 Intent 的前置条件。按原身份查询、重放、取消、确认未发出与能力验证留待实施顺序第 6 项。
+- 重启/新 store 后 `IntentHandle` 不可得（`IntentHandle` 为进程内不可序列化对象），因此无法再 `mark_send_started`，也无法走完 `send_started` → `record_terminal("completed")`；Run 停在 `unknown/possibly_sent`，需要第 6 项的外部恢复/查询能力后才能继续确认或推进。
 - `failed`/`cancelled` 在发送前记录时，本切片仍报告 `dispatch_status=possibly_sent`，精确 `not_sent` 判定留待第 6 项能力与受控证据。
 - 本切片只校验本地记录、链、关联与声明输入可用性；不校验真实 kernel Snapshot 存在/提交、不验证内容摘要真实性、不证明执行发生或执行端消费。
 - 错误 owner 检查已实现，但常规非 root 测试无法构造。

@@ -30,6 +30,7 @@ from molt.run_descriptor import (
     DESCRIPTORS_NAME,
     FORMAT,
     KIND,
+    REASON_ADAPTER_ARTIFACT_DIGEST_MISSING,
     REASON_ADAPTER_MISSING,
     REASON_ADAPTER_REVISION_MISSING,
     REASON_BINDING_MISMATCH,
@@ -105,7 +106,7 @@ def _executor(digest=EXEC_DIGEST):
 
 
 def _adapter():
-    return {"revision": "adapter-rev-1"}
+    return {"revision": "adapter-rev-1", "artifact_digest": EXEC_DIGEST}
 
 
 def _model(digest=MODEL_DIGEST):
@@ -410,6 +411,7 @@ def test_invalid_identity_shapes_raise_invalid_without_sidecar(tmp_path):
         {"adapter": {"revision": ""}},
         {"adapter": {"revision": "r", "extra": 1}},
         {"adapter": {"artifact_digest": "sha256:abc"}},
+        {"adapter": {"revision": "r", "artifact_digest": "sha256:abc"}},
         {"model": {"identity": "x"}},
         {"model": {"identity": "x", "version": "1", "artifact_digest": "bad"}},
         {"model": {"identity": "x", "version": "1", "extra": 1}},
@@ -751,6 +753,12 @@ def test_evaluate_unavailable_branches(tmp_path):
         ("adapter-no-revision", {
             "adapter": {},
         }, "adapter", REASON_ADAPTER_REVISION_MISSING),
+        ("adapter-no-digest", {
+            "adapter": {"revision": "adapter-rev-1"},
+        }, "adapter", REASON_ADAPTER_ARTIFACT_DIGEST_MISSING),
+        ("adapter-null-digest", {
+            "adapter": {"revision": "adapter-rev-1", "artifact_digest": None},
+        }, "adapter", REASON_ADAPTER_ARTIFACT_DIGEST_MISSING),
         ("model-no-digest", {
             "model": {"identity": "model-a", "version": "2.0"},
         }, "model", REASON_MODEL_ARTIFACT_DIGEST_MISSING),

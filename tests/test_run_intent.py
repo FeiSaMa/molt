@@ -103,7 +103,7 @@ def _valid_inputs():
             "version": "1.0.0",
             "artifact_digest": EXEC_DIGEST,
         },
-        "adapter": {"revision": "adapter-rev-1"},
+        "adapter": {"revision": "adapter-rev-1", "artifact_digest": EXEC_DIGEST},
         "model": None,
         "provider": None,
     }

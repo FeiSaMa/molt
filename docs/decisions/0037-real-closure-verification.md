@@ -67,9 +67,9 @@
 - `read_kernel_material(sandbox, snapshot, generation) -> dict`
 - `verify_kernel_material(sandbox, material) -> dict`
 - `export_verified_tree(sandbox, material, parent) -> Path`
-- `descriptor_inputs(material, *, executor_identity, executor_version, executor_artifact_digest, adapter_revision, config_path="opencode.json") -> dict`
+- `descriptor_inputs(material, *, executor_identity, executor_version, executor_artifact_digest, adapter_revision, adapter_artifact_digest, config_path="opencode.json") -> dict`
 
-`descriptor_inputs` 要求 material 的文件中包含 `config_path`，返回 `ExecutionDescriptorStore.register` 可直接使用的关键字参数：`config_ref={"kind":"local_file","source":config_path,"content_digest":files[config_path]["sha256"]}`、`executor={"identity","version","artifact_digest"}`、`adapter={"revision"}`、`model=None`、`provider=None`。executor 的版本字符串与实际二进制摘要分开记录（R16：版本号不能唯一识别构建时须记录制品摘要）。
+`descriptor_inputs` 要求 material 的文件中包含 `config_path`，返回 `ExecutionDescriptorStore.register` 可直接使用的关键字参数：`config_ref={"kind":"local_file","source":config_path,"content_digest":files[config_path]["sha256"]}`、`executor={"identity","version","artifact_digest"}`、`adapter={"revision", "artifact_digest"}`、`model=None`、`provider=None`。executor 与 adapter 的版本/修订字符串都必须与实际制品摘要分开记录（R16/五项不变量：版本号或任意 revision 文本不能独立证明输入固定）。
 
 模块仅依赖标准库、`molt.core.hash` 与 `molt.version_files.validate_paths`；不导入 `kernel_client`、`versioning` 或 `adapters`，不提供任何 dispatch/authorize/send 或 kernel 写入函数，也不新增 CLI。
 

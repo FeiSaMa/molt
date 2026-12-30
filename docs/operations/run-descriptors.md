@@ -60,7 +60,7 @@
 ### `executor` / `adapter` / `model` / `provider`
 
 - `executor`：`None` 或 `{identity, version, artifact_digest?}`（`identity`/`version` 文本，`artifact_digest` 可为 `null` 或 tagged）。`None` → `unavailable` / `executor` / `EXECUTOR_MISSING`；`artifact_digest` 缺失或 `null` → fail-closed `unavailable` / `executor` / `EXECUTOR_ARTIFACT_DIGEST_MISSING`。
-- `adapter`：`None` 或可含 `revision`（文本）、`artifact_digest`（tagged）的对象；允许 `{}` 表达缺 `revision`。`None` → `unavailable` / `adapter` / `ADAPTER_MISSING`；缺 `revision` → `ADAPTER_REVISION_MISSING`。
+- `adapter`：`None` 或可含 `revision`（文本）、`artifact_digest`（tagged 或 `null`）的对象；允许 `{}` 表达缺 `revision`，允许有 `revision` 但缺 `artifact_digest`。仅 `revision` 文本不能独立证明输入固定，必须同时有 tagged `artifact_digest` 才视为固定。`None` → `unavailable` / `adapter` / `ADAPTER_MISSING`；缺 `revision` → `ADAPTER_REVISION_MISSING`；有 `revision` 但 `artifact_digest` 缺失或 `null` → `ADAPTER_ARTIFACT_DIGEST_MISSING`。
 - `model`：`None`（未纳入，不检查）或 `{identity, version, artifact_digest?}`；提供时同 executor 规则，`artifact_digest` 缺失或 `null` → `unavailable` / `model` / `MODEL_ARTIFACT_DIGEST_MISSING`。
 - `provider`：`None`（未纳入，不检查）或 `{identity, version, artifact_digest?}`（`identity`/`version` 文本且必需，缺失字段为非法 shape；`artifact_digest` 可为 `null` 或 tagged）。提供时 `artifact_digest` 缺失或 `null` → fail-closed `unavailable` / `provider` / `PROVIDER_ARTIFACT_DIGEST_MISSING`（版本字符串不能独立证明输入固定）。
 
@@ -77,7 +77,7 @@ record = store.register(
                 "content_digest": "sha256:..."},
     executor={"identity": "harness-a", "version": "1.0.0",
               "artifact_digest": "sha256:..."},
-    adapter={"revision": "adapter-rev-1"},
+    adapter={"revision": "adapter-rev-1", "artifact_digest": "sha256:..."},
     model=None,
     provider=None,
 )
@@ -133,6 +133,7 @@ result = store.evaluate("run-1")           # 声明输入可用性
 | `executor.artifact_digest` 缺失或 `null` | `unavailable` | `executor` / `EXECUTOR_ARTIFACT_DIGEST_MISSING` | record |
 | `adapter=None` | `unavailable` | `adapter` / `ADAPTER_MISSING` | record |
 | `adapter` 缺 `revision` | `unavailable` | `adapter` / `ADAPTER_REVISION_MISSING` | record |
+| `adapter` 有 `revision` 但 `artifact_digest` 缺失或 `null` | `unavailable` | `adapter` / `ADAPTER_ARTIFACT_DIGEST_MISSING` | record |
 | `model.artifact_digest` 缺失或 `null` | `unavailable` | `model` / `MODEL_ARTIFACT_DIGEST_MISSING` | record |
 | `provider.artifact_digest` 缺失或 `null` | `unavailable` | `provider` / `PROVIDER_ARTIFACT_DIGEST_MISSING` | record |
 

@@ -224,8 +224,13 @@ def test_real_kernel_binding_descriptor_intent_closed_loop(tmp_path):
                 executor_version="1.0.0",
                 executor_artifact_digest="sha256:" + sha256_bytes(b"synthetic-executor"),
                 adapter_revision="synthetic-adapter-v1",
+                adapter_artifact_digest="sha256:" + sha256_bytes(b"synthetic-adapter-v1"),
                 config_path="opencode.json",
             )
+            assert inputs["adapter"] == {
+                "revision": "synthetic-adapter-v1",
+                "artifact_digest": "sha256:" + sha256_bytes(b"synthetic-adapter-v1"),
+            }
             assert inputs["config_ref"] == {
                 "kind": "local_file",
                 "source": "opencode.json",
@@ -548,6 +553,7 @@ def test_integration_fail_closed_on_missing_or_tampered_snapshot(tmp_path):
                 executor_version="1.0.0",
                 executor_artifact_digest="sha256:" + sha256_bytes(b"synthetic-executor"),
                 adapter_revision="synthetic-adapter-v1",
+                adapter_artifact_digest="sha256:" + sha256_bytes(b"synthetic-adapter-v1"),
                 config_path="opencode.json",
             )
             ExecutionDescriptorStore(

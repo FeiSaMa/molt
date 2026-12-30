@@ -19,7 +19,7 @@
 | `read_kernel_material(sandbox, snapshot, generation) -> dict` | 调用 `sandbox.show(bare_snapshot(snapshot))` 并用 `derive_snapshot_material` 返回 material。 |
 | `verify_kernel_material(sandbox, material) -> dict` | 重新 `sandbox.show(bare_snapshot(material["snapshot"]))`，以 `material["generation"]` 重新派生；仅当 `snapshot`/`generation`/`content_digest`/`files` 全部与传入 material 一致时返回新 material，否则失败。 |
 | `export_verified_tree(sandbox, material, parent) -> Path` | 调用 `sandbox.export_tree(parent, snapshot=<bare>)`，校验 `export["snapshot"]` 与 bare 匹配、`tree` 存在，调用 `verify_export_tree` 后返回 tree `Path`。 |
-| `descriptor_inputs(material, *, executor_identity, executor_version, executor_artifact_digest, adapter_revision, config_path="opencode.json") -> dict` | 要求 material 文件包含 `config_path`；返回 `ExecutionDescriptorStore.register` 可用的 `config_ref`（`local_file`，source=`config_path`，content_digest=`files[config_path]["sha256"]`）、`executor`、`adapter={"revision": ...}`、`model=None`、`provider=None`。 |
+| `descriptor_inputs(material, *, executor_identity, executor_version, executor_artifact_digest, adapter_revision, adapter_artifact_digest, config_path="opencode.json") -> dict` | 要求 material 文件包含 `config_path`；`executor_artifact_digest` 与 `adapter_artifact_digest` 均须为 tagged `sha256:<64hex>`；返回 `ExecutionDescriptorStore.register` 可用的 `config_ref`（`local_file`，source=`config_path`，content_digest=`files[config_path]["sha256"]`）、`executor`、`adapter={"revision": adapter_revision, "artifact_digest": adapter_artifact_digest}`、`model=None`、`provider=None`。 |
 
 模块不提供任何 dispatch / authorize / send / kernel 写入函数。
 
@@ -46,7 +46,7 @@ content_digest = "sha256:" + sha256_hex(canonical_json({
 3. `read_kernel_material(sandbox, receipt["snapshot"], receipt["current"]["generation"])` 派生 material，并可重算 `content_digest` 复核。
 4. `RunBindingStore(workspace, scope=scope, provenance="synthetic").bind(run_id, snapshot=material["snapshot"], generation=material["generation"], content_digest=material["content_digest"])`，随后用 `verify_binding_matches_material(binding, material)` 核对。
 5. `SnapshotReferenceManager(workspace, scope).lookup(material["snapshot"])` 应为 `referenced` 并包含该 run。
-6. `descriptor_inputs(material, executor_identity=..., executor_version=..., executor_artifact_digest=..., adapter_revision=..., config_path="opencode.json")` → `ExecutionDescriptorStore.register(run_id, **inputs)`；`evaluate(run_id)["input_status"]` 应为 `available`。
+6. `descriptor_inputs(material, executor_identity=..., executor_version=..., executor_artifact_digest=..., adapter_revision=..., adapter_artifact_digest=..., config_path="opencode.json")` → `ExecutionDescriptorStore.register(run_id, **inputs)`；`evaluate(run_id)["input_status"]` 应为 `available`。
 7. 创建 intent 前调用 `verify_kernel_material(sandbox, material)` 重新核验；失败则 fail closed，不创建 intent：
    - `DispatchIntentStore.create_intent(run_id)` → `IntentHandle`；
    - `mark_send_started(handle)`；
@@ -110,6 +110,7 @@ inputs = descriptor_inputs(
     executor_version=version,
     executor_artifact_digest="sha256:<binary sha256>",
     adapter_revision=revision,
+    adapter_artifact_digest="sha256:<adapter artifact sha256>",
     config_path="opencode.json",
 )
 ExecutionDescriptorStore(workspace, scope=scope, provenance="synthetic").register(run_id, **inputs)
