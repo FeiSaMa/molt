@@ -4,6 +4,8 @@
 
 状态：Proposed 最小切片，见 [ADR-0036](../decisions/0036-dispatch-intent-recovery.md)（待维护者评审）。它不声明 M4 或 Phase 2 完成，不授权执行或真实派发。
 
+真实 Kernel 输入派生与 Harness pinned read 的只读桥接（第 6 项验证切片，不发送请求）见 [Run 集成验证](run-integration.md) 与 [ADR-0037](../decisions/0037-real-closure-verification.md)（Proposed）。
+
 ## 存储与文件安全
 
 - 文件位置：

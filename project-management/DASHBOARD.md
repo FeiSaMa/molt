@@ -48,6 +48,8 @@ verified_at: 2026-12-29
 
 2026-12-30 — maintainer FeiSaMa accepted [ADR-0034](../docs/decisions/0034-snapshot-reference-lifecycle.md) and [ADR-0035](../docs/decisions/0035-execution-descriptor.md), freezing minimal Snapshot reference protection and Execution Descriptor semantics with five invariants: Descriptor must associate a unique valid Binding; no silent Descriptor replacement for the same Run; version strings, mutable paths or `latest` cannot alone prove fixed input; missing or unverifiable required inputs are explicitly `unavailable`; unavailable inputs must not enter real Dispatch. Work is now at item 5 (Dispatch Intent + recovery state machine), still to do; the dispatch boundary is unchanged. Phase 1 remains DONE; route state and phase status unchanged.
 
+2026-12-30 — items 5 and 6 implemented on `work/m4-run-binding` for maintainer review: [ADR-0036](../docs/decisions/0036-dispatch-intent-recovery.md) (local dispatch intent + conservative recovery, Proposed), [ADR-0037](../docs/decisions/0037-real-closure-verification.md) (real kernel + real OpenCode `debug agents` no-model pinned-read closure, Proposed). Verified ad-hoc 66 tests passed with real `MOLT_KERNEL_BIN` and real `opencode`, ruff clean. No model inference, real dispatch, external side effects or adapter capability verification; `ready` remains false. Phase 1 remains DONE; route state and phase status unchanged.
+
 ## Evidence index
 
 | Document | Covers |
