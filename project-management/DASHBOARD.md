@@ -52,6 +52,8 @@ verified_at: 2026-12-29
 
 2026-12-30 — maintainer FeiSaMa accepted ADR-0036 (with two limitations) and ADR-0037 (limited verification conclusion). Feature expansion paused; next action is a branch-wide cross-slice review of `work/m4-run-binding` (persistence order, concurrency, crash windows, multi-sidecar referential consistency) before architectural audit, fault injection, push/PR/CI, R1–R16 acceptance matrix and Phase 2 gate ruling.
 
+2026-12-30 — `work/m4-run-binding` pushed as PR #176; CI run 52767152372 all checks pass (lint/schema/boundary/audit/kernel/full-suite/secret-scan plus native packages 3-distro build/install checks). [M4 acceptance matrix](../docs/recovery/m4-acceptance-matrix.md) established (does not claim M4/Phase 2 complete). [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) is Proposed, awaiting maintainer ruling on Phase 2 entry eligibility and the first M5 slice. Phase 1 remains DONE; route state and phase status unchanged.
+
 ## Evidence index
 
 | Document | Covers |
@@ -59,6 +61,7 @@ verified_at: 2026-12-29
 | [v8-repository-state.md](../docs/recovery/v8-repository-state.md) | Historical branch, PR, CI, and test snapshot at `dae1f6f` |
 | [universal-integration-readiness.md](../docs/recovery/universal-integration-readiness.md) | Historical `dae1f6f` readiness assessment; current status in ADR-0031 |
 | [phase-1-closure-2026-12-29.md](../docs/recovery/phase-1-closure-2026-12-29.md) | 2026-12-29 Phase 1 closure evidence index (C-1/C-3/C-4/C-5) |
+| [m4-acceptance-matrix.md](../docs/recovery/m4-acceptance-matrix.md) | M4 R1–R16 acceptance evidence matrix at `eea3ab3` (PR #176, CI run 52767152372); does not claim M4/Phase 2 complete |
 | [v7-delivery-closure.md](../docs/recovery/v7-delivery-closure.md) | Pre-merge v7 dependency graph and review criteria |
 | [v7-architecture-integration-assessment.md](../docs/recovery/v7-architecture-integration-assessment.md) | Pre-merge v7 layer mapping, kernel boundary impact, F07/F08 limits |
 | [implementation-documentation-audit.md](../docs/recovery/implementation-documentation-audit.md) | Contract register, contradictions, stale claims, smallest corrections |
