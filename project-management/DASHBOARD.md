@@ -1,7 +1,7 @@
 # Dashboard
 
 as_of: 2026-12-31
-baseline: e01efbe
+baseline: 89388cd
 scope: One-screen operational view: current phase pointer, top blockers, in-flight work, and where evidence lives.
 does_not_own: Gate definitions — [long-term-architecture.md](../docs/roadmap/long-term-architecture.md); current status — [docs/roadmap.md](../docs/roadmap.md); task detail — [phase-1 backlog](tasks/phase-1-backlog.md), [future research backlog](tasks/future-research-backlog.md); phase/milestone index — [ROADMAP.md](ROADMAP.md).
 
@@ -14,7 +14,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
-| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 merged (`e01efbe`); M5-S3 S3a merged (`19c28c7`) and accepted/closed; M5-S3 overall PARTIAL; S3b CLOSED (`4050b4b`), S3c merged (`0e18434`). [S3d local implementation](../docs/operations/s3d-acceptance.md) IN PROGRESS, unmerged. ThinkPad passed V1–V8 before the Critic fixes. PR #184 and M5-S3 acceptance remain pending. M4 remaining tracked in parallel | 2026-12-31 |
+| Current route | Frozen Phase 2 route P2-0 … P2-5 ([roadmap.md](../docs/roadmap.md), [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)): **P2-0 DONE** — M5-S3 CLOSED (`89388cd`, [closure record](../docs/recovery/m5-s3-closure-2026-12-31.md)); **P2-1 M4 正式验收重评 NEXT**; P2-2 Session 最小 fork/restore PLANNED; P2-3 proc.exec + 受控 model.invoke PLANNED; P2-4 有界真实 Run PLANNED（另行授权）; P2-5 Phase 2 CLOSE PENDING. M5-S1/S2/S3-S3a/S3b/S3c/S3d merged; M5 remaining: P2-2. ADR-0045 Accepted (boundary/evolution objects/Agent-facing API direction); M6/M7 pre-research in parallel, non-formal | 2026-12-31 |
 
 ## Top blockers
 
@@ -28,8 +28,8 @@ Task IDs only; status and acceptance criteria live in the task rows.
 
 verified_at: 2026-12-29
 
-- Engineering mainline: M4 Run Binding contract first; then M5 Session/Runtime minimal slices, permissions/approval/evidence closure, Phase 2 acceptance ([ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md)).
-- Research branch: M6/M7 pre-research with real Miyu task set/observations/evaluation experiments; non-formal data only (PR #174 prototype; see [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md)).
+- Engineering mainline: frozen Phase 2 route — **P2-1 M4 正式验收重评 (NEXT)** → P2-2 Session 最小 fork/restore → P2-3 proc.exec + 受控 model.invoke → P2-4 单独授权的有界真实 Run → P2-5 Phase 2 CLOSE ([roadmap.md](../docs/roadmap.md)).
+- Research branch: M6/M7 pre-research (Dispatch Evaluation + Completion Evaluation candidates) with `pre-research` / `formal=false`; Miyu Completion & Reflection Plugin as external independent pre-research ([completion-reflection](../docs/research/completion-reflection.md)).
 - Not in this view: [V8R-31 … V8R-39](tasks/future-research-backlog.md) (each row carries its own gate)
 
 ## Since last update
@@ -78,6 +78,8 @@ verified_at: 2026-12-29
 | [universal-integration-readiness.md](../docs/recovery/universal-integration-readiness.md) | Historical `dae1f6f` readiness assessment; current status in ADR-0031 |
 | [phase-1-closure-2026-12-29.md](../docs/recovery/phase-1-closure-2026-12-29.md) | 2026-12-29 Phase 1 closure evidence index (C-1/C-3/C-4/C-5) |
 | [m4-acceptance-matrix.md](../docs/recovery/m4-acceptance-matrix.md) | M4 R1–R16 acceptance evidence matrix at `eea3ab3` (PR #176, CI run 52767152372); does not claim M4/Phase 2 complete |
+| [m5-s3-closure-2026-12-31.md](../docs/recovery/m5-s3-closure-2026-12-31.md) | M5-S3 four-slice merge evidence (S3a–S3d), V1–V8 acceptance limits, CLOSED ruling under P2-0 |
+| [completion-reflection.md](../docs/research/completion-reflection.md) | External Completion & Reflection Plugin pre-research, Completion Evaluation candidates, five archived real cases (`pre-research` / `formal=false`) |
 | [v7-delivery-closure.md](../docs/recovery/v7-delivery-closure.md) | Pre-merge v7 dependency graph and review criteria |
 | [v7-architecture-integration-assessment.md](../docs/recovery/v7-architecture-integration-assessment.md) | Pre-merge v7 layer mapping, kernel boundary impact, F07/F08 limits |
 | [implementation-documentation-audit.md](../docs/recovery/implementation-documentation-audit.md) | Contract register, contradictions, stale claims, smallest corrections |
@@ -101,3 +103,7 @@ No row on this page is `INDEPENDENTLY_VERIFIED`. Tiers used elsewhere in this tr
 2026-12-31 — M5-S3c PR #183 squash-merged as `0e18434` (CI 12/12) → S3c merged; M5-S3 remains PARTIAL. Maintainer FeiSaMa one-shot authorized S3d acceptance matrix V1–V8 and filed [ADR-0044](../docs/decisions/0044-m5-s3d-acceptance.md) Accepted (V8 independent receipt recomputation must not merely re-call the implementation; no real model calls / production fault injection / external side effects / frozen-contract changes / large modules).
 
 2026-12-31 — [M5-S3d local implementation](../docs/operations/s3d-acceptance.md) IN PROGRESS on `work/m5-s3d-acceptance`, unmerged. Router verified the synthetic governance paths. V5 and V8 reported `SANDBOX_UNAVAILABLE`. ThinkPad passed the no-model matrix after the Critic fixes (`6c2ad86`: 325 passed, 0 skipped; 8/8, exit 0; evidence matrix-final.json). PR #184 and M5-S3 acceptance remain pending. M5-S3 remains PARTIAL.
+
+2026-12-31 — M5-S3d PR #184 squash-merged as `89388cd` (CI 7/7 SUCCESS) and [M5-S3 CLOSED](../docs/recovery/m5-s3-closure-2026-12-31.md) under holder FeiSaMa's P2-0 ruling; scope ruling references [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) directly (no separate range ADR). M5-S3 limits preserved: no real model calls, no external side effects, Router `sandbox_unavailable`, unverified recovery capabilities `unavailable`, no cross-system exactly-once. Phase 2 remains IN PROGRESS; **P2-1 M4 formal acceptance re-evaluation is NEXT**.
+
+2026-12-31 — Long-term architecture planning refresh: [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) Accepted (Molt manages evolution without implementing intelligent behaviour; E1–E5 evolution objects and declarative/artifact/runtime-state distinction; Agent-facing API direction; completion/reflection external pre-research; optimization participant openness). [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md) D3 amended (entry vs completion gates; original text retained). [Long-term architecture](../docs/roadmap/long-term-architecture.md) dual-execution-path condition marked superseded by ADR-0045 D7 (self-built execution endpoint is a future optional capability with no assigned stage). [Completion & Reflection pre-research](../docs/research/completion-reflection.md) added (`pre-research` / `formal=false`).

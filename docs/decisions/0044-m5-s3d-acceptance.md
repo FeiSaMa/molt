@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa 2026-12-31 一次性授权 S3d 完整验收矩阵；启动条件 main `0e18434` push CI 实际通过）。S3d IN PROGRESS（PR #184，未合并） |
+| 状态 | Accepted（维护者 FeiSaMa 2026-12-31 一次性授权 S3d 完整验收矩阵；启动条件 main `0e18434` push CI 实际通过）。S3d 已合并（`89388cd`，PR #184，CI 7/7）；M5-S3 CLOSED（见[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)） |
 | 日期 | 2026-12-31 |
 | 基线 | `0e18434`（`main`，S3c 合并后；分支 `work/m5-s3d-acceptance`） |
 | 关联 | [ADR-0041](0041-m5-s3-runtime-enforcement.md) D6（组合行为验收七个场景）、[ADR-0042](0042-m5-s3b-consumption-isolation.md)、[ADR-0043](0043-m5-s3c-opencode-wiring.md) |
@@ -86,3 +86,4 @@ main CI 通过 → S3d 一次性授权 → 组合测试与故障注入 → 独�
 | 日期 | 基线 | 修订内容 | 来源 |
 |---|---|---|---|
 | 2026-12-31 | `0e18434` | 初稿 Accepted：V1–V8 矩阵、一次性授权范围、V8 独立复算要求、收尾流程与勘误（ADR-0041 D6） | 维护者 FeiSaMa 2026-12-31 裁决 |
+| 2026-12-31 | `89388cd` | S3d 合并（PR #184，CI 7/7）；M5-S3 CLOSED | 维护者 P2-0 裁决 |

@@ -1,7 +1,7 @@
 # M5-S3d 组合验收与独立复算
 
 2026-12-31，[ADR-0044](../decisions/0044-m5-s3d-acceptance.md) 已接受。S3c 已合并于 `0e18434`，ThinkPad 四步验收已完成。
-`work/m5-s3d-acceptance` 上的 S3d 已获授权，**IN PROGRESS**（PR #184，未合并）。M5-S3 仍为 **PARTIAL**，整体验收待定。
+S3d 已合并（PR #184 → `89388cd`，CI 7/7）；**M5-S3 已 CLOSED**（2026-12-31，见[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。
 
 ## 覆盖与实跑状态
 
