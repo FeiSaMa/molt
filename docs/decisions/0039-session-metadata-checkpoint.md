@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；设计方向接受，PR 暂缓合并） |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；设计方向接受）。后续更新：M5-S1 实现已随 PR #177 合并为 `1091529`；本切片合并不声明 M5 或 Phase 2 完成。历史状态：合并前曾暂缓。 |
 | 日期 | 2026-12-30 |
 | 基线 | `c6ec8fc`（分支 `work/m5-s1-session`；实现位于该工作树） |
 | 关联 | [ADR-0038](0038-phase2-entry-and-m5-slice.md)、[ADR-0022](0022-session-tree.md)、[ADR-0033](0033-m4-run-binding-minimal-slice.md)、[session-state](../operations/session-state.md) |
@@ -77,7 +77,7 @@
 
 ## 非声明
 
-- 本 ADR 已 **Accepted**（设计方向接受）；不修改或替代任何其他已接受 ADR 的结论。PR 保持 open 供评审，暂缓合并。
+- 本 ADR 已 **Accepted**（设计方向接受）；不修改或替代任何其他已接受 ADR 的结论。撰写时 PR 保持 open 供评审、暂缓合并；后续 M5-S1 实现已随 PR #177 合并为 `1091529`（历史状态保留）。
 - 本切片不声明 M5-S1、Phase 2 或 M4 完成，不修改 roadmap/阶段状态 token。
 - 本地 sidecar 哈希链只检测记录一致性、断链与部分行，不证明记录真实性或防篡改，不能检测整链重写或完整尾部截断；它不证明任何文件快照已提交、可恢复或已应用。
 - 独立 Critic 审查通过，但本地测试与记录层证据不替代维护者合并验收或其他独立复核。
@@ -90,7 +90,7 @@
 2. 接受 `restore_session` 的“只读报告、不切换 Workspace Snapshot、无 checkpoint 抛 `SessionNotFound`”语义作为 M5-S1 固定契约。
 3. 接受将 `session-state` 加入 project 保留路径，并在后续 M5 切片继续沿用独立 sidecar 边界。
 4. 后续切片另立 ADR 处理真正的文件恢复、会话树/fork 与 checkpoint 生命周期。
-5. **推送 `work/m5-s1-session` 并创建独立 Draft PR**：因 #175/#176 尚未合并，Draft PR 以 `work/m4-run-binding` 为临时 base，使审查范围仅包含本切片；待 #175、#176 合并后同步 main、调整 base 并重新运行 CI。当前不直接合入 main，暂缓合并。
+5. **推送 `work/m5-s1-session` 并创建独立 Draft PR**：因 #175/#176 尚未合并，Draft PR 以 `work/m4-run-binding` 为临时 base，使审查范围仅包含本切片；待 #175、#176 合并后同步 main、调整 base 并重新运行 CI。当前不直接合入 main，暂缓合并（历史执行顺序；后续 M5-S1 已随 PR #177 合并为 `1091529`）。
 6. M5-S2 进入实现前，先完成上述合并链。
 
 ### 保留限制

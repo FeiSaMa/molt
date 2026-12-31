@@ -1,35 +1,36 @@
 # Dashboard
 
-as_of: 2026-12-31
-baseline: 89388cd
-scope: One-screen operational view: current phase pointer, top blockers, in-flight work, and where evidence lives.
-does_not_own: Gate definitions — [long-term-architecture.md](../docs/roadmap/long-term-architecture.md); current status — [docs/roadmap.md](../docs/roadmap.md); task detail — [phase-1 backlog](tasks/phase-1-backlog.md), [future research backlog](tasks/future-research-backlog.md); phase/milestone index — [ROADMAP.md](ROADMAP.md).
+as_of: 2027-01-01
+baseline: ddf9ecc (docs/governance-20270101; current execution baseline 89388cd)
+scope: One-screen operational view: current status, top blockers, NEXT/in-flight work, and evidence index.
+does_not_own: Gate definitions and long-term principles — [long-term-architecture.md](../docs/roadmap/long-term-architecture.md); near-term execution order, current route and deferrals — [docs/roadmap.md](../docs/roadmap.md); task detail — [phase-1 backlog](tasks/phase-1-backlog.md), [future research backlog](tasks/future-research-backlog.md); phase/milestone index — [ROADMAP.md](ROADMAP.md); unified navigation and full authority table — [docs/README.md](../docs/README.md).
 
 ## Current phase & as-of
 
-Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase gates from [long-term-architecture.md](../docs/roadmap/long-term-architecture.md). This page carries no status token of its own.
+Current status, blockers, NEXT and evidence index are maintained on this page. Near-term execution order, current route and explicit deferrals live in [docs/roadmap.md](../docs/roadmap.md); phase gates and long-term principles live in [long-term-architecture.md](../docs/roadmap/long-term-architecture.md). If these disagree, gate definitions come from long-term architecture, route/order from roadmap, and current status/evidence from this page.
 
 | Field | Value | verified_at |
 | --- | --- | --- |
-| Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
-| Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
+| Current status | Phase 0 DONE · Phase 1 DONE (ADR-0031) · Phase 2 IN PROGRESS (ADR-0038) · M5-S3 CLOSED (`89388cd`) · P2-0 DONE / CLOSED · **P2-1 M4 正式验收重评 NEXT**（M4 尚未正式完成）· P2-2…P2-5 PLANNED/PENDING · Phase 3/4 not started · M6/M7 pre-research only (`pre-research` / `formal=false`) | 2026-12-31 |
+| Current route | Frozen Phase 2 route P2-0 → P2-1 → P2-2 → P2-3 → P2-4 → P2-5; explicit ordering and deferrals in [docs/roadmap.md §0](../docs/roadmap.md#0-当前路线与状态摘要2027-01-01); P2-0 scope ruling [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md); M5-S1/S2/S3a–S3d merged; M5 remaining P2-2 | 2026-12-31 |
+| Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5; Phase 2 gates remain in effect | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
-| Current route | Frozen Phase 2 route P2-0 … P2-5 ([roadmap.md](../docs/roadmap.md), [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)): **P2-0 DONE** — M5-S3 CLOSED (`89388cd`, [closure record](../docs/recovery/m5-s3-closure-2026-12-31.md)); **P2-1 M4 正式验收重评 NEXT**; P2-2 Session 最小 fork/restore PLANNED; P2-3 proc.exec + 受控 model.invoke PLANNED; P2-4 有界真实 Run PLANNED（另行授权）; P2-5 Phase 2 CLOSE PENDING. M5-S1/S2/S3-S3a/S3b/S3c/S3d merged; M5 remaining: P2-2. ADR-0045 Accepted (boundary/evolution objects/Agent-facing API direction); M6/M7 pre-research in parallel, non-formal | 2026-12-31 |
+| Evidence | [Phase 1 closure](../docs/recovery/phase-1-closure-2026-12-29.md) · [M4 acceptance matrix](../docs/recovery/m4-acceptance-matrix.md) · [M5-S3 closure record](../docs/recovery/m5-s3-closure-2026-12-31.md) | 2026-12-31 |
 
 ## Top blockers
 
 | # | Blocker | Evidence | Task | verified_at |
 | --- | --- | --- | --- | --- |
-| — | None for Phase 1. C-2 removed; C-1 accepted on C1-IA diagnostic matrix 16/16 under ADR-0031; C-3/C-4 executed, C-5 rule applied. | [ADR-0031](../docs/decisions/0031-phase1-closure-2026-12-29.md) · [closure evidence](../docs/recovery/phase-1-closure-2026-12-29.md) | — | 2026-12-29 |
+| — | No open Phase 1 blocker. Phase 2 next gate: **P2-1 M4 formal acceptance re-evaluation**; M4 is not formally complete. M6/M7 formal entry is not opened. | [ADR-0031](../docs/decisions/0031-phase1-closure-2026-12-29.md) · [M4 acceptance matrix](../docs/recovery/m4-acceptance-matrix.md) · [M5-S3 closure record](../docs/recovery/m5-s3-closure-2026-12-31.md) | P2-1 (NEXT) | 2026-12-31 |
 
 ## In-flight
 
 Task IDs only; status and acceptance criteria live in the task rows.
 
-verified_at: 2026-12-29
+verified_at: 2026-12-31
 
-- Engineering mainline: frozen Phase 2 route — **P2-1 M4 正式验收重评 (NEXT)** → P2-2 Session 最小 fork/restore → P2-3 proc.exec + 受控 model.invoke → P2-4 单独授权的有界真实 Run → P2-5 Phase 2 CLOSE ([roadmap.md](../docs/roadmap.md)).
-- Research branch: M6/M7 pre-research (Dispatch Evaluation + Completion Evaluation candidates) with `pre-research` / `formal=false`; Miyu Completion & Reflection Plugin as external independent pre-research ([completion-reflection](../docs/research/completion-reflection.md)).
+- Engineering mainline: frozen Phase 2 route — P2-0 DONE / M5-S3 CLOSED (`89388cd`) → **P2-1 M4 正式验收重评 (NEXT; M4 尚未正式完成)** → P2-2 Session 最小 fork/restore → P2-3 proc.exec + 受控 model.invoke → P2-4 单独授权的有界真实 Run → P2-5 Phase 2 CLOSE ([roadmap.md](../docs/roadmap.md)).
+- Research branch: M6/M7 pre-research (Dispatch Evaluation + Completion Evaluation candidates) with `pre-research` / `formal=false`; Miyu Completion & Reflection Plugin as external independent pre-research ([completion-reflection](../docs/research/completion-reflection.md)); ADR-0046 long-term principles is Proposed only ([ADR-0046](../docs/decisions/0046-architecture-principles.md)).
 - Not in this view: [V8R-31 … V8R-39](tasks/future-research-backlog.md) (each row carries its own gate)
 
 ## Since last update
@@ -90,7 +91,7 @@ No row on this page is `INDEPENDENTLY_VERIFIED`. Tiers used elsewhere in this tr
 ## Health warnings
 
 - **M3 historical only.** Independent trial material/feedback is optional after ADR-0031; C-2 was removed from the Phase 1 gate on 2026-12-29. See [ADR-0031](../docs/decisions/0031-phase1-closure-2026-12-29.md).
-- **Phase 0 evidence.** The [status source](../docs/roadmap.md) (`docs/roadmap.md:7`) records the Phase 0 gate as satisfied. The acceptance ledger is maintainer-held and outside the repository, per [AGENTS.md](../AGENTS.md). Do not cite repository files as proof of Phase 0 acceptance. See [V8R-01](tasks/phase-1-backlog.md#l0-tasks).
+- **Phase 0 evidence.** The current status table on this page and [docs/roadmap.md §0](../docs/roadmap.md) record the Phase 0 gate as satisfied. The acceptance ledger is maintainer-held and outside the repository, per [AGENTS.md](../AGENTS.md). Do not cite repository files as proof of Phase 0 acceptance. See [V8R-01](tasks/phase-1-backlog.md#l0-tasks).
 - **CI coverage.** `full-suite` has a blocking tree run and a report-only controlled-versions step. Hosted real-harness checks may skip. The adapter wrapper has a 600-second subprocess timeout in source (raised from 180s by #102, `8188691`); occurrence and frequency at this baseline are unverified. [CI coverage](../docs/operations/ci-test-module-coverage.md) · [adapter wrapper](../tests/test_harness_conformance.py)
 - **Capability rows.** No C1–C10 row may be upgraded by a test ID alone, by fixture turns, or by endpoint counts.
 
@@ -107,3 +108,5 @@ No row on this page is `INDEPENDENTLY_VERIFIED`. Tiers used elsewhere in this tr
 2026-12-31 — M5-S3d PR #184 squash-merged as `89388cd` (CI 7/7 SUCCESS) and [M5-S3 CLOSED](../docs/recovery/m5-s3-closure-2026-12-31.md) under holder FeiSaMa's P2-0 ruling; scope ruling references [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) directly (no separate range ADR). M5-S3 limits preserved: no real model calls, no external side effects, Router `sandbox_unavailable`, unverified recovery capabilities `unavailable`, no cross-system exactly-once. Phase 2 remains IN PROGRESS; **P2-1 M4 formal acceptance re-evaluation is NEXT**.
 
 2026-12-31 — Long-term architecture planning refresh: [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) Accepted (Molt manages evolution without implementing intelligent behaviour; E1–E5 evolution objects and declarative/artifact/runtime-state distinction; Agent-facing API direction; completion/reflection external pre-research; optimization participant openness). [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md) D3 amended (entry vs completion gates; original text retained). [Long-term architecture](../docs/roadmap/long-term-architecture.md) dual-execution-path condition marked superseded by ADR-0045 D7 (self-built execution endpoint is a future optional capability with no assigned stage). [Completion & Reflection pre-research](../docs/research/completion-reflection.md) added (`pre-research` / `formal=false`).
+
+2027-01-01 — Documentation governance on `docs/governance-20270101` (baseline `main@ddf9ecc`): added [docs/README.md](../docs/README.md) unified navigation and document authority table; added [ADR-0046](../docs/decisions/0046-architecture-principles.md) as Proposed (seven long-term architecture principles); reconciled current status tokens (Phase 1 DONE, Phase 2 IN PROGRESS, M5-S3 CLOSED, P2-1 M4 formal acceptance re-evaluation NEXT) and preserved historical records.

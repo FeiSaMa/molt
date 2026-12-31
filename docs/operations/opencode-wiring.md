@@ -1,6 +1,6 @@
 # OpenCode 单一 Adapter 接线与无模型矩阵
 
-依据 [ADR-0043 D2、D3、D6、D7](../decisions/0043-m5-s3c-opencode-wiring.md) 实现无模型接线。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已授权（ADR-0044 Accepted），IN PROGRESS（PR #184，未合并）。真实模型调用与外部副作用仍未授权。当前仅面向源码工作树内的合成验收。独立发行包不含可选的 `adapters/opencode` 源码树，缺失时拒绝派发。
+依据 [ADR-0043 D2、D3、D6、D7](../decisions/0043-m5-s3c-opencode-wiring.md) 实现无模型接线。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已合并 `89388cd`（PR #184），M5-S3 CLOSED（2026-12-31，[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。真实模型调用与外部副作用仍未授权。当前仅面向源码工作树内的合成验收。独立发行包不含可选的 `adapters/opencode` 源码树，缺失时拒绝派发。
 
 ## 当前证据与复跑
 

@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；六项裁决全部 ACCEPT 并附约束）。S3a 合并 `19c28c7` 并验收关闭；S3b 合并 `4050b4b` 并正式关闭（CLOSED）。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已授权（ADR-0044 Accepted），IN PROGRESS（PR #184，未合并）。真实模型调用与外部副作用仍未授权。**M5-S3 整体仍为 PARTIAL** |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；六项裁决全部 ACCEPT 并附约束）。S3a 合并 `19c28c7` 并验收关闭；S3b 合并 `4050b4b` 并正式关闭（CLOSED）。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已合并 `89388cd`（PR #184，CI 7/7）。**M5-S3 CLOSED（2026-12-31）**（见[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。真实模型调用与外部副作用仍未授权。历史状态：S3d 合并前为 IN PROGRESS/PARTIAL。 |
 | 日期 | 2026-12-31 |
 | 基线 | `e01efbe`（`main`，M5-S2 合并后；分支 `work/m5-s3-runtime-enforcement`） |
 | 关联 | [ADR-0038](0038-phase2-entry-and-m5-slice.md)、[ADR-0039](0039-session-metadata-checkpoint.md)、[ADR-0040](0040-permission-evaluator-approval-store.md)、[ADR-0033](0033-m4-run-binding-minimal-slice.md)–[ADR-0037](0037-real-closure-verification.md)、[ADR-0023](0023-permissions-sandbox.md) |
@@ -197,7 +197,7 @@ External Execution Request（Miyu / OpenCode / Codex）
   “宁可损失一次执行机会，也不能因为恢复机制存在歧义而产生第二次未经授权的执行”。
 
 **验收状态**：M5-S3a 已合并 `19c28c7` 并验收关闭（独立 Critic 两轮 + 定向 Critic 修复；CI 12/12）；
-M5-S3 整体仍 **PARTIAL**；S3b 已合并 `4050b4b` 并正式 CLOSE；S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已授权（ADR-0044 Accepted），IN PROGRESS（PR #184，未合并）。真实模型调用与外部副作用仍未授权。
+S3b 已合并 `4050b4b` 并正式 CLOSE；S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成；S3d 已合并 `89388cd`（PR #184，CI 7/7），**M5-S3 CLOSED**（2026-12-31，见[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。真实模型调用与外部副作用仍未授权。
 
 ## 非声明
 
@@ -212,3 +212,4 @@ M5-S3 整体仍 **PARTIAL**；S3b 已合并 `4050b4b` 并正式 CLOSE；S3c 已�
 | 2026-12-31 | `e01efbe` | 初稿 Proposed：目标架构、四切片、开放项 | 维护者 FeiSaMa 2026-12-31 方向 |
 | 2026-12-31 | `e01efbe` | 六项裁决 ACCEPT 并写入约束：D1 有效期双检查与可信时间；D2 门禁表；D3 持久化顺序（Intent → consumed → send_started）、consumed 独立事件与崩溃窗口表；D4 狭窄隔离清单；D5 回执字段表；D6 独立分支与顺序交付；仅授权 S3a 离线实现 | 维护者 FeiSaMa 2026-12-31 裁决 |
 | 2026-12-31 | `19c28c7` | S3a 合并并验收关闭；补记 S3b 三条前置不变量（Session–Run 身份绑定、审批绑定具体 Run/Descriptor/实际输入、消费账本区分首次不存在与历史丢失）与独立 `consumptions.jsonl` 账本裁定（一致性、持久化顺序、崩溃恢复语义）；M5-S3 整体仍 PARTIAL，S3b 未授权 | 维护者 FeiSaMa 2026-12-31 裁决 |
+| 2026-12-31 | `89388cd` | S3d 合并（PR #184，CI 7/7）；M5-S3 CLOSED（S3a–S3d 全部合并；真实模型/外部副作用等限制保留） | 维护者 P2-0 裁决 / M5-S3 关闭记录 |

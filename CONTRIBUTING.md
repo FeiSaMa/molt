@@ -3,7 +3,8 @@
 Start with the [README](README.md) for the product overview and the
 [project quickstart](docs/operations/project-quickstart.md) for a runnable,
 synthetic workflow. The [architecture guide](docs/architecture.md) describes
-component ownership and transaction boundaries.
+component ownership and transaction boundaries. The [documentation map](docs/README.md)
+provides reading paths and the document authority table.
 
 ## Development setup
 

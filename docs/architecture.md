@@ -6,7 +6,7 @@ kernel 持久化不透明状态，Python 应用层管理文件工作流与证据
 
 接入现有程序可以从[项目级 CLI](operations/version-cli.md#项目级-cli) 开始。直接提交状态的
 应用见[外部集成契约](operations/external-integration.md)，维护 kernel 状态见 [kernel CLI](operations/kernel-cli.md)。
-第三方接入、回归与公开分发的建议见[发展路线](roadmap.md)。
+第三方接入、回归与公开分发的建议见[发展路线](roadmap.md)。文档总导航见 [docs/README.md](README.md)；长期架构原则见[长期架构](roadmap/long-term-architecture.md)与 [ADR-0046（Proposed）](decisions/0046-architecture-principles.md)。
 
 | 路径 | 职责 |
 | --- | --- |
@@ -85,7 +85,8 @@ Live Tree（G2 垂直切片）在未连接版本工作区时读取现有本地 J
 
 ## 详细架构文档索引
 
-- [架构分层与模块职责](architecture/architecture-map.md)：分层、模块职责与进程边界总览。
+- [文档导航与权威职责](README.md)：统一阅读路径与各类信息的权威来源。
+- [架构分层与模块职责](architecture/architecture-map.md)：分层、模块职责与进程边界总览（as_of 2026-12-13 参考快照）。
 - [数据流](architecture/data-flow.md)：事务提交与文件工作流的数据流向。
 - [状态模型](architecture/state-model.md)：持久状态、generation 与提交点模型。
 - [模块依赖图](architecture/module-dependency-map.md)：依赖方向与禁止的反向依赖。
