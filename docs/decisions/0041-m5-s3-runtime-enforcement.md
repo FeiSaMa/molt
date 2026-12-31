@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；六项裁决全部 ACCEPT 并附约束；当前仅授权 S3a 离线实现，真实 Harness 派发及副作用操作另行单独授权）。S3a 已合并 `19c28c7` 并验收关闭；**M5-S3 整体仍为 PARTIAL**；S3b–S3d 待另行授权 |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；六项裁决全部 ACCEPT 并附约束；当前仅授权 S3a 离线实现，真实 Harness 派发及副作用操作另行单独授权）。S3a 合并 `19c28c7` 并验收关闭；S3b 合并 `4050b4b` 并正式 CLOSE（2026-12-31）；S3c 设计与最小接线实现已获授权（真实模型调用/外部副作用另行授权，见 ADR-0043）；S3d 暂不启动；**M5-S3 整体仍为 PARTIAL** |
 | 日期 | 2026-12-31 |
 | 基线 | `e01efbe`（`main`，M5-S2 合并后；分支 `work/m5-s3-runtime-enforcement`） |
 | 关联 | [ADR-0038](0038-phase2-entry-and-m5-slice.md)、[ADR-0039](0039-session-metadata-checkpoint.md)、[ADR-0040](0040-permission-evaluator-approval-store.md)、[ADR-0033](0033-m4-run-binding-minimal-slice.md)–[ADR-0037](0037-real-closure-verification.md)、[ADR-0023](0023-permissions-sandbox.md) |
