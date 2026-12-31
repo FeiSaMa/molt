@@ -1,6 +1,6 @@
-"""Read-only S3a Runtime Authorization Gate (offline, no execution).
+"""Read-only S3a/S3b Runtime Authorization Gate (offline, no execution).
 
-This module implements the M5-S3a slice of ADR-0041 with the standard library
+This module implements the M5-S3a slice of ADR-0041 and ADR-0042 checks with the standard library
 and the existing read-only M5 sidecar APIs only. It evaluates one explicit
 execution request against the Session/Checkpoint sidecar, Run Binding,
 Snapshot reference view, Execution Descriptor, current permission rules, the
@@ -33,17 +33,19 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from molt import (
+    consumption,
     permissions,
     run_binding,
     run_descriptor,
     run_intent,
     run_reference,
+    session_run,
     session_state,
 )
 from molt.core.hash import canonical_json_bytes, is_sha256_hex, sha256_bytes
 
-CONSUMPTION_FORMAT = "molt.approval-consumption/1"
-CONSUMPTIONS_NAME = "consumptions.jsonl"
+CONSUMPTION_FORMAT = consumption.CONSUMPTION_FORMAT
+CONSUMPTIONS_NAME = consumption.CONSUMPTIONS_NAME
 
 MAX_TEXT = permissions.MAX_TEXT
 MAX_RESOURCES = permissions.MAX_RESOURCES
@@ -67,17 +69,7 @@ REQUEST_REQUIRED = frozenset({
 REQUEST_OPTIONAL = frozenset({"run_ref", "snapshot_material", "policy_digest"})
 MATERIAL_KEYS = frozenset({"snapshot", "content_digest", "snapshot_committed"})
 
-CONSUMPTION_KEYS = frozenset({
-    "format",
-    "approval_id",
-    "dispatch_request_id",
-    "consumed_at",
-    "policy_digest",
-    "request_digest",
-    "binding_record_digest",
-    "seq",
-    "prev",
-})
+CONSUMPTION_KEYS = consumption.CONSUMPTION_KEYS
 
 REASON_GATE_PASSED = "gate_passed_ready_for_s3b"
 
@@ -423,12 +415,6 @@ def _discover_scope(workspace: Path) -> str:
     return scope
 
 
-def _request_digest(payload: dict) -> str:
-    # Reuse permissions' private canonical builder so the digest bytes stay
-    # identical to ApprovalStore.request without duplicating its format logic.
-    return permissions._make_request_digest(payload)
-
-
 def _check_snapshot_material(
     binding_store,
     run_id: str,
@@ -481,99 +467,63 @@ def _check_snapshot_material(
     return mapping.get(result.get("reason_code"), "binding_material_mismatch"), None
 
 
-def _valid_dispatch_request_id(value) -> bool:
-    prefix = run_intent.REQUEST_ID_PREFIX
-    return (
-        isinstance(value, str)
-        and value.startswith(prefix)
-        and is_sha256_hex(value[len(prefix):])
-    )
-
-
-def _validate_consumption_record(value) -> dict:
-    if not isinstance(value, dict) or set(value) != CONSUMPTION_KEYS:
-        raise _StateFailure("consumption_unknown")
-    if (
-        value["format"] != CONSUMPTION_FORMAT
-        or not _safe_text(value["approval_id"])
-        or not _valid_dispatch_request_id(value["dispatch_request_id"])
-        or not _valid_utc_text(value["consumed_at"])
-        or not _tagged_digest(value["policy_digest"])
-        or not _tagged_digest(value["request_digest"])
-        or not _tagged_digest(value["binding_record_digest"])
-        or type(value["seq"]) is not int
-        or value["seq"] < 1
-        or not (
-            value["prev"] is None
-            or (
-                isinstance(value["prev"], str)
-                and _HEX64.fullmatch(value["prev"]) is not None
-            )
-        )
-    ):
-        raise _StateFailure("consumption_unknown")
-    return value
-
-
-def _parse_consumption_records(raw: bytes) -> list[dict]:
-    if len(raw) > MAX_STATE_BYTES:
-        raise _StateFailure("consumption_unknown")
-    if raw and not raw.endswith(b"\n"):
-        raise _StateFailure("consumption_unknown")
-    records: list[dict] = []
-    seen: set[str] = set()
-    prev: str | None = None
-    for seq, line in enumerate(raw.split(b"\n")[:-1], 1):
-        if not line or len(line) + 1 > MAX_JSON_BYTES:
-            raise _StateFailure("consumption_unknown")
-        if len(records) >= MAX_RECORDS:
-            raise _StateFailure("consumption_unknown")
-        try:
-            value = json.loads(line, parse_constant=_reject_constant)
-        except (ValueError, RecursionError, UnicodeEncodeError):
-            raise _StateFailure("consumption_unknown") from None
-        if not isinstance(value, dict) or canonical_json_bytes(value) != line:
-            raise _StateFailure("consumption_unknown")
-        record = _validate_consumption_record(value)
-        if record["seq"] != seq:
-            raise _StateFailure("consumption_unknown")
-        if record["prev"] != prev:
-            raise _StateFailure("consumption_unknown")
-        if record["approval_id"] in seen:
-            raise _StateFailure("consumption_unknown")
-        seen.add(record["approval_id"])
-        records.append(record)
-        prev = sha256_bytes(line + b"\n")
-    return records
+_CONSUMPTION_FAILURE_CODES = {
+    consumption.STATUS_UNINITIALIZED: "consumption_uninitialized",
+    consumption.STATUS_HISTORY_LOST: "consumption_history_lost",
+    consumption.STATUS_INCONSISTENT: "consumption_inconsistent",
+    consumption.STATUS_BUSY: "consumption_busy",
+}
 
 
 def _check_consumption(
     workspace: Path,
     approval_id: str,
     expected: dict,
+    *,
+    run_id: str,
+    scope: str,
+    expected_intent: dict | None,
+    state: dict | None = None,
 ) -> tuple[str | None, str | None]:
     try:
-        raw = _read_sidecar_bytes(
-            workspace,
-            permissions.STATE_NAME,
-            CONSUMPTIONS_NAME,
-            MAX_STATE_BYTES,
-            corrupt_reason="consumption_unknown",
-            busy_reason="consumption_busy",
+        ledger_state = (
+            consumption.inspect_ledger(workspace) if state is None else state
         )
-        records = _parse_consumption_records(raw or b"")
-    except _StateFailure as failure:
-        return failure.reason_code, None
+    except consumption.ConsumptionInvalid:
+        return "consumption_inconsistent", None
+    except consumption.ConsumptionError:
+        return "consumption_busy", None
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
-        return "consumption_unknown", None
-    hits = [record for record in records if record["approval_id"] == approval_id]
+        return "consumption_inconsistent", None
+    status = ledger_state.get("status") if isinstance(ledger_state, dict) else None
+    if status != consumption.STATUS_INTACT:
+        return _CONSUMPTION_FAILURE_CODES.get(
+            status, "consumption_inconsistent",
+        ), None
+    records = ledger_state.get("records")
+    if not isinstance(records, list):
+        return "consumption_inconsistent", None
+    hits = [
+        record for record in records
+        if isinstance(record, dict) and record.get("approval_id") == approval_id
+    ]
     if hits:
         if len(hits) > 1:
-            return "consumption_unknown", None
+            return "consumption_inconsistent", None
         record = hits[0]
-        if any(record[field] != expected[field] for field in expected):
-            return "consumption_unknown", None
+        if any(record.get(field) != value for field, value in expected.items()):
+            return "consumption_inconsistent", None
+    report = consumption._recover_from_ledger(workspace, run_id, scope, ledger_state)
+    if report["status"] == consumption.RECOVER_INCONSISTENT:
+        return "authorization_inconsistent", None
+    if hits:
         return "approval_consumed", None
+    if expected_intent is not None:
+        if (report["intent"] != expected_intent
+                or report["status"] != consumption.RECOVER_INTENT_UNCONSUMED):
+            return "authorization_inconsistent", None
+    elif report["intent"] is not None:
+        return "intent_already_exists", None
     return None, "consumption_clear"
 
 
@@ -584,6 +534,20 @@ def evaluate(request, *, workspace, now) -> dict:
     Invalid ``workspace``/``now`` raise ``GateInvalid``; every request/state
     issue is returned as a denied decision with a stable reason code.
     """
+    return _evaluate_locked(
+        request, workspace=workspace, now=now, consumption_state=None,
+    )
+
+
+def _evaluate_locked(
+    request,
+    *,
+    workspace,
+    now,
+    consumption_state,
+    expected_intent=None,
+) -> dict:
+    """Internal gate implementation; may reuse a caller-held ledger state."""
     now_dt = _validate_now(now)
     workspace_path = _validate_workspace(workspace)
     checks: list[dict] = []
@@ -593,12 +557,19 @@ def evaluate(request, *, workspace, now) -> dict:
         "checks": checks,
         "subject_id": None,
         "session_id": None,
+        "checkpoint_id": None,
         "run_id": None,
         "approval_id": None,
+        "action": None,
+        "resources": None,
+        "run_ref": None,
         "snapshot": None,
+        "content_digest": None,
         "scope": None,
         "binding_record_digest": None,
         "descriptor_record_digest": None,
+        "session_binding_record_digest": None,
+        "execution_object_digest": None,
         "dispatch_request_id": None,
         "policy_digest": None,
         "request_digest": None,
@@ -623,8 +594,12 @@ def evaluate(request, *, workspace, now) -> dict:
         return fail("request", "request_invalid")
     result["subject_id"] = normalized["subject_id"]
     result["session_id"] = normalized["session_id"]
+    result["checkpoint_id"] = normalized["checkpoint_id"]
     result["run_id"] = normalized["run_id"]
     result["approval_id"] = normalized["approval_id"]
+    result["action"] = normalized["action"]
+    result["resources"] = list(normalized["resources"])
+    result["run_ref"] = normalized["run_ref"]
     passed("request", "request_valid")
 
     # 2. Session and optional checkpoint.
@@ -685,6 +660,7 @@ def evaluate(request, *, workspace, now) -> dict:
     if binding is None:
         return fail("run_binding", "binding_not_found")
     result["snapshot"] = binding["snapshot"]
+    result["content_digest"] = binding["content_digest"]
     result["binding_record_digest"] = _line_digest(binding)
     material_failure, material = _check_snapshot_material(
         binding_store,
@@ -784,7 +760,37 @@ def evaluate(request, *, workspace, now) -> dict:
     result["descriptor_record_digest"] = _line_digest(descriptor)
     passed("descriptor", "descriptor_available")
 
-    # 7. Permission re-evaluation with the current rules.
+    # 7. Explicit Session-Run identity binding (S3b precondition 1).
+    try:
+        session_run_store = session_run.SessionRunBindingStore(
+            workspace_path, scope,
+        )
+        session_binding = session_run_store.get(normalized["run_id"])
+    except session_run.SessionRunBusy:
+        return fail("session_run_binding", "session_run_binding_busy")
+    except session_run.SessionRunInvalid:
+        return fail("session_run_binding", "session_run_binding_invalid")
+    except session_run.SessionRunError:
+        return fail("session_run_binding", "session_run_binding_corrupt")
+    if session_binding is None:
+        return fail("session_run_binding", "session_run_binding_missing")
+    if (
+        session_binding["session_id"] != normalized["session_id"]
+        or session_binding["checkpoint_id"] != normalized["checkpoint_id"]
+        or session_binding["run_id"] != normalized["run_id"]
+        or session_binding["scope"] != scope
+        or session_binding["snapshot"] != binding["snapshot"]
+        or session_binding["content_digest"] != binding["content_digest"]
+        or session_binding["binding_record_digest"]
+        != result["binding_record_digest"]
+        or session_binding["descriptor_record_digest"]
+        != result["descriptor_record_digest"]
+    ):
+        return fail("session_run_binding", "session_run_binding_mismatch")
+    result["session_binding_record_digest"] = _line_digest(session_binding)
+    passed("session_run_binding", "session_run_binding_valid")
+
+    # 8. Permission re-evaluation with the current rules.
     permission_request = {
         "subject_id": normalized["subject_id"],
         "session_id": normalized["session_id"],
@@ -802,14 +808,7 @@ def evaluate(request, *, workspace, now) -> dict:
         or decision.get("decision") not in ("allow", "ask", "deny")
     ):
         return fail("permission", "permission_invalid")
-    request_digest = _request_digest({
-        "subject_id": normalized["subject_id"],
-        "session_id": normalized["session_id"],
-        "action": normalized["action"],
-        "resources": normalized["resources"],
-        "run_ref": normalized["run_ref"],
-        "policy_digest": policy,
-    })
+    request_digest = permissions.compute_request_digest(permission_request, policy_digest=policy)
     result["policy_digest"] = policy
     if (
         normalized["policy_digest"] is not None
@@ -823,7 +822,29 @@ def evaluate(request, *, workspace, now) -> dict:
         return fail("permission", "permission_allow_not_authorized")
     passed("permission", "permission_ask")
 
-    # 8. Durable approval binding, digests, approver and expiry.
+    # 9. Recompute the concrete execution object digest from verified material.
+    try:
+        execution_object_digest = permissions.compute_execution_object_digest(
+            scope=scope,
+            subject_id=normalized["subject_id"],
+            session_id=normalized["session_id"],
+            checkpoint_id=normalized["checkpoint_id"],
+            run_id=normalized["run_id"],
+            snapshot=binding["snapshot"],
+            content_digest=binding["content_digest"],
+            binding_record_digest=result["binding_record_digest"],
+            descriptor_record_digest=result["descriptor_record_digest"],
+            action=normalized["action"],
+            resources=normalized["resources"],
+            run_ref=normalized["run_ref"],
+            request_digest=request_digest,
+            policy_digest=policy,
+        )
+    except permissions.PermissionInvalid:
+        return fail("approval", "execution_object_invalid")
+    result["execution_object_digest"] = execution_object_digest
+
+    # 10. Durable approval binding, digests, approver and expiry.
     try:
         approval_store = permissions.ApprovalStore(workspace_path)
         record = approval_store.get(normalized["approval_id"], now=now_dt)
@@ -856,6 +877,10 @@ def evaluate(request, *, workspace, now) -> dict:
         return fail("approval", "approval_invalid")
     if expired:
         return fail("approval", "approval_expired")
+    if record.get("format") != permissions.APPROVAL_FORMAT_V2:
+        return fail("approval", "approval_version_not_executable")
+    if now_dt < datetime.fromisoformat(record["decided_at"]):
+        return fail("approval", "approval_not_yet_decided")
     if record.get("policy_digest") != policy:
         return fail("approval", "approval_policy_mismatch")
     if (
@@ -875,9 +900,11 @@ def evaluate(request, *, workspace, now) -> dict:
         record.get("subject_id"),
     ):
         return fail("approval", "approval_self_approved")
+    if record.get("execution_object_digest") != execution_object_digest:
+        return fail("approval", "execution_object_mismatch")
     passed("approval", "approval_valid")
 
-    # 9. Read-only consumption ledger check (writer is S3b).
+    # 11. Consumption ledger v2 + completeness anchor check.
     consumption_failure, consumption_passed = _check_consumption(
         workspace_path,
         normalized["approval_id"],
@@ -886,7 +913,10 @@ def evaluate(request, *, workspace, now) -> dict:
             "policy_digest": result["policy_digest"],
             "request_digest": result["request_digest"],
             "binding_record_digest": result["binding_record_digest"],
+            "execution_object_digest": result["execution_object_digest"],
         },
+        run_id=normalized["run_id"], scope=scope, expected_intent=expected_intent,
+        state=consumption_state,
     )
     if consumption_failure is not None:
         return fail("consumption", consumption_failure)

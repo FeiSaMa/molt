@@ -1,13 +1,9 @@
-# Runtime Authorization Gate（M5-S3a，纯离线只读）
+# Runtime Authorization Gate（M5-S3a/S3b，纯离线只读）
 
-`molt/authorization_gate.py` 实现 [ADR-0041](../decisions/0041-m5-s3-runtime-enforcement.md)
-（Accepted，2026-12-31）的 **S3a Runtime Authorization Gate**。本切片纯离线、不执行、
-不派发、不消费审批、不写任何文件；只把 Session/Checkpoint、Run Binding、Snapshot
-引用视图、Execution Descriptor、当前权限规则、持久化审批与只读消费账本串成一个
-可复算的执行前门禁判定。
-
-本切片只授权 S3a 本地实现；S3b（一次性授权消费与隔离执行边界）、S3c（外部 Harness
-接线）与 S3d（故障注入/恢复验收）均未授权，本模块不提供任何执行或消费写入能力。
+`molt/authorization_gate.py` 依据 [ADR-0041](../decisions/0041-m5-s3-runtime-enforcement.md)
+和 [ADR-0042](../decisions/0042-m5-s3b-consumption-isolation.md) 核验执行前提。
+门禁不写文件、不消费审批、不执行任务。S3b 协调器在账本排他锁内重新核验。
+本地实现仅覆盖合成任务，S3c/S3d 未授权。
 
 ## API
 
@@ -92,7 +88,14 @@ result = evaluate(
     "checks": [{"name": str, "passed": bool, "reason": str}, ...],
     "subject_id": str | None,
     "session_id": str | None,
+    "checkpoint_id": str | None,
     "run_id": str | None,
+    "action": str | None,
+    "resources": list[str] | None,
+    "run_ref": str | None,
+    "content_digest": str | None,
+    "session_binding_record_digest": str | None,
+    "execution_object_digest": str | None,
     "approval_id": str | None,
     "snapshot": str | None,       # binding.snapshot（读取 Binding 后填充）
     "scope": str | None,          # binding sidecar 的唯一 scope
@@ -131,13 +134,14 @@ result = evaluate(
 | 4 | `checkpoint_snapshot` | checkpoint 的 `workspace_snapshot` 必须非空且等于 Binding 的 `snapshot`（也与 `snapshot_material.snapshot` 一致） | `checkpoint_snapshot_missing`、`checkpoint_snapshot_mismatch` |
 | 5 | `snapshot_reference` | `SnapshotReferenceManager(workspace, scope).lookup(binding.snapshot)` 必须为 `referenced` 且来源引用包含当前 `run_id` 与该 snapshot | `snapshot_reference_invalid`、`snapshot_reference_indeterminate`、`snapshot_reference_unreferenced`、`snapshot_reference_mismatch` |
 | 6 | `descriptor` | `ExecutionDescriptorStore.evaluate(run_id)` 为 `available`，descriptor 存在、`run_id`/`scope` 与 Binding 一致且 `binding_record_digest` 等于当前 Binding 记录行摘要；关联唯一有效 Binding | `descriptor_invalid`、`descriptor_not_found`、`descriptor_binding_mismatch`、`descriptor_corrupt`、`descriptor_busy`、`descriptor_indeterminate`、`descriptor_unavailable` |
-| 7 | `permission` | 用当前 `rules` 调 `permissions.evaluate`：仅 `ask` 继续；若请求提供 `policy_digest` 须等于规则计算结果 | `permission_invalid`、`policy_digest_mismatch`、`permission_denied`、`permission_allow_not_authorized` |
-| 8 | `approval` | `ApprovalStore.get` 存在且最新状态 `approved`；先判过期（stored pending 且 `now >= expires_at`、stored denied(expire)、approved 且 `now >= expires_at` → `approval_expired`）；`policy_digest`、`request_digest` 与本次一致；`approver_id` 合法（无首尾空白）且 NFKC 规范化后 ≠ `subject_id` | `approval_invalid`、`approval_not_found`、`approval_busy`、`approval_corrupt`、`approval_pending`、`approval_denied`、`approval_expired`、`approval_policy_mismatch`、`approval_request_mismatch`、`approval_approver_invalid`、`approval_self_approved` |
-| 9 | `consumption` | 只读检查 `<workspace>/permission-state/consumptions.jsonl` | `approval_consumed`、`consumption_unknown`、`consumption_busy` |
+| 7 | `session_run_binding` | 显式身份、快照和两条记录摘要均一致 | `session_run_binding_missing`、`session_run_binding_mismatch`、`session_run_binding_busy`、`session_run_binding_invalid`、`session_run_binding_corrupt` |
+| 8 | `permission` | 用当前 `rules` 调 `permissions.evaluate`：仅 `ask` 继续；若请求提供 `policy_digest` 须等于规则计算结果 | `permission_invalid`、`policy_digest_mismatch`、`permission_denied`、`permission_allow_not_authorized` |
+| 9 | `approval` | 必须为 /2 且执行对象摘要与重算值一致。 `ApprovalStore.get` 存在且最新状态 `approved`；先判过期（stored pending 且 `now >= expires_at`、stored denied(expire)、approved 且 `now >= expires_at` → `approval_expired`）；`policy_digest`、`request_digest` 与本次一致；`approver_id` 合法（无首尾空白）且 NFKC 规范化后 ≠ `subject_id` | `approval_version_not_executable`、`approval_not_yet_decided`、`execution_object_invalid`、`execution_object_mismatch`、`approval_invalid`、`approval_not_found`、`approval_busy`、`approval_corrupt`、`approval_pending`、`approval_denied`、`approval_expired`、`approval_policy_mismatch`、`approval_request_mismatch`、`approval_approver_invalid`、`approval_self_approved` |
+| 10 | `consumption` | 核对 v2 账本、锚点及已有 Intent | `approval_consumed`、`consumption_uninitialized`、`consumption_history_lost`、`consumption_inconsistent`、`consumption_busy`、`authorization_inconsistent`、`intent_already_exists` |
 
 通过时各 check 的 `reason` 分别为：`request_valid`、`session_valid`、
 `binding_valid`、`checkpoint_snapshot_match`、`snapshot_referenced`、
-`descriptor_available`、`permission_ask`、`approval_valid`、`consumption_clear`。
+`descriptor_available`、`session_run_binding_valid`、`permission_ask`、`approval_valid`、`consumption_clear`。
 
 ### 关键语义说明
 
@@ -145,13 +149,11 @@ result = evaluate(
   只读、无 symlink、权限校验方式读取 `bindings.jsonl` 第一行取得候选 scope，再完全
   依赖 `RunBindingStore` 校验完整链、记录与 scope 一致性；读取失败按
   `binding_not_found` / `binding_corrupt` / `binding_busy` 拒绝。
-- **Session↔Run 关联限制（Binding v1）**：Binding v1 记录**没有 `session_id` 字段**，
-  因此门禁无法从 Binding 本身证明它属于某个 Session。当前唯一可核验关联是
-  **checkpoint.workspace_snapshot == binding.snapshot**（且 checkpoint 属于请求的
-  session_id）；本门禁要求该等式成立且 checkpoint 的 `workspace_snapshot` 非空。
-  已知限制：两个不同 Session 各自拥有相同 `workspace_snapshot`（同一 snapshot）的
-  checkpoint 时，门禁无法区分它们，Binding 本身也不能证明 Session 归属。本切片不
-  夸大这一点，也不声称建立了独立身份认证或完整 Session 关联。
+- **Session↔Run** 由 [session-bindings.jsonl](session-run-binding.md) 显式关联。即使两个
+  checkpoint 使用同一快照，也必须核对 session、checkpoint、run、scope、snapshot、
+  content_digest 和两条记录摘要。冻结的 Binding v1 保持不变。
+- **执行对象** 由可信入口根据当前核验材料重算 [执行对象摘要](permission-state.md)。
+  /1 审批可查，无法通过执行门禁。策略或请求不匹配时保留各自更具体的原因码。
 - **Snapshot 引用视图**：`run_reference.lookup` 只有 `referenced`、`unreferenced`、
   `indeterminate` 三值（没有“已回收”状态）。门禁要求 `referenced` 且包含该 `run_id`；
   `unreferenced`（例如活动 Binding 未被引用，状态不一致）与 `indeterminate`（损坏或锁忙）
@@ -194,42 +196,18 @@ result = evaluate(
 
 `allow` 只是策略允许，不是执行授权；`APPROVED` 也不等于执行授权或已消费。
 
-## 消费账本只读契约（writer = S3b）
+## 消费与恢复
 
-- 路径：`<workspace>/permission-state/consumptions.jsonl`。
-- 目录 `0700`、文件 `0600`、仅当前用户所有、单链接；拒绝 symlink/路径替换/不安全权限；
-  缺失目录或缺失文件 = 无消费记录（继续放行）。
-- 每行 canonical JSON（键排序、UTF-8、无多余空格）+ LF；独立哈希链：
-  `seq` 从 1 连续，首行 `prev: null`，后续 `prev` 为前一行含 LF 的 SHA-256 十六进制。
-- 每行键集合精确为：
-  `format`（恒为 `molt.approval-consumption/1`）、`approval_id`、
-  `dispatch_request_id`、`consumed_at`（UTC ISO 8601）、`policy_digest`、
-  `request_digest`、`binding_record_digest`（tagged sha256，与门禁校验的
-  `binding_record_digest` 同一定义）、`seq`、`prev`。
-- 门禁只读校验：文件存在但损坏、截断、非 canonical、链断/`seq` 不连续、字段非法、
-  同一 `approval_id` 出现多条有效消费、或读取时路径不安全 → `consumption_unknown`
-  拒绝（fail-closed）；读取锁忙 → `consumption_busy` 拒绝；命中本次 `approval_id` →
-  `approval_consumed` 拒绝；全部有效且未命中 → 通过（`consumption_clear`）。
-- 命中当前 `approval_id` 的记录还必须与本轮门禁结果一致：`dispatch_request_id`（格式须为
-  `dreq-<64hex>`）、`policy_digest`、`request_digest`、`binding_record_digest` 任一不一致 →
-  `consumption_unknown`（fail-closed）；仅“未命中当前 `approval_id`”的记录不比较这些摘要，
-  但仍做完整结构/链校验（含 `dispatch_request_id` 格式）。
-- **S3a 不写消费账本、不消费审批、不创建任何文件**；消费与持久化顺序由 S3b 实现
-  （ADR-0041 D3）。
+门禁只读 `permission-state/consumptions.jsonl` 和 `consumption-anchor.json`。
+两者都不存在时拒绝，必须由可信入口显式初始化。账本丢失、尾部删除、锚点身份、序号、
+摘要或链不一致均拒绝。已消费记录须与本次 dispatch、策略、请求、Binding 和执行对象摘要
+一致。已有 Intent 不能通过再次申请换 ID 重发。详见[消费与恢复](consumption.md)。
 
-## 非声明与限制
+## 限制
 
-- 不声明执行授权、派发授权、执行证明或审批已消费；门禁通过只是可进入 S3b。
-- 不实现 S3b：一次性消费、Dispatch Intent 协调、崩溃恢复、隔离边界、TOCTOU/symlink
-  真实防护、沙箱。
-- 不实现 S3c/S3d：外部 Harness 接入、回执、故障注入与端到端验收。
-- 不提供独立身份认证；`subject_id`/`approver_id` 来自可信入口；资源规范化仅为词法
-  比较；Binding v1 无 `session_id`，Session↔Run 关联仅能经
-  `checkpoint.workspace_snapshot == binding.snapshot` 证明，不同 Session 的同 snapshot
-  checkpoint 无法区分属已知限制。
-- 不调用 kernel/versioning 校验 Snapshot 内容真实性或 commit 状态；哈希链只发现本地
-  记录不一致、断链与部分行，不能检测整链重写或完整尾部截断。
-- 本切片不代表 M5-S3、M5 或 Phase 2 完成。
+主体、当前时间、提交材料和策略来自可信控制入口。门禁不独立认证身份或调用 kernel
+验证提交真实性。真实路径约束由[合成任务执行器](isolated-executor.md)实施。
+本地哈希链和锚点不能防止整个工作区被回滚，不构成执行证明。
 
 ## 测试命令
 

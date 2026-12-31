@@ -175,6 +175,14 @@ S3b 要实现 ADR-0041 D3/D4：**一次性授权消费**、**消费与 Dispatch 
 - 不接受任意 shell/用户 Python/真实 Adapter 执行；
 - 不改 kernel/schema/protocol；不声明 M5-S3/M5/Phase 2 验收完成；不开放真实派发。
 
+## 已知限制（实现阶段确认，2026-12-31）
+
+- **跨文件一致性校验范围**：首版实现对**当前 run** 的消费记录做账本 ↔ approval/intent/dispatch-events/session-binding/锚点
+  交叉校验；其他 run 的消费记录与其引用矛盾只在该 run 被检查时报告，不阻断无关 run。
+- **`intent_unconsumed` 崩溃窗口**：Intent 已持久化但尚未消费后，门禁/协调器以 `intent_already_exists` 保守拒绝，
+  不提供自动或受控续接入口（不释放、不重建、不换 ID）；该 run 需人工处置。这比 D3 表格“重新核验”更保守，
+  符合“宁可损失一次执行机会，也不能产生第二次未经授权执行”。
+
 ## 非声明
 
 - 本 ADR 为 Accepted 设计契约，不构成实现或验收声明；不改变已接受 ADR 的结论。
@@ -187,3 +195,4 @@ S3b 要实现 ADR-0041 D3/D4：**一次性授权消费**、**消费与 Dispatch 
 |---|---|---|---|
 | 2026-12-31 | `23aa150` | 初稿 Proposed：D1–D6 与开放项 Q1–Q6 | 设计草案 |
 | 2026-12-31 | `23aa150` | Q1–Q6 全部裁决并写入约束：Q1 Session–Run 绑定；Q2 采用 `molt.approval/2` 必填 `execution_object_digest`（v1 可查不可执行、不自动升级）；Q3 锚点含账本身份/已知序号/末端摘要，防尾部删除，非原子失败保守处理，威胁模型边界；Q4 消费记录升 `molt.approval-consumption/2`；Q5 隔离仅限固定合成任务处理函数并严格限定能力声明；Q6 纯只读恢复接口 | 维护者 FeiSaMa 2026-12-31 裁决 |
+| 2026-12-31 | `23aa150` | 实现阶段补充“已知限制”：跨文件一致性校验限于当前 run；`intent_unconsumed` 窗口保守拒绝（无续接入口）。并修复首轮 Critic 的低级项（初始化失败清理锚点、回执 `snapshot_id`/`evidence_refs`、`ledger_id` 不一致拒绝、文档标题） | 首轮 DSH Critic 后实现确认 |

@@ -35,9 +35,13 @@ from pathlib import Path
 
 STATE_NAME = "permission-state"
 APPROVALS_NAME = "approvals.jsonl"
-APPROVAL_FORMAT = "molt.approval/1"
+APPROVAL_FORMAT_V1 = "molt.approval/1"
+APPROVAL_FORMAT_V2 = "molt.approval/2"
+# New requests always write the S3b `molt.approval/2` record.
+APPROVAL_FORMAT = APPROVAL_FORMAT_V2
 POLICY_FORMAT = "molt.permission-policy/1"
 REQUEST_DIGEST_FORMAT = "molt.permission-request/1"
+EXECUTION_OBJECT_DOMAIN = "molt.execution-object/1"
 
 ACTIONS = ("fs.read", "fs.write")
 EFFECTS = ("allow", "ask", "deny")
@@ -57,17 +61,20 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _RULE_KEYS = frozenset({"id", "action", "resource", "effect", "scope", "order"})
 _REQUEST_REQUIRED = frozenset({"subject_id", "session_id", "action", "resources"})
 _REQUEST_ALLOWED = _REQUEST_REQUIRED | {"run_ref"}
-_RECORD_KEYS = frozenset({
+_RECORD_KEYS_V1 = frozenset({
     "format", "event", "approval_id", "subject_id", "session_id", "action",
     "resources", "run_ref", "policy_digest", "request_digest", "status",
     "deny_reason", "approver_id", "ttl_seconds", "created_at", "expires_at",
     "decided_at", "execution_authorized", "dispatch_authorized",
     "execution_proof", "seq", "prev",
 })
+_RECORD_KEYS_V2 = _RECORD_KEYS_V1 | frozenset({"execution_object_digest"})
+_RECORD_KEYS = _RECORD_KEYS_V2
 _IMMUTABLE_KEYS = (
     "subject_id", "session_id", "action", "resources", "run_ref",
     "policy_digest", "request_digest", "ttl_seconds", "created_at", "expires_at",
 )
+_IMMUTABLE_KEYS_V2 = _IMMUTABLE_KEYS + ("execution_object_digest",)
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 _RW_FLAGS = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -439,6 +446,86 @@ def _make_request_digest(payload: dict) -> str:
     return "sha256:" + _sha256_bytes(_canonical_json_bytes(body))
 
 
+def compute_request_digest(request: dict, *, policy_digest: str) -> str:
+    """Compute ApprovalStore.request's digest from the evaluated input."""
+    if not _tagged_digest(policy_digest):
+        raise PermissionInvalid("invalid policy_digest")
+    normalized = _normalize_request(request)
+    normalized["resources"].sort()
+    return _make_request_digest({**normalized, "policy_digest": policy_digest})
+
+
+def compute_execution_object_digest(
+    *,
+    scope: str,
+    subject_id: str,
+    session_id: str,
+    checkpoint_id: str,
+    run_id: str,
+    snapshot: str,
+    content_digest: str,
+    binding_record_digest: str,
+    descriptor_record_digest: str,
+    action: str,
+    resources,
+    run_ref: str | None,
+    request_digest: str,
+    policy_digest: str,
+) -> str:
+    """Return the canonical digest of one concrete execution object.
+
+    This is the trusted control-entry computation for the S3b
+    ``execution_object_digest``. Every field is validated or normalized the
+    same way the authorization gate validates its own inputs: tagged digests
+    must be ``sha256:<64 lowercase hex>``, text fields must be safe text, and
+    ``resources`` are normalized and sorted into a canonical list. The domain
+    separator prevents the digest from colliding with request or policy
+    digests. Callers must compute this from material they actually verified;
+    an applicant-supplied digest is never trusted on its own.
+    """
+    for label, value in (
+        ("scope", scope),
+        ("snapshot", snapshot),
+        ("content_digest", content_digest),
+        ("binding_record_digest", binding_record_digest),
+        ("descriptor_record_digest", descriptor_record_digest),
+        ("request_digest", request_digest),
+        ("policy_digest", policy_digest),
+    ):
+        if not _tagged_digest(value):
+            raise PermissionInvalid(f"{label} must be sha256:<64 lowercase hex>")
+    subject = _require_text(subject_id, "subject_id")
+    if subject != subject.strip():
+        raise PermissionInvalid(
+            "subject_id must not have leading or trailing whitespace",
+        )
+    session = _require_text(session_id, "session_id")
+    checkpoint = _require_text(checkpoint_id, "checkpoint_id")
+    run = _require_text(run_id, "run_id")
+    normalized_action = _normalize_action(action)
+    normalized_resources = _normalize_resource_list(resources, sort=True)
+    if run_ref is not None:
+        run_ref = _require_text(run_ref, "run_ref")
+    body = {
+        "format": EXECUTION_OBJECT_DOMAIN,
+        "scope": scope,
+        "subject_id": subject,
+        "session_id": session,
+        "checkpoint_id": checkpoint,
+        "run_id": run,
+        "snapshot": snapshot,
+        "content_digest": content_digest,
+        "binding_record_digest": binding_record_digest,
+        "descriptor_record_digest": descriptor_record_digest,
+        "action": normalized_action,
+        "resources": normalized_resources,
+        "run_ref": run_ref,
+        "request_digest": request_digest,
+        "policy_digest": policy_digest,
+    }
+    return "sha256:" + _sha256_bytes(_canonical_json_bytes(body))
+
+
 def _parse_utc_text(value) -> datetime | None:
     if not isinstance(value, str) or "T" not in value:
         return None
@@ -488,11 +575,23 @@ def _decode(raw: bytes) -> dict:
 
 
 def _validate_record(record) -> dict:
-    if not isinstance(record, dict) or record.keys() != _RECORD_KEYS:
+    if not isinstance(record, dict):
+        raise PermissionCorrupt("approval record is invalid")
+    record_format = record.get("format")
+    if record_format == APPROVAL_FORMAT_V1:
+        record_keys = _RECORD_KEYS_V1
+        record_version = 1
+    elif record_format == APPROVAL_FORMAT_V2:
+        record_keys = _RECORD_KEYS_V2
+        record_version = 2
+    else:
+        raise PermissionCorrupt("approval record is invalid")
+    if record.keys() != record_keys:
+        raise PermissionCorrupt("approval record is invalid")
+    if record_version == 2 and not _tagged_digest(record["execution_object_digest"]):
         raise PermissionCorrupt("approval record is invalid")
     if (
-        record["format"] != APPROVAL_FORMAT
-        or record["event"] not in ("requested", "decided")
+        record["event"] not in ("requested", "decided")
         or not _safe_text(record["approval_id"])
         or not _safe_text(record["subject_id"])
         or not _safe_text(record["session_id"])
@@ -637,7 +736,14 @@ def _validate_chain(raw: bytes) -> tuple[dict[str, dict], int]:
                 raise PermissionCorrupt(
                     "approval decision follows a terminal state",
                 )
-            if any(prior[key] != record[key] for key in _IMMUTABLE_KEYS):
+            immutable = (
+                _IMMUTABLE_KEYS_V2
+                if prior["format"] == APPROVAL_FORMAT_V2
+                else _IMMUTABLE_KEYS
+            )
+            if record["format"] != prior["format"] or any(
+                prior[key] != record[key] for key in immutable
+            ):
                 raise PermissionCorrupt("approval decision changed its request")
         latest[approval_id] = record
         count += 1
@@ -855,6 +961,12 @@ def _view(record: dict, now: datetime) -> dict:
     )
     view["expired"] = expired
     view["effective_status"] = "denied" if expired else record["status"]
+    if record["format"] == APPROVAL_FORMAT_V2:
+        view["record_version"] = "2"
+        view["execution_eligible"] = True
+    else:
+        view["record_version"] = "1"
+        view["execution_eligible"] = False
     return view
 
 
@@ -1053,19 +1165,25 @@ class ApprovalStore:
         resources,
         evaluation=_MISSING,
         policy_digest: str,
+        execution_object_digest: str,
         run_ref: str | None = None,
         ttl_seconds: int | None = None,
         now: datetime | None = None,
     ) -> dict:
-        """Create or idempotently return a pending approval request.
+        """Create or idempotently return a pending ``molt.approval/2`` request.
 
         ``evaluation`` must be the dict returned by ``evaluate()``; it must
         report ``decision == "ask"``, the same ``action``, the same normalized
         resource set and the same ``policy_digest`` as the request, otherwise
-        ``PermissionInvalid`` is raised. The payload excludes TTL on repeat: the
-        same ``approval_id`` with the same payload returns the original record
-        without appending and without refreshing ``expires_at``. Any payload
-        difference raises ``PermissionConflict``.
+        ``PermissionInvalid`` is raised. ``execution_object_digest`` is
+        required and must be the tagged digest computed by a trusted control
+        entry (see ``compute_execution_object_digest``); the record is written
+        as ``molt.approval/2``. An existing ``molt.approval/1`` record is never
+        upgraded or reused for a v2 request: reusing its ``approval_id``
+        raises ``PermissionConflict``. The payload excludes TTL on repeat: the
+        same ``approval_id`` with the same v2 payload returns the original
+        record without appending and without refreshing ``expires_at``. Any
+        payload difference raises ``PermissionConflict``.
         """
         _normalize_approval_id(approval_id)
         subject = _require_text(subject_id, "subject_id")
@@ -1080,6 +1198,10 @@ class ApprovalStore:
             run_ref = _require_text(run_ref, "run_ref")
         if not _tagged_digest(policy_digest):
             raise PermissionInvalid("policy_digest must be sha256:<64 lowercase hex>")
+        if not _tagged_digest(execution_object_digest):
+            raise PermissionInvalid(
+                "execution_object_digest must be sha256:<64 lowercase hex>",
+            )
         _validate_ask_evaluation(
             evaluation,
             action=normalized_action,
@@ -1102,13 +1224,15 @@ class ApprovalStore:
             existing = latest.get(approval_id)
             if existing is not None:
                 if (
-                    existing["request_digest"] == request_digest
+                    existing["format"] == APPROVAL_FORMAT_V2
+                    and existing["request_digest"] == request_digest
                     and existing["subject_id"] == subject
                     and existing["session_id"] == session
                     and existing["action"] == normalized_action
                     and existing["resources"] == normalized_resources
                     and existing["run_ref"] == run_ref
                     and existing["policy_digest"] == policy_digest
+                    and existing["execution_object_digest"] == execution_object_digest
                 ):
                     return _view(existing, now_dt)
                 raise PermissionConflict(
@@ -1117,7 +1241,7 @@ class ApprovalStore:
             created_at = now_dt.isoformat()
             expires_at = (now_dt + timedelta(seconds=ttl)).isoformat()
             record = {
-                "format": APPROVAL_FORMAT,
+                "format": APPROVAL_FORMAT_V2,
                 "event": "requested",
                 "approval_id": approval_id,
                 "subject_id": subject,
@@ -1126,6 +1250,7 @@ class ApprovalStore:
                 "resources": normalized_resources,
                 "run_ref": run_ref,
                 "policy_digest": policy_digest,
+                "execution_object_digest": execution_object_digest,
                 "request_digest": request_digest,
                 "status": "pending",
                 "deny_reason": None,
@@ -1329,10 +1454,13 @@ __all__ = [
     "APPROVALS_NAME",
     "APPROVAL_DECISIONS",
     "APPROVAL_FORMAT",
+    "APPROVAL_FORMAT_V1",
+    "APPROVAL_FORMAT_V2",
     "ApprovalStore",
     "DEFAULT_TTL_SECONDS",
     "DENY_REASONS",
     "EFFECTS",
+    "EXECUTION_OBJECT_DOMAIN",
     "MAX_JSON_BYTES",
     "MAX_RECORDS",
     "MAX_RESOURCES",
@@ -1348,6 +1476,8 @@ __all__ = [
     "PermissionNotFound",
     "PermissionPolicyMismatch",
     "PermissionStateError",
+    "compute_execution_object_digest",
+    "compute_request_digest",
     "evaluate",
     "normalize_resource",
     "policy_digest",

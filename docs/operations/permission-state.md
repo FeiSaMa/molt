@@ -4,16 +4,10 @@
 [ADR-0040](../decisions/0040-permission-evaluator-approval-store.md)（Accepted，
 2026-12-31）实现 Deny-first 判定、三态审批与独立持久化审批存储。
 
-本切片只包含：
-
-- 纯函数判定器：`evaluate`、`normalize_resource`、`policy_digest`；
-- 三态审批状态机与独立 sidecar：`ApprovalStore`，数据位于
-  `<workspace>/permission-state/approvals.jsonl`；
-- 测试与契约文档。
-
-本切片**不**实现：Runtime Enforcement、真实派发/执行接线、`always` 审批
-（延期）、可信身份认证、symlink/TOCTOU 防护、执行前重判、一次性授权消费、
-沙箱；不修改 kernel、schema 或 protocol。`permission-state` 与此前
+S3b 按 [ADR-0042](../decisions/0042-m5-s3b-consumption-isolation.md) 增加具体执行对象绑定。
+审批保存在 `<workspace>/permission-state/approvals.jsonl`。执行前重判、一次性消费和合成
+任务执行分别见[门禁](authorization-gate.md)、[消费账本](consumption.md)和[隔离边界](isolated-executor.md)。
+`permission-state` 与此前
 `project-state`、`run-state`、`session-state` 一样是 `project.json` `files`
 的保留路径（保留错误短语 `reserved managed path`）。
 
@@ -118,7 +112,7 @@
 
 | 操作 | 语义 |
 | --- | --- |
-| `request(approval_id, *, subject_id, session_id, action, resources, evaluation, policy_digest, run_ref=None, ttl_seconds=None, now=None)` | 创建 `PENDING` 审批；`evaluation` 必须为 `evaluate()` 返回的 dict，且 `decision == "ask"`、`action` 与请求一致、规范化资源集合与请求 `resources` 一致、`policy_digest` 与传入值一致；缺失或不符抛 `PermissionInvalid`。`approval_id` 由调用方提供稳定值。同 `approval_id` 同载荷幂等返回原记录且**不刷新 `expires_at`**、不追加；异载荷抛 `PermissionConflict`。 |
+| `request(approval_id, *, subject_id, session_id, action, resources, evaluation, policy_digest, execution_object_digest, run_ref=None, ttl_seconds=None, now=None)` | 创建 `PENDING` 审批；`evaluation` 必须为 `evaluate()` 返回的 dict，且 `decision == "ask"`、`action` 与请求一致、规范化资源集合与请求 `resources` 一致、`policy_digest` 与传入值一致；缺失或不符抛 `PermissionInvalid`。`approval_id` 由调用方提供稳定值。同 `approval_id` 同载荷幂等返回原记录且**不刷新 `expires_at`**、不追加；异载荷抛 `PermissionConflict`。 |
 | `get(approval_id, *, now=None)` | 返回最新记录视图或 `None`；只读，不创建目录/文件。 |
 | `list_pending(*, now=None)` | 按请求顺序返回持久状态为 `pending` 的记录视图（含已到期但未显式 `expire` 的计算态记录，带 `expired=true`）；终态不返回。 |
 | `decide(approval_id, *, approver_id, decision, policy_digest, now=None)` | `decision ∈ approve/reject`；在同一把排他锁内校验状态、策略摘要、自批与到期。批准 → `APPROVED`；拒绝 → `DENIED(reject)`。`approver_id` 必须存在、不得带首尾空白，且与请求 `subject_id` 经 NFKC 规范化（双方先去首尾空白）比较不得相等；`request` 的 `subject_id` 同样不得带首尾空白（否则 `PermissionInvalid`）；`policy_digest` 与记录不一致抛 `PermissionPolicyMismatch`；`now` 早于记录 `created_at` 抛 `PermissionInvalid`；已终态抛 `PermissionConflict`；已到期抛 `PermissionExpired`（不追加事件）。 |
@@ -135,16 +129,26 @@
   UTC 时间）。
 - 幂等重复申请不比较 `ttl_seconds`，也不刷新 `expires_at`；载荷比较字段为
   `subject_id`、`session_id`、`action`、`resources`、`run_ref`、`policy_digest`
-  与请求摘要。
+  与请求摘要、执行对象摘要。
 - 到期检查与入口决策在同一把排他锁内完成。查询可报告计算态到期（`expired=true`、
   `effective_status="denied"`）但**不隐式写事件**；只有 `expire()` 显式持久化
   `PENDING → DENIED(expire)`。
-- `expires_at` 只门控 `PENDING` 记录的决策窗口；`APPROVED` 是终态，不因时间
-  自动翻转，其一次性消费语义属于 M5-S3。
+- 决策和消费均要求 `now < expires_at`。已批准后到期不翻转历史终态。
+
+### 执行对象绑定
+
+可信控制入口先验证 [Session–Run 关联](session-run-binding.md)、快照材料、Binding 和
+Descriptor。用实际请求和当前规则生成 `policy_digest` 和 `compute_request_digest(request,
+policy_digest=...)`，再调用 `compute_execution_object_digest`。摘要体包含下例各关键字参数及
+`format="molt.execution-object/1"`，采用规范 JSON，资源规范化后排序，返回 `sha256:<64 hex>`。
+`request` 要求显式传入此不可变摘要，不能采信申请者自报值。门禁与协调器依据实际材料重算。
+
+`molt.approval/1` 保持历史键集，`/2` 仅增加必填 `execution_object_digest`。按版本分别校验
+精确键集，同一申请的后续事件必须沿用原版本。历史审批可查，不自动升级，执行须重新申请并审批。
 
 ### 审批可用性校验
 
-`check_approval` 的 `reason`：
+`check_approval` 仅报告历史审批与策略匹配情况。即使 `usable=True`，也须经执行门禁检查版本、有效期和消费状态。
 
 | `usable` | `reason` | 含义 |
 | --- | --- | --- |
@@ -158,7 +162,9 @@
 
 ### 返回记录视图
 
-所有方法返回的审批记录是持久记录的副本，额外带两个计算字段：
+所有方法返回的审批记录是持久记录的副本，额外带以下计算字段
+
+- `record_version` 为 `"1"` 或 `"2"`。`execution_eligible` 仅表示版本资格，/1 恒为 False，/2 为 True。
 
 - `expired`：记录持久状态为 `pending` 且 `now >= expires_at`；
 - `effective_status`：`expired` 为真时为 `denied`，否则等于持久 `status`。
@@ -173,7 +179,7 @@
 - 拒绝 symlink、硬链接、错误 owner、错误权限、错误类型和路径替换；使用
   `O_NOFOLLOW` 与目录 fd 相对路径，并将名称重新绑定到已打开对象。
 - 事件流为 canonical JSON（键排序、UTF-8、无多余空格）+ LF 哈希链：
-  `format = "molt.approval/1"`；首条 `seq=1`、`prev=null`；后续 `seq` 连续递增，
+  新申请 `format = "molt.approval/2"`，保留 /1 历史记录。首条 `seq=1`、`prev=null`；后续 `seq` 连续递增，
   `prev` 为前一行完整字节（含 LF）的小写 hex SHA-256。
 - 上限：每文件 10,000 条记录、64 MiB 总大小、单行 64 KiB。记录数上限对
   `request`/`decide`/`cancel`/`expire` 所有追加路径统一检查，超限抛
@@ -193,7 +199,8 @@
 
 | 字段 | 说明 |
 | --- | --- |
-| `format` | 固定 `molt.approval/1` |
+| `format` | `molt.approval/1` 或 `molt.approval/2` |
+| `execution_object_digest` | 仅 /2 必填，/1 禁止出现 |
 | `event` | `requested` 或 `decided` |
 | `approval_id` | 调用方提供的稳定 ID |
 | `subject_id`、`session_id`、`action` | 请求载荷 |
@@ -236,7 +243,8 @@
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$PWD python - <<'PY'
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from molt.permissions import ApprovalStore, evaluate, policy_digest
+from molt.permissions import (ApprovalStore, evaluate, policy_digest,
+                              compute_request_digest, compute_execution_object_digest)
 
 rules = [
     {"id": "r-deny-env", "action": "fs.read", "resource": "workspace:.env",
@@ -254,10 +262,19 @@ assert result["execution_authorized"] is False
 
 store = ApprovalStore(Path("/absolute/private/workspace"))
 created = datetime(2026, 12, 31, tzinfo=UTC)
+# 合成示例，实际调用须使用已核验的材料
+example = lambda i: "sha256:" + (f"{i:02x}" * 32)
+policy = policy_digest(rules)
+execution_digest = compute_execution_object_digest(
+    **request, scope=example(1), checkpoint_id="chk-example", run_id="run-1",
+    snapshot=example(2), content_digest=example(3),
+    binding_record_digest=example(4), descriptor_record_digest=example(5),
+    request_digest=compute_request_digest(request, policy_digest=policy), policy_digest=policy,
+)
 record = store.request(
     "apr-1", subject_id="agent-a", session_id="sess-1",
     action="fs.read", resources=["workspace:src/main.py"],
-    evaluation=result, policy_digest=policy_digest(rules),
+    evaluation=result, policy_digest=policy, execution_object_digest=execution_digest,
     ttl_seconds=60, now=created,
 )
 approved = store.decide(
@@ -302,5 +319,4 @@ Linux Unix socket 路径上限约 108 字节；临时目录路径过长会触发
   截断，也不证明记录真实性或防篡改。
 - 错误 owner 分支依赖文件系统 stat 比较；普通用户无法在不改属主的情况下构造
   并直接测试该场景（测试通过替换 stat 观察值覆盖）。
-- 本切片不声明 M5-S2 完成、M5 验收通过或 Phase 2 完成；实现位于
-  `work/m5-s2-permissions`，未提交、未合并，待独立验证与审查。
+- S3b 仅本地合成任务实现，未合并、未验收。
