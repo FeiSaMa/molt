@@ -1,6 +1,6 @@
 # 持久化执行回执（M5-S3c 第 4 步基础）
 
-`molt/execution_receipt.py` 落实 [ADR-0043 D4](../decisions/0043-m5-s3c-opencode-wiring.md) 的本地账本和只读核验。当前 IN PROGRESS，[OpenCode 无模型接线](opencode-wiring.md) 已调用本模块，待 ThinkPad 真实验收。探测失败时 sandbox_receipt_ref 引用失败观察，缺少进程退出码或输出摘要不能通过一致性核验。回执只记录观察，不授予执行或重放权限。
+`molt/execution_receipt.py` 落实 [ADR-0043 D4](../decisions/0043-m5-s3c-opencode-wiring.md) 的本地账本和只读核验。S3c 已合并 `0e18434`，[OpenCode 无模型接线](opencode-wiring.md) 已调用本模块，ThinkPad 真实 bwrap+OpenCode 无模型验收已完成（真实模型调用/外部副作用未授权；S3d IN PROGRESS）。探测失败时 sandbox_receipt_ref 引用失败观察，缺少进程退出码或输出摘要不能通过一致性核验。回执只记录观察，不授予执行或重放权限。
 
 ## 存储与接口
 

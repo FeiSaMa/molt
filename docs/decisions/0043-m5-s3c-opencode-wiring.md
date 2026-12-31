@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；Q1–Q6 全部裁决：Q4/Q5/Q6 ACCEPT，Q1/Q2/Q3 ACCEPT WITH CONSTRAINTS；**真实模型调用与外部副作用仍未授权**；S3d 暂不启动） |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；Q1–Q6 全部裁决：Q4/Q5/Q6 ACCEPT，Q1/Q2/Q3 ACCEPT WITH CONSTRAINTS）。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已授权（ADR-0044 Accepted），IN PROGRESS（PR #184，未合并）。真实模型调用与外部副作用仍未授权。 |
 | 日期 | 2026-12-31 |
 | 基线 | `4050b4b`（`main`，S3b 合并并正式 CLOSE；分支 `work/m5-s3c-opencode`） |
 | 关联 | [ADR-0041](0041-m5-s3-runtime-enforcement.md)、[ADR-0042](0042-m5-s3b-consumption-isolation.md)、[ADR-0023](0023-permissions-sandbox.md)（D6 bwrap 基线）、[ADR-0037](0037-real-closure-verification.md)、`docs/operations/p1-agent-scope.md`、`docs/operations/harness-adapters.md` |
@@ -112,12 +112,12 @@ S3c 从“合成任务”转向**真实 Harness 最小接线**，保持最小切
 ### D8：非目标
 
 - 不接其它 Harness、不建统一 Provider Router 或自有 Runtime；不追完整恢复能力；不承诺跨系统恰好一次；
-- 不授权真实模型调用/外部副作用；S3d 暂不启动；不改 kernel/schema/protocol；不声明 M5-S3/M5/Phase 2 验收完成。
+- 不授权真实模型调用/外部副作用；S3d 由 ADR-0044 单独授权；不改 kernel/schema/protocol；不声明 M5-S3/M5/Phase 2 验收完成。
 
 ## 非声明
 
 - 本 ADR 为 Accepted 设计契约，不构成实现或验收声明；不改变已接受 ADR 的结论。
-- 不声明 S3c 已完成、M5-S3 完成或 Phase 2 验收；不声明存在通用 OS 沙箱或跨系统恰好一次执行。
+- S3c 四步验收见[接线记录](../operations/opencode-wiring.md)。不声明 M5-S3 完成或 Phase 2 验收；不声明存在通用 OS 沙箱或跨系统恰好一次执行。
 - S3b 的两个已知限制保留（跨文件一致性限当前 Run；`intent_unconsumed` 保守拒绝），不重新作为 S3c 阻塞项。
 
 ## 修订记录

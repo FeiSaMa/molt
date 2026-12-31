@@ -3,7 +3,7 @@
 `molt/authorization_gate.py` 依据 [ADR-0041](../decisions/0041-m5-s3-runtime-enforcement.md)
 和 [ADR-0042](../decisions/0042-m5-s3b-consumption-isolation.md) 核验执行前提。
 门禁不写文件、不消费审批、不执行任务。S3b 协调器在账本排他锁内重新核验。
-S3b 已合并 `4050b4b` 并正式 CLOSE；S3c PR #183 IN PROGRESS（无模型接线，未合并）；S3d 未授权；真实模型调用/外部副作用未授权。
+S3b 已合并 `4050b4b` 并正式 CLOSE；S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已授权（ADR-0044 Accepted），IN PROGRESS（PR #184，未合并）。真实模型调用与外部副作用仍未授权。
 
 ## API
 
