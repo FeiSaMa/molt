@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import selectors
 import shutil
 import signal
@@ -184,7 +185,7 @@ def _backend():
         raise SandboxUnavailable("backend_missing")
     version = subprocess.run([binary, "--version"], env=_HOST_ENV, check=True,
                              capture_output=True, text=True, timeout=5).stdout.strip()
-    if not version.startswith("bubblewrap "):
+    if not re.fullmatch(r"bubblewrap [0-9]+(?:\.[0-9]+)+", version):
         raise SandboxUnavailable("invalid_version")
     return binary, version
 

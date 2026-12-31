@@ -197,7 +197,7 @@ External Execution Request（Miyu / OpenCode / Codex）
   “宁可损失一次执行机会，也不能因为恢复机制存在歧义而产生第二次未经授权的执行”。
 
 **验收状态**：M5-S3a 已合并 `19c28c7` 并验收关闭（独立 Critic 两轮 + 定向 Critic 修复；CI 12/12）；
-M5-S3 整体仍 **PARTIAL**；S3b 等待单独授权，不提前开放真实派发或外部副作用。
+M5-S3 整体仍 **PARTIAL**；S3b 已合并 `4050b4b` 并正式 CLOSE；S3c PR #183 IN PROGRESS（本地无模型接线实现 + ThinkPad 真实验收）；S3d 未授权；真实模型调用与外部副作用未授权，不提前开放真实派发。
 
 ## 非声明
 

@@ -322,6 +322,26 @@ def test_synthetic_classification_only(tmp_path, monkeypatch, scenario, expected
         "exit_code": 1, "timed_out": False}))
 
 
+def test_verified_harness_requires_exit_and_connection():
+    base = {"binary_ref": _CONFIRMED, "cli_started": True}
+    assert wiring.verified_harness(
+        "read_snapshot_digest", {**base, "sandbox_receipt": {"exit_code": 0, "timed_out": False}},
+    )
+    assert not wiring.verified_harness(
+        "read_snapshot_digest", {**base, "sandbox_receipt": {"exit_code": 1, "timed_out": False}},
+    )
+    assert not wiring.verified_harness(
+        "read_snapshot_digest", {**base, "sandbox_receipt": {"exit_code": 0, "timed_out": True}},
+    )
+    interrupted = {"exit_code": -9, "timed_out": True}
+    assert wiring.verified_harness(
+        "interrupt", {**base, "connected": True, "sandbox_receipt": interrupted},
+    )
+    assert not wiring.verified_harness(
+        "interrupt", {**base, "sandbox_receipt": interrupted},
+    )
+
+
 def stub_binary(tmp_path, monkeypatch):
     stub = tmp_path / "opencode"
     stub.write_text(f"#!/bin/sh\necho '{_STARTUP}' >&2\necho 'Molt S3c synthetic input'\n")
@@ -386,6 +406,25 @@ def test_classify_rejects_forged_real_flag_with_consistent_ledgers(tmp_path, mon
     assert result["harness_evidence"] == "real_opencode" and result["cli_started"]
     assert result["verification"]["consistent"] and _matches_observation(case, result)
     assert classify("read_snapshot_digest", case, result) == "UNVERIFIED"
+
+
+def test_mixed_provenance_checkpoint_only_cannot_consume(tmp_path, monkeypatch):
+    original = matrix.SessionStore
+
+    class MixedSessionStore(original):
+        def create_checkpoint(self, *args, **kwargs):
+            old = self.provenance
+            self.provenance = "live"
+            try:
+                return super().create_checkpoint(*args, **kwargs)
+            finally:
+                self.provenance = old
+
+    monkeypatch.setattr(matrix, "SessionStore", MixedSessionStore)
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    before = _tree_snapshot(case["workspace"])
+    assert wiring.execute_controlled_task(**case)["reason"] == "provenance_mismatch"
+    assert _tree_snapshot(case["workspace"]) == before
 
 
 @pytest.mark.parametrize("store", ["SessionStore", "RunBindingStore", "ExecutionDescriptorStore",
