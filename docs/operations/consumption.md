@@ -50,6 +50,10 @@ D3/D4/D6：独立消费账本、完整性锚点、显式初始化、协调器（
 `AuthorizationCoordinator(workspace, provenance=...).authorize_and_begin(request, *, now)`
 持有消费账本排他锁，按不可交换顺序执行：
 
+> **可信时间（`now`）**：可信控制入口应传入零参 callable（可信时钟）或带时区 datetime（确定性测试）。
+> coordinator **在取得排他锁之后**调用 `resolve_trusted_now(now)` 采样，再用同一采样值做锁内首次核验、
+> Intent 后二次核验与 `consumed_at`；锁等待期间过期不会被旧时间掩盖（gate 前一次采样 ≠ 消费时再采样）。
+
 1. **重新核验**：调用门禁全量检查（含 Session–Run 绑定、审批 v2
    `execution_object_digest` 重算比对、有效期/已消费检查），使用锁内已读取的
    账本状态；

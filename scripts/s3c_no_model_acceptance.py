@@ -85,7 +85,7 @@ def prepare_case(workspace, scenario, *, approve=True):
                "rules": rules, "snapshot_material": {"snapshot": snapshot, "content_digest": content,
                                                      "snapshot_committed": True}}
     return {"workspace": workspace, "gate_request": request, "task": task,
-            "now": datetime.now(UTC), "snapshot_root": source,
+            "now": lambda: datetime.now(UTC), "snapshot_root": source,
             "timeout_seconds": 4 if scenario == "interrupt" else 15}
 
 

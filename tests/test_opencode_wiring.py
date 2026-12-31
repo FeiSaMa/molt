@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,7 +11,7 @@ from test_consumption import _tree_snapshot
 
 from adapters.opencode import transport
 from adapters.opencode.transport import WRITE_BODY, no_model_argv
-from molt import consumption, execution_receipt, os_sandbox, run_intent
+from molt import consumption, execution_receipt, os_sandbox, permissions, run_intent
 from molt import opencode_wiring as wiring
 from molt.core.hash import canonical_json_bytes, content_hash, sha256_bytes, sha256_file
 from scripts import s3c_no_model_acceptance as matrix
@@ -163,6 +163,41 @@ def synthetic_process(argv, stdout, stderr="", code=0, timed_out=False):
     sandbox["sandbox_receipt_ref"] = wiring._digest(sandbox)
     return dict(stdout=stdout, stderr=stderr, stdout_truncated=False, sandbox_receipt=sandbox,
                 timed_out=timed_out, exit_code=code, **streams)
+
+
+def test_expiry_resampled_between_gate_and_consumption(tmp_path, monkeypatch):
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    approval_id = case["gate_request"]["approval_id"]
+    expires = datetime.fromisoformat(
+        permissions.ApprovalStore(case["workspace"]).get(approval_id)["expires_at"],
+    )
+    times = iter([expires - timedelta(seconds=1), expires + timedelta(seconds=1)])
+    case["now"] = lambda: next(times)
+    before = _tree_snapshot(case["workspace"])
+    result = wiring.execute_controlled_task(**case)
+    assert (result["status"], result["reason"]) == ("denied", "approval_expired")
+    assert _tree_snapshot(case["workspace"]) == before
+    assert not consumption.inspect_ledger(case["workspace"])["records"]
+    assert not run_intent.DispatchIntentStore(case["workspace"], scope=SCOPE).list_intents()
+    assert not execution_receipt.list_receipts(case["workspace"])
+
+
+def test_coordinator_samples_trusted_clock_after_lock(tmp_path):
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    approval_id = case["gate_request"]["approval_id"]
+    expires = datetime.fromisoformat(
+        permissions.ApprovalStore(case["workspace"]).get(approval_id)["expires_at"],
+    )
+    coordinator = consumption.AuthorizationCoordinator(case["workspace"], provenance="synthetic")
+    before = _tree_snapshot(case["workspace"])
+    with pytest.raises(consumption.ConsumptionDenied) as excinfo:
+        coordinator.authorize_and_begin(
+            case["gate_request"], now=lambda: expires + timedelta(seconds=1),
+        )
+    assert excinfo.value.reason == "approval_expired"
+    assert _tree_snapshot(case["workspace"]) == before
+    assert not consumption.inspect_ledger(case["workspace"])["records"]
+    assert not run_intent.DispatchIntentStore(case["workspace"], scope=SCOPE).list_intents()
 
 
 def synthetic_completed(monkeypatch, case):

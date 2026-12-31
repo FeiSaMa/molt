@@ -266,7 +266,12 @@ def _synthetic_inputs(workspace, decision, descriptor):
 
 def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root,
                             timeout_seconds=10) -> dict:
-    """Execute once. On persistence errors recover by original Run ID, never resend."""
+    """Execute once. On persistence errors recover by original Run ID, never resend.
+
+    ``now`` is the trusted control-entry time: either a timezone-aware datetime
+    (deterministic tests) or a zero-argument callable sampled for the gate and
+    re-sampled by the coordinator after its exclusive lock (fresh expiry check).
+    """
     request, task = deepcopy(gate_request), deepcopy(task)
     # Pre-check OS isolation capability BEFORE consuming any human approval:
     # a host that cannot provide the sandbox must not spend a one-time approval.
@@ -281,7 +286,8 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
     if _binary_ref(_transport().OPENCODE) not in OPENCODE_ALLOWLIST:
         return {"status": "unverified_no_model_path", "reason": "unverified_no_model_path",
                 "auto_execute": False, "harness_evidence": "unverified"}
-    decision = authorization_gate.evaluate(request, workspace=workspace, now=now)
+    gate_now = now() if callable(now) else now
+    decision = authorization_gate.evaluate(request, workspace=workspace, now=gate_now)
     if not decision["allowed"]:
         return _denied(decision["reason"])
     if type(task) is dict and task.get("type") in _UNAVAILABLE:

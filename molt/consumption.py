@@ -220,6 +220,18 @@ def _as_utc(value, label: str = "now") -> datetime:
     return value.astimezone(UTC)
 
 
+def resolve_trusted_now(now) -> datetime:
+    """Resolve a trusted control-entry time.
+
+    ``now`` may be a timezone-aware datetime (deterministic tests) or a
+    zero-argument callable returning one (trusted clock, sampled at the moment
+    of the check). The consumption path passes/receives a callable so expiry is
+    re-sampled AFTER the exclusive ledger lock is acquired.
+    """
+    value = now() if callable(now) else now
+    return _as_utc(value)
+
+
 def _reject_constant(value: str):
     raise ValueError(value)
 
@@ -1331,10 +1343,13 @@ class AuthorizationCoordinator:
 
         tx = _open_transaction(self.workspace)
         try:
+            # Sample the trusted clock only after the exclusive lock is held:
+            # a lock wait must not leave a stale timestamp for the expiry check.
+            now_dt = resolve_trusted_now(now)
             decision = authorization_gate._evaluate_locked(
                 request,
                 workspace=self.workspace,
-                now=now,
+                now=now_dt,
                 consumption_state=tx.state(),
             )
             if not decision.get("allowed"):
@@ -1367,12 +1382,11 @@ class AuthorizationCoordinator:
                 "scope", "run_id", "snapshot", "content_digest", "dispatch_request_id",
                 "binding_record_digest", "descriptor_record_digest",
             )) or authorization_gate._evaluate_locked(
-                request, workspace=self.workspace, now=now, consumption_state=tx.state(),
-                expected_intent=creation.record,
+                request, workspace=self.workspace, now=resolve_trusted_now(now),
+                consumption_state=tx.state(), expected_intent=creation.record,
             ) != decision:
                 raise ConsumptionDenied("authorization_inconsistent")
             # 3. Persist consumed in the v2 ledger, then update the anchor.
-            now_dt = _as_utc(now)
             consumption_record = tx.append(
                 approval_id=approval_id,
                 dispatch_request_id=dispatch_request_id,
