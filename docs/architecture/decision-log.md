@@ -51,6 +51,7 @@ ADR states; "implementation token" is the closed-set assessment of what the code
 | [0029](../decisions/0029-run-snapshot-binding.md) | Fixed Snapshot identity at Run start and independent review of the initial binding | Accepted (2026-12-19, revised per five review items; draft merged in #97, `4d4293f`) | `UNVERIFIED` (Run binding unimplemented; M4 fields, encoding, storage, and API open) |
 | [0030](../decisions/0030-c1-equivalent-native-evidence.md) | C1-IA/1 isolation-attested native integration evidence proposal | Proposed (not adopted as a standalone acceptance decision) | `PARTIAL` (offline skeletons + diagnostic runs only; native capabilities unverified) |
 | [0031](../decisions/0031-phase1-closure-2026-12-29.md) | Remove independent-participant C-2; close Phase 1 via C1-IA diagnostic matrix + C-3/C-4/C-5 | Accepted (2026-12-29, maintainer FeiSaMa explicit authorization) | `DONE` for Phase 1 gate; C1–C10 native rows remain `UNVERIFIED` |
+| [0032](../decisions/0032-m4-first-m6m7-preresearch.md) | Phase 2 mainline prioritizes M4; M5 minimal slices; M6/M7 pre-research in parallel with non-formal boundary | Accepted (2026-12-30, maintainer FeiSaMa route decision) | `IN PROGRESS` (M4 not implemented; pre-research only) |
 
 The statuses above are the ADRs' own; the implementation tokens are this audit's and are not
 ADR amendments.
@@ -226,7 +227,7 @@ The following record what remains open or is not a decision. Where an ADR has be
 ## How to add a decision
 
 1. Create `docs/decisions/NNNN-slug.md` with the next unused number. The highest present is
-   `0031`; `0016` and `0017` are retired and must not be reused.
+   `0032`; `0016` and `0017` are retired and must not be reused.
 2. Include the status table used by the recent ADRs (status, date, baseline; add
    implementation status when the ADR is a draft that has partial delivery).
 3. State the decision, the alternatives considered, the consequences, and the alternatives

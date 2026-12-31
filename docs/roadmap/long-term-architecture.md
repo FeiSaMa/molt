@@ -118,6 +118,8 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 
 2026-12-29 状态（ADR-0031）：维护者 FeiSaMa 指示从 Phase 1 完成条件中移除独立参与者（C-2），并授权收口 C-1/C-3/C-4/C-5。C-1 以 OpenCode 2.6.7 与 Codex 0.179.0 各 8 项、合计 16/16 PASS 的 C1-IA 诊断矩阵收口（保留诊断/合成口径与无系统调用级观察器限制）；C-3 由 V8R-14 5 passed，C-4 由 Node Reader 6 passed 复核，C-5 规则已应用。Phase 1 状态为 **DONE**；详见 [ADR-0031](../decisions/0031-phase1-closure-2026-12-29.md) 与[收口证据](../recovery/phase-1-closure-2026-12-29.md)。C1–C10 原生能力行仍不因本决定升级。
 
+2026-12-30 推进路线（ADR-0032）：Phase 1 已 DONE；Phase 2 主线先交付 M4 Run Binding（Run 身份、确定 Snapshot 绑定、持久化与可复核接口），M5 Session/Runtime 采用最小切片逐步推进，再收口权限/审批/证据与 Phase 2 验收。M6/M7 研究支线并行用 Miyu 真实任务积累任务集、真实 observations 与评价函数实验，但预研数据一律标 `pre-research`、`formal=false`，不自动成为正式 M6 验收证据；正式 M6/M7 仍需 Phase 2 完成、真实 Run 证据、M6 独立复算与 M7 人审 Promote/Rollback。详见 [ADR-0032](../decisions/0032-m4-first-m6m7-preresearch.md)。
+
 ### Phase 2 — Agent Platform
 
 **目标**：在核心与集成稳定后，提供可选的 Agent 平台能力；用户可以自带执行端，也可以使用 molt 提供的执行端。
