@@ -1,7 +1,7 @@
 # Dashboard
 
 as_of: 2026-12-31
-baseline: b14c58d
+baseline: e01efbe
 scope: One-screen operational view: current phase pointer, top blockers, in-flight work, and where evidence lives.
 does_not_own: Gate definitions — [long-term-architecture.md](../docs/roadmap/long-term-architecture.md); current status — [docs/roadmap.md](../docs/roadmap.md); task detail — [phase-1 backlog](tasks/phase-1-backlog.md), [future research backlog](tasks/future-research-backlog.md); phase/milestone index — [ROADMAP.md](ROADMAP.md).
 
@@ -59,6 +59,8 @@ verified_at: 2026-12-29
 2026-12-30 — `work/m4-run-binding` pushed as PR #176; CI run 52767152372 all checks pass (lint/schema/boundary/audit/kernel/full-suite/secret-scan plus native packages 3-distro build/install checks). [M4 acceptance matrix](../docs/recovery/m4-acceptance-matrix.md) established (does not claim M4/Phase 2 complete). [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) is Proposed, awaiting maintainer ruling on Phase 2 entry eligibility and the first M5 slice. Phase 1 remains DONE; route state and phase status unchanged.
 
 2026-12-31 — maintainer FeiSaMa accepted [ADR-0040](../docs/decisions/0040-permission-evaluator-approval-store.md) (M5-S2 Deny-first permission evaluator, three-state approval and durable approval store; explicit `deny` global priority and empty/no-match default `deny`, 24h TTL, `fs.read`/`fs.write` first scope). Local M5-S2 implementation is IN PROGRESS on `work/m5-s2-permissions`: uncommitted, unmerged, not verified or accepted, and not claiming M5-S2/M5/Phase 2 completion. Retained boundaries: trusted entry without independent identity authentication; lexical normalization is not symlink/TOCTOU protection; approval is not execution authorization; `always` deferred; Runtime Enforcement and Real Dispatch not authorized. Phase 1 remains DONE; Phase 2 remains IN PROGRESS.
+
+2026-12-31 — M5-S2 PR #178 squash-merged as `e01efbe` after 12/12 CI pass. Maintainer FeiSaMa set the M5-S3 target architecture and four-slice route (S3a offline authorization gate → S3b one-time consumption + isolated boundary → S3c OpenCode minimal wiring → S3d fault injection/recovery acceptance); [ADR-0041](../docs/decisions/0041-m5-s3-runtime-enforcement.md) Accepted with six rulings and constraints (only S3a offline implementation authorized; S3b–S3d require separate authorization/sequence); design only, no implementation, not Phase 2 acceptance.
 
 ## Evidence index
 
