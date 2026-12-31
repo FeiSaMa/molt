@@ -14,7 +14,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
-| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 merged (`e01efbe`); M5-S3 S3a local offline implementation IN PROGRESS on `work/m5-s3a-authorization-gate` (unmerged, not declared complete; S3b–S3d not authorized); M4 remaining tracked in parallel | 2026-12-31 |
+| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 merged (`e01efbe`); M5-S3 S3a merged (`19c28c7`) and accepted/closed; M5-S3 overall PARTIAL; S3b–S3d not authorized; M4 remaining tracked in parallel | 2026-12-31 |
 
 ## Top blockers
 
@@ -63,6 +63,8 @@ verified_at: 2026-12-29
 2026-12-31 — M5-S2 PR #178 squash-merged as `e01efbe` after 12/12 CI pass. Maintainer FeiSaMa set the M5-S3 target architecture and four-slice route (S3a offline authorization gate → S3b one-time consumption + isolated boundary → S3c OpenCode minimal wiring → S3d fault injection/recovery acceptance); [ADR-0041](../docs/decisions/0041-m5-s3-runtime-enforcement.md) Accepted with six rulings and constraints (only S3a offline implementation authorized; S3b–S3d require separate authorization/sequence); design only, no implementation, not Phase 2 acceptance.
 
 2026-12-31 — M5-S3 S3a Runtime Authorization Gate local offline implementation is IN PROGRESS on `work/m5-s3a-authorization-gate`: read-only `molt/authorization_gate.py`, contract doc `docs/operations/authorization-gate.md`, and tests; no execution, dispatch, consumption write or real Harness call. Uncommitted, unmerged, not verified or accepted, and not declaring S3a/M5/Phase 2 completion; S3b–S3d remain unauthorized. Phase 1 remains DONE; Phase 2 remains IN PROGRESS.
+
+2026-12-31 — M5-S3 S3a Runtime Authorization Gate merged as `19c28c7` (PR #180, CI 12/12) and accepted/closed after two DSH Critic rounds plus a targeted critic on the final fix; M5-S3 overall remains **PARTIAL**. S3b preconditions recorded in [ADR-0041](../docs/decisions/0041-m5-s3-runtime-enforcement.md): explicit Session–Run identity binding; approval bound to concrete Run, Execution Descriptor and actual inputs; consumption ledger must distinguish first-time absence from lost history; independent `permission-state/consumptions.jsonl` ledger accepted with consistency/persistence-order/crash-recovery semantics. S3b–S3d remain unauthorized; no execution or dispatch authorization is opened.
 
 ## Evidence index
 
