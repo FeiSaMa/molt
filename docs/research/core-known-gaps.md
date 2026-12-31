@@ -37,4 +37,4 @@
 
 ## 兼容性
 
-v1 状态的审计与显式迁移见 [CLI 参考](../operations/kernel-cli.md#v1-只读兼容与显式迁移)。
+v1 状态的审计与显式迁移见 [CLI 参考](../operations/kernel-cli.md#旧状态归档)。

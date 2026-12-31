@@ -2,14 +2,14 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；Q1–Q6 全部裁决：Q1/Q2/Q4/Q6 接受，Q3/Q5 附条件接受）。**S3b 已合并 `4050b4b` 并正式 CLOSE（2026-12-31）**；两项已知限制（跨文件一致性限当前 Run；`intent_unconsumed` 保守拒绝/无续接）保留；M5-S3 仍 PARTIAL。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已授权（ADR-0044 Accepted），IN PROGRESS（PR #184，未合并）。真实模型调用与外部副作用仍未授权。 |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；Q1–Q6 全部裁决：Q1/Q2/Q4/Q6 接受，Q3/Q5 附条件接受）。**S3b 已合并 `4050b4b` 并正式 CLOSE（2026-12-31）**；两项已知限制（跨文件一致性限当前 Run；`intent_unconsumed` 保守拒绝/无续接）保留。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成；S3d 已合并 `89388cd`（PR #184），M5-S3 CLOSED（2026-12-31，[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。真实模型调用与外部副作用仍未授权。历史状态：S3d 合并前 M5-S3 为 PARTIAL。 |
 | 日期 | 2026-12-31 |
 | 基线 | `23aa150`（`main`，S3a 合并并验收关闭后；分支 `work/m5-s3b-consumption-isolation`） |
 | 关联 | [ADR-0041](0041-m5-s3-runtime-enforcement.md)（Accepted，含 S3b 前置不变量补充裁决）、[ADR-0040](0040-permission-evaluator-approval-store.md)、[ADR-0039](0039-session-metadata-checkpoint.md)、[ADR-0033](0033-m4-run-binding-minimal-slice.md)–[ADR-0037](0037-real-closure-verification.md) |
 
 ## 背景
 
-S3a（离线只读 Authorization Gate）已合并 `19c28c7` 并验收关闭；M5-S3 整体仍 **PARTIAL**。
+S3a（离线只读 Authorization Gate）已合并 `19c28c7` 并验收关闭；M5-S3 整体仍 **PARTIAL**（提交时状态）。后续 2026-12-31：S3c/S3d 已合并，M5-S3 **CLOSED**（[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。
 S3b 要实现 ADR-0041 D3/D4：**一次性授权消费**、**消费与 Dispatch Intent 的崩溃恢复协调**、
 **symlink/路径替换/TOCTOU 防护**与**狭窄的隔离执行边界**（仅合成任务；真实 Harness 属 S3c）。
 
@@ -198,3 +198,4 @@ S3b 要实现 ADR-0041 D3/D4：**一次性授权消费**、**消费与 Dispatch 
 | 2026-12-31 | `23aa150` | 初稿 Proposed：D1–D6 与开放项 Q1–Q6 | 设计草案 |
 | 2026-12-31 | `23aa150` | Q1–Q6 全部裁决并写入约束：Q1 Session–Run 绑定；Q2 采用 `molt.approval/2` 必填 `execution_object_digest`（v1 可查不可执行、不自动升级）；Q3 锚点含账本身份/已知序号/末端摘要，防尾部删除，非原子失败保守处理，威胁模型边界；Q4 消费记录升 `molt.approval-consumption/2`；Q5 隔离仅限固定合成任务处理函数并严格限定能力声明；Q6 纯只读恢复接口 | 维护者 FeiSaMa 2026-12-31 裁决 |
 | 2026-12-31 | `23aa150` | 实现阶段补充“已知限制”：跨文件一致性校验限于当前 run；`intent_unconsumed` 窗口保守拒绝（无续接入口）。并修复首轮 Critic 的低级项（初始化失败清理锚点、回执 `snapshot_id`/`evidence_refs`、`ledger_id` 不一致拒绝、文档标题） | 首轮 DSH Critic 后实现确认 |
+| 2026-12-31 | `89388cd` | S3c/S3d 合并，M5-S3 CLOSED；本 ADR 两项已知限制保留 | M5-S3 关闭记录 |

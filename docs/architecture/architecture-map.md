@@ -12,6 +12,8 @@ does_not_own:
 
 # Architecture Map
 
+> **Status: Reference / As-of snapshot.** 本文是 as_of 2026-12-13（后基线核对 2026-12-19 / bff5eb6）的架构地图；当前系统入口概览见 [docs/architecture.md](../architecture.md)，统一文档导航与权威职责见 [docs/README.md](../README.md)。
+
 ## Scope & authority
 
 This document states what exists in the repository at baseline, which layer each

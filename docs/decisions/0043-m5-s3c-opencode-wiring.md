@@ -2,14 +2,14 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；Q1–Q6 全部裁决：Q4/Q5/Q6 ACCEPT，Q1/Q2/Q3 ACCEPT WITH CONSTRAINTS）。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已授权（ADR-0044 Accepted），IN PROGRESS（PR #184，未合并）。真实模型调用与外部副作用仍未授权。 |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；Q1–Q6 全部裁决：Q4/Q5/Q6 ACCEPT，Q1/Q2/Q3 ACCEPT WITH CONSTRAINTS）。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已合并 `89388cd`（PR #184），M5-S3 CLOSED（2026-12-31，[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。真实模型调用与外部副作用仍未授权。 |
 | 日期 | 2026-12-31 |
 | 基线 | `4050b4b`（`main`，S3b 合并并正式 CLOSE；分支 `work/m5-s3c-opencode`） |
 | 关联 | [ADR-0041](0041-m5-s3-runtime-enforcement.md)、[ADR-0042](0042-m5-s3b-consumption-isolation.md)、[ADR-0023](0023-permissions-sandbox.md)（D6 bwrap 基线）、[ADR-0037](0037-real-closure-verification.md)、`docs/operations/p1-agent-scope.md`、`docs/operations/harness-adapters.md` |
 
 ## 背景
 
-S3a（离线门禁，`19c28c7`）与 S3b（一次性消费与合成隔离，`4050b4b`）均已合并并正式 CLOSE；M5-S3 仍 **PARTIAL**。
+S3a（离线门禁，`19c28c7`）与 S3b（一次性消费与合成隔离，`4050b4b`）均已合并并正式 CLOSE；M5-S3 仍 **PARTIAL**（提交时状态）。后续 2026-12-31：S3c/S3d 已合并，M5-S3 **CLOSED**（[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。
 S3c 从“合成任务”转向**真实 Harness 最小接线**，保持最小切片，不扩大 Runtime 实现范围。在**同一个 PR** 内按序推进：
 
 | 顺序 | 交付内容 | 验收重点 |
@@ -126,3 +126,4 @@ S3c 从“合成任务”转向**真实 Harness 最小接线**，保持最小切
 |---|---|---|---|
 | 2026-12-31 | `4050b4b` | 初稿 Proposed：D1–D6 与开放项 Q1–Q6 | 维护者 FeiSaMa 2026-12-31 方向 |
 | 2026-12-31 | `4050b4b` | Q1–Q6 裁决写入：Q1 bwrap 首选非永久唯一后端、子进程隔离验证、ThinkPad/独立宿主验收与 Router 能力分开记录、sandbox_unavailable 不降级；Q2 四步矩阵+真实 OpenCode 不得 mock 替代+无法触发须诚实标未验证+写入仅临时工作区；Q3 回执账本字段与四项冻结不变量；Q4 真实模型调用当前不授权、后续授权边界；Q5 双层越权拒绝分别测试；Q6 单 PR 四步递进+Critic+CI+人工裁决 | 维护者 FeiSaMa 2026-12-31 裁决 |
+| 2026-12-31 | `89388cd` | S3d 合并（PR #184），M5-S3 CLOSED；限制保留 | M5-S3 关闭记录 |

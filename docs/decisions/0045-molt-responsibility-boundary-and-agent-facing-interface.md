@@ -4,7 +4,7 @@
 |---|---|
 | 状态 | Accepted（维护者 FeiSaMa，2026-12-31）；边界与方向决定，不构成实现、接口或验收授权 |
 | 日期 | 2026-12-31 |
-| 基线 | `main@89388cd`（M5-S3d PR #184 已合并，M5-S3 整体验收待定） |
+| 基线 | `main@89388cd`（M5-S3d PR #184 已合并，M5-S3 整体验收待定；后续 2026-12-31 追加：M5-S3 CLOSED，见[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)） |
 | 关联 | [长期架构](../roadmap/long-term-architecture.md)、[ADR-0020](0020-v3-layering.md)、[ADR-0029](0029-run-snapshot-binding.md)、[ADR-0032](0032-m4-first-m6m7-preresearch.md)、[ADR-0038](0038-phase2-entry-and-m5-slice.md)、[ADR-0041](0041-m5-s3-runtime-enforcement.md)、[ADR-0044](0044-m5-s3d-acceptance.md)、[M6 派发评估预研](../research/m6-dispatch-evaluation.md)、[Completion & Reflection 预研](../research/completion-reflection.md)、[Collaborative Evolution 预研占位](../research/collaborative-evolution.md) |
 
 ## 背景
