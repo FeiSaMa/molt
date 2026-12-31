@@ -71,10 +71,12 @@ D3/D4/D6：独立消费账本、完整性锚点、显式初始化、协调器（
 
 - **跨文件一致性范围**：门禁与 `recover_authorization` 对账本记录做**当前 run** 范围的跨文件交叉校验
   （本条消费记录 ↔ 当前 approval / intent / dispatch-events / session-binding / 锚点）；其他 run 的消费记录
-  即使与其引用矛盾，也只在该 run 被检查时报告，不阻断无关 run。
+  即使与其引用矛盾，也只在该 run 被检查时报告，不阻断无关 run；账本整体仍做哈希链/锚点/格式/唯一性校验，
+  且无关 run 的异常不得导致当前 run 的审批被重复消费。全局一致性审计留给独立审计/故障诊断/M6 证据验收。
 - **`intent_unconsumed` 窗口保守拒绝**：Intent 已持久化但尚未消费时，再次调用协调器/门禁会以
   `intent_already_exists` 保守拒绝；不提供自动或受控续接入口，该 run 需人工处置（不释放、不重建、不换 ID）。
-  这比 D3 表格的“重新核验”更保守，符合“宁可损失一次执行机会”的原则。
+  这比 D3 表格的“重新核验”更保守，符合“宁可损失一次执行机会”的原则；“人工处置”不允许人工删除 Intent、
+  重置账本或绕过门禁。
 
 ## 只读恢复（`recover_authorization(workspace, run_id, *, scope=None)`）
 

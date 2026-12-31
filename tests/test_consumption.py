@@ -824,3 +824,38 @@ def test_two_runs_share_checkpoint_and_detect_complete_tail_loss(tmp_path):
     _ledger_path(workspace).write_bytes(rows[0])
     assert inspect_ledger(workspace)["reason_code"] == "consumption_history_lost"
     assert recover_authorization(workspace, RUN)["status"] == "inconsistent"
+
+
+def test_unrelated_run_anomaly_does_not_reopen_current_run_consumption(tmp_path):
+    workspace = _setup(_workspace(tmp_path, "unrelated-anomaly"))
+    other_apr = "apr-22222222-2222-4222-8222-222222222222"
+    _setup(workspace, run_id="run-2", approval_id=other_apr)
+    coordinator = AuthorizationCoordinator(workspace, provenance="synthetic")
+    coordinator.authorize_and_begin(_gate_request(), now=NOW)
+    coordinator.authorize_and_begin(
+        _gate_request(run_id="run-2", approval_id=other_apr), now=NOW,
+    )
+    # Global ledger chain, anchor, record format and uniqueness remain valid.
+    assert inspect_ledger(workspace)["status"] == "intact"
+    assert len(_ledger_path(workspace).read_bytes().splitlines()) == 2
+
+    # Break only run-2's approval linkage (drop its trailing approval records).
+    approvals = workspace / "permission-state" / "approvals.jsonl"
+    lines = approvals.read_bytes().splitlines(keepends=True)
+    assert len(lines) == 4
+    approvals.write_bytes(b"".join(lines[:2]))
+
+    # The unrelated run reports its own inconsistency.
+    assert recover_authorization(workspace, "run-2")["status"] == "inconsistent"
+    # The current run's record stays consistent and its approval stays consumed.
+    assert recover_authorization(workspace, RUN)["status"] != "inconsistent"
+    _assert_rejected(
+        authorization_gate.evaluate(_gate_request(), workspace=workspace, now=NOW),
+        "approval_consumed",
+    )
+    before = _tree_snapshot(workspace)
+    with pytest.raises(ConsumptionConflict) as excinfo:
+        coordinator.authorize_and_begin(_gate_request(), now=NOW)
+    assert excinfo.value.reason_code == "approval_consumed"
+    assert _tree_snapshot(workspace) == before
+    assert len(_ledger_path(workspace).read_bytes().splitlines()) == 2
