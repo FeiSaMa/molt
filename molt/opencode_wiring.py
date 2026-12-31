@@ -254,6 +254,35 @@ def _denied(reason):
             "harness_evidence": "unverified"}
 
 
+def _preflight_task(decision, task, timeout_seconds):
+    if type(task) is dict and task.get("type") in _UNAVAILABLE:
+        return None, "capability_unverified"
+    if type(timeout_seconds) not in (int, float) or not 0 < timeout_seconds <= 60:
+        raise ValueError("invalid timeout")
+    argv = _transport().no_model_argv(task)
+    action = "fs.write" if task["type"] == "approved_write" else "fs.read"
+    resource = "workspace:" + task.get("path", "events")
+    if decision["action"] != action or decision["resources"] != [resource]:
+        return None, "resource_mismatch"
+    return argv, None
+
+
+def _checked_pin(source, snapshot, work, task, expected):
+    original = source.lstat()
+    original_work = work.lstat()
+    data = _pin(source, snapshot, task, expected)
+    # Reject drift during export before spending the approval. Dispatch still
+    # uses only the private copy, never the mutable source path.
+    current_work = work.lstat()
+    if (not os.path.samestat(original, source.lstat())
+            or not os.path.samestat(original_work, current_work)
+            or not stat.S_ISDIR(current_work.st_mode) or stat.S_IMODE(current_work.st_mode) != 0o700
+            or compute_snapshot_tree_digest(source) != expected
+            or compute_snapshot_tree_digest(snapshot) != expected or os.listdir(work)):
+        raise ValueError("resource changed during export")
+    return data
+
+
 def _synthetic_inputs(workspace, decision, descriptor):
     scope, run = decision["scope"], decision["run_id"]
     sessions = SessionStore(workspace)
@@ -291,15 +320,9 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
     decision = authorization_gate.evaluate(request, workspace=workspace, now=gate_now)
     if not decision["allowed"]:
         return _denied(decision["reason"])
-    if type(task) is dict and task.get("type") in _UNAVAILABLE:
-        return _denied("capability_unverified")
-    if type(timeout_seconds) not in (int, float) or not 0 < timeout_seconds <= 60:
-        raise ValueError("invalid timeout")
-    argv = _transport().no_model_argv(task)
-    action = "fs.write" if task["type"] == "approved_write" else "fs.read"
-    resource = "workspace:" + task.get("path", "events")
-    if decision["action"] != action or decision["resources"] != [resource]:
-        return _denied("resource_mismatch")
+    argv, reason = _preflight_task(decision, task, timeout_seconds)
+    if reason:
+        return _denied(reason)
     inputs = descriptor_inputs(task)
     descriptor = ExecutionDescriptorStore(workspace, scope=decision["scope"]).get(decision["run_id"])
     if (not descriptor or line_digest(descriptor) != decision["descriptor_record_digest"]
@@ -311,7 +334,7 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
         snapshot, work = Path(directory) / "snapshot", Path(directory) / "work"
         work.mkdir(mode=0o700)
         try:
-            data = _pin(Path(snapshot_root), snapshot, task, decision["content_digest"])
+            data = _checked_pin(Path(snapshot_root), snapshot, work, task, decision["content_digest"])
         except (ResourceMismatch, ValueError, OSError, os_sandbox.SandboxUnavailable):
             return _denied("resource_mismatch")
         coordinator = consumption.AuthorizationCoordinator(workspace, provenance=descriptor["provenance"])
@@ -322,7 +345,7 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
         auth.claim_execution()
         if (auth.execution_object_digest != decision["execution_object_digest"]
                 or auth.descriptor_record_digest != decision["descriptor_record_digest"]
-                or auth.action != action or auth.resources != (resource,)
+                or auth.action != decision["action"] or auth.resources != tuple(decision["resources"])
                 or auth.content_digest != compute_snapshot_tree_digest(snapshot)):
             raise consumption.ConsumptionIncomplete("authorization_inconsistent")
         observation = _dispatch(argv, task, data, snapshot, work, timeout_seconds)
