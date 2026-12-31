@@ -378,7 +378,9 @@ def _config_data(config_path: Path) -> dict:
     except ValueError:
         raise ValueError("invalid config files") from None
     if any(is_reserved_project_path(path) for path in files):
-        raise ValueError("project-state and run-state are reserved managed paths")
+        raise ValueError(
+            "project-state, run-state and session-state are reserved managed paths",
+        )
     return data
 
 

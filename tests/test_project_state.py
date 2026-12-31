@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import stat
+import tempfile
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -583,14 +584,29 @@ def test_sidecar_rejects_unknown_temporary_file(edit_project, directory):
     assert _tree(state) == before
 
 
-@pytest.mark.parametrize("path", ["project-state", "project-state/x", "run-state", "run-state/x"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "project-state", "project-state/x",
+        "run-state", "run-state/x",
+        "session-state", "session-state/x",
+    ],
+)
 def test_project_rejects_reserved_managed_path(tmp_path, path):
-    _, config = _setup(tmp_path, _binary())
+    if len(os.fsencode(tmp_path / "v" / "state" / "kernel.sock")) >= 108:
+        with tempfile.TemporaryDirectory(prefix="molt-reserved-", dir="/tmp") as root:
+            _check_reserved_managed_path(Path(root), path)
+        return
+    _check_reserved_managed_path(tmp_path, path)
+
+
+def _check_reserved_managed_path(root, path):
+    _, config = _setup(root, _binary())
     data = json.loads(config.read_bytes()) | {"files": [path]}
     config.write_bytes(canonical_json_bytes(data))
     assert "reserved managed path" in _project(config, "drafts", expected=2)
     with pytest.raises(ValueError, match="reserved managed path"):
-        advise(task="check configuration", cwd=tmp_path, config_path=config)
+        advise(task="check configuration", cwd=root, config_path=config)
 
 
 def test_project_state_requires_session_and_valid_reason(tmp_path):
