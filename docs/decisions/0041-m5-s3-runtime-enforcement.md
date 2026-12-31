@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；六项裁决全部 ACCEPT 并附约束；当前仅授权 S3a 离线实现，真实 Harness 派发及副作用操作另行单独授权） |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；六项裁决全部 ACCEPT 并附约束；当前仅授权 S3a 离线实现，真实 Harness 派发及副作用操作另行单独授权）。S3a 已合并 `19c28c7` 并验收关闭；**M5-S3 整体仍为 PARTIAL**；S3b–S3d 待另行授权 |
 | 日期 | 2026-12-31 |
 | 基线 | `e01efbe`（`main`，M5-S2 合并后；分支 `work/m5-s3-runtime-enforcement`） |
 | 关联 | [ADR-0038](0038-phase2-entry-and-m5-slice.md)、[ADR-0039](0039-session-metadata-checkpoint.md)、[ADR-0040](0040-permission-evaluator-approval-store.md)、[ADR-0033](0033-m4-run-binding-minimal-slice.md)–[ADR-0037](0037-real-closure-verification.md)、[ADR-0023](0023-permissions-sandbox.md) |
@@ -175,6 +175,30 @@ External Execution Request（Miyu / OpenCode / Codex）
 - 不改 kernel/schema/protocol 业务边界；不声明 M5 或 Phase 2 验收完成（Phase 2 完整验收仍需
   Session 分叉、恢复、自带执行路径等既定条件）。
 
+## S3b 前置不变量与消费账本补充裁决（维护者 FeiSaMa，2026-12-31）
+
+以下三条是 **S3b 的前置不变量**（非 S3a 合并阻塞项）；S3b 实现与验收必须逐条满足，缺失或无法核验一律 fail-closed：
+
+1. **Session–Run 身份绑定**：相同 Snapshot 不代表相同 Session。S3b 必须建立并持久化**明确的 Session↔Run 身份关联**
+   （不能仅由 checkpoint 的 `workspace_snapshot == binding.snapshot` 推断）；S3a 仅以此等式作为最小关联并在文档中保留限制。
+2. **审批与执行对象绑定**：审批必须约束**具体 Run、Execution Descriptor 及实际输入**（含 descriptor digest、
+   snapshot、`request_digest`、`policy_digest` 等），不能仅依赖调用方声明；门禁/消费记录须与同一执行对象对齐。
+3. **消费账本完整性**：必须能区分“账本**首次不存在**”与“**历史账本丢失**/被删除/截断”，防止已消费审批被重新使用
+   （例如持久化初始化锚点/代数，或由 Dispatch Intent/Receipt 反查一致性）。
+
+**独立消费账本裁定**：接受将消费记录放在独立的
+`<workspace>/permission-state/consumptions.jsonl`（`molt.approval-consumption/1` 独立哈希链事件账本），
+**不**采用在 `approvals.jsonl` 内追加 `consumed` 事件的做法；`consumed` 仍是独立事件，不是审批的第四种状态。
+须在 S3b 契约中明确其：
+- **一致性**：与 `approvals.jsonl`、`run-state/intents.jsonl` 及回执的交叉校验；记录缺失、矛盾或无法确认时 fail-closed；
+- **持久化顺序**：与 D3 一致（重新核验 → 持久化 Dispatch Intent → 持久化 `consumed` 绑定原 `dispatch_request_id`
+  → 持久化 `send_started` → 真实执行 → 终态与回执持久化）；
+- **崩溃恢复语义**：按 D3 崩溃窗口表；同 `dispatch_request_id` 只是关联依据，不是跨文件事务保证；
+  “宁可损失一次执行机会，也不能因为恢复机制存在歧义而产生第二次未经授权的执行”。
+
+**验收状态**：M5-S3a 已合并 `19c28c7` 并验收关闭（独立 Critic 两轮 + 定向 Critic 修复；CI 12/12）；
+M5-S3 整体仍 **PARTIAL**；S3b 等待单独授权，不提前开放真实派发或外部副作用。
+
 ## 非声明
 
 - 本 ADR 为 Accepted 设计契约，不构成实现或验收声明；不改变任何已接受 ADR 的结论。
@@ -187,3 +211,4 @@ External Execution Request（Miyu / OpenCode / Codex）
 |---|---|---|---|
 | 2026-12-31 | `e01efbe` | 初稿 Proposed：目标架构、四切片、开放项 | 维护者 FeiSaMa 2026-12-31 方向 |
 | 2026-12-31 | `e01efbe` | 六项裁决 ACCEPT 并写入约束：D1 有效期双检查与可信时间；D2 门禁表；D3 持久化顺序（Intent → consumed → send_started）、consumed 独立事件与崩溃窗口表；D4 狭窄隔离清单；D5 回执字段表；D6 独立分支与顺序交付；仅授权 S3a 离线实现 | 维护者 FeiSaMa 2026-12-31 裁决 |
+| 2026-12-31 | `19c28c7` | S3a 合并并验收关闭；补记 S3b 三条前置不变量（Session–Run 身份绑定、审批绑定具体 Run/Descriptor/实际输入、消费账本区分首次不存在与历史丢失）与独立 `consumptions.jsonl` 账本裁定（一致性、持久化顺序、崩溃恢复语义）；M5-S3 整体仍 PARTIAL，S3b 未授权 | 维护者 FeiSaMa 2026-12-31 裁决 |
