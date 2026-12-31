@@ -271,7 +271,7 @@ The following record what remains open or is not a decision. Where an ADR has be
 ## How to add a decision
 
 1. Create `docs/decisions/NNNN-slug.md` with the next unused number. The highest present is
-   `0044`; `0016` and `0017` are retired and must not be reused.
+   `0045`; `0016` and `0017` are retired and must not be reused.
 2. Include the status table used by the recent ADRs (status, date, baseline; add
    implementation status when the ADR is a draft that has partial delivery).
 3. State the decision, the alternatives considered, the consequences, and the alternatives
