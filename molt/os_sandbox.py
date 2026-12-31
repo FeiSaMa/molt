@@ -158,32 +158,43 @@ def _launch(binary, argv, snapshot, work, timeout, extra):
             except OSError as exc:
                 raise SandboxUnavailable("sandbox_io_failed", possibly_sent=True) from exc
         finished = datetime.now(UTC).isoformat()
-        if not result["timed_out"]:
-            try:
-                status = [json.loads(line) for line in os.read(reader, 65536).splitlines()]
-            except (OSError, ValueError):
-                status = []
-            if not any("child-pid" in entry for entry in status) or not any(
-                entry.get("exit-code") == result["exit_code"] for entry in status
-            ):
-                raise SandboxUnavailable("backend_setup_failed", possibly_sent=True)
+        try:
+            status = [json.loads(line) for line in os.read(reader, 65536).splitlines()]
+        except BlockingIOError:
+            status = []
+        except (OSError, ValueError, RecursionError) as exc:
+            raise SandboxUnavailable("backend_setup_failed", possibly_sent=True) from exc
+        if not all(isinstance(entry, dict) for entry in status):
+            raise SandboxUnavailable("backend_setup_failed", possibly_sent=True)
+        # Killing bwrap on timeout can prevent its final status write.
+        if not result["timed_out"] and (
+            not any(type(e.get("child-pid")) is int and e["child-pid"] > 0 for e in status)
+            or not any(type(e.get("exit-code")) is int and e["exit-code"] == result["exit_code"]
+                       for e in status)
+        ):
+            raise SandboxUnavailable("backend_setup_failed", possibly_sent=True)
         return dict(result, started_at=started, finished_at=finished, config_digest=config_digest)
+
+
+def _backend():
+    if sys.platform != "linux" or os.geteuid() == 0:
+        raise SandboxUnavailable("requires_unprivileged_linux")
+    binary = shutil.which(BACKEND, path=_HOST_ENV["PATH"])
+    if not binary:
+        raise SandboxUnavailable("backend_missing")
+    version = subprocess.run([binary, "--version"], env=_HOST_ENV, check=True,
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+    if not version.startswith("bubblewrap "):
+        raise SandboxUnavailable("invalid_version")
+    return binary, version
 
 
 def probe_sandbox_capabilities() -> dict:
     """Run the actual isolation profile before allowing any caller command."""
     result = {"backend": BACKEND, "available": False, "reason_code": SandboxUnavailable.reason,
-              "user_namespace": False, "self_test": False}
-    if sys.platform != "linux" or os.geteuid() == 0:
-        return dict(result, detail="requires_unprivileged_linux")
-    binary = shutil.which(BACKEND, path=_HOST_ENV["PATH"])
-    if not binary:
-        return dict(result, detail="backend_missing")
+              "user_namespace": False, "self_test": False, "child_isolation": False}
     try:
-        version = subprocess.run([binary, "--version"], env=_HOST_ENV, check=True,
-                                 capture_output=True, text=True, timeout=5).stdout.strip()
-        if not version.startswith("bubblewrap "):
-            return dict(result, detail="invalid_version")
+        binary, version = _backend()
         result.update(version=version, executable=binary)
         namespace = subprocess.run(["unshare", "--user", "/usr/bin/true"], env=_HOST_ENV,
                                    capture_output=True, timeout=5, check=False)
@@ -194,12 +205,20 @@ def probe_sandbox_capabilities() -> dict:
             work.mkdir(mode=0o700)
             test = _launch(binary, ["/usr/bin/true"], snapshot, work, 5, {})
             result["self_test"] = not test["timed_out"] and test["exit_code"] == 0
+            if not result["user_namespace"] or not result["self_test"]:
+                return dict(result, detail="isolation_check_failed")
+            try:
+                child = probe_child_isolation(snapshot_root=snapshot, workdir=work)
+                result["child_isolation"] = child["passed"] is True
+                result["child_checks"] = child.get("checks", {})
+            except Exception:
+                return dict(result, detail="child_probe_failed")
+            if not result["child_isolation"]:
+                return dict(result, detail="child_isolation_failed")
     except SandboxUnavailable as exc:
         return dict(result, detail=exc.detail)
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return dict(result, detail="probe_failed")
-    if not result["user_namespace"] or not result["self_test"]:
-        return dict(result, detail="isolation_check_failed")
     return dict(result, available=True, reason_code=None)
 
 
@@ -215,15 +234,21 @@ def run_in_sandbox(argv, *, snapshot_root, workdir, timeout_seconds=30, env_extr
     capabilities = probe_sandbox_capabilities()
     if not capabilities["available"]:
         raise SandboxUnavailable(capabilities.get("detail", "probe_failed"))
+    return _run(capabilities["executable"], capabilities["version"], argv, snapshot_root, workdir,
+                timeout_seconds, dict(env_extra or {}))
+
+
+def _run(binary, version, argv, snapshot_root, workdir, timeout_seconds, env_extra):
     try:
-        result = _launch(capabilities["executable"], argv, Path(snapshot_root), Path(workdir),
-                         timeout_seconds, dict(env_extra or {}))
+        result = _launch(binary, argv, Path(snapshot_root), Path(workdir), timeout_seconds, env_extra)
     except OSError as exc:
         raise SandboxUnavailable("sandbox_io_failed") from exc
     receipt = {key: result[key] for key in (
         "config_digest", "started_at", "finished_at", "exit_code", "timed_out", "output_digest",
+        "stdout_digest", "stderr_digest",
     )}
-    receipt.update(backend=BACKEND, version=capabilities["version"], argv_digest=_digest(argv))
+    receipt.update(backend=BACKEND, version=version, argv_digest=_digest(argv),
+                   timeout_seconds=timeout_seconds)
     receipt["sandbox_receipt_ref"] = _digest(receipt)
     return dict(result, sandbox_receipt=receipt)
 
@@ -273,15 +298,21 @@ def probe_child_isolation(*, snapshot_root, workdir) -> dict:
                 for k in ("pid", "net", "ipc", "uts", "mnt", "user", "cgroup")}
     except OSError as exc:
         raise SandboxUnavailable("namespace_ids_unavailable") from exc
-    result = run_in_sandbox(
+    # Fixed probe only. The public command entry point requires this check to pass.
+    result = _run(
+        *_backend(),
         ["/usr/bin/python3", "-I", "-c", _PARENT, json.dumps(host), _CHILD],
-        snapshot_root=snapshot_root, workdir=workdir, timeout_seconds=10,
+        snapshot_root, workdir, 10, {},
     )
     try:
         checks = json.loads(result["stdout"])
     except ValueError:
         checks = {}
+    expected = {"same_namespaces", "isolated_namespaces", "network_isolated", "snapshot_read_only",
+                "system_read_only", "root_read_only", "work_writable", "private_dirs", "no_credentials"}
+    if (not isinstance(checks, dict) or checks.keys() != expected
+            or not all(type(v) is bool for v in checks.values())):
+        checks = {}
     passed = (not result["timed_out"] and result["exit_code"] == 0
-              and isinstance(checks, dict) and len(checks) == 9
-              and all(v is True for v in checks.values()))
+              and bool(checks) and all(checks.values()))
     return {"passed": passed, "checks": checks, "sandbox_receipt": result["sandbox_receipt"]}

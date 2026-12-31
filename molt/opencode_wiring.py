@@ -14,14 +14,21 @@ from pathlib import Path
 from molt import authorization_gate, consumption, execution_receipt, os_sandbox
 from molt.core.hash import content_hash, sha256_bytes, sha256_file, tree_files
 from molt.isolated_executor import ResourceMismatch, compute_snapshot_tree_digest
+from molt.run_binding import RunBindingStore
 from molt.run_descriptor import ExecutionDescriptorStore
-from molt.session_run import line_digest
+from molt.session_run import SessionRunBindingStore, line_digest
+from molt.session_state import SessionStore
 
 _ROOT = Path(__file__).resolve().parents[1]
 _ADAPTER = _ROOT / "adapters/opencode"
 _ENV = {"OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
         "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1"}
 _UNAVAILABLE = ("query_by_request_id", "idempotent_replay", "confirm_not_dispatched", "cancel")
+# Maintainer-confirmed OpenCode 2.6.7 on Router and ThinkPad. On upgrade, verify
+# both artifacts and the CLI contract before changing the digest and startup marker.
+OPENCODE_ALLOWLIST = frozenset({
+    "sha256:cff1806e924875ca92d97f15c9c50d3a61c85a8d7d5a6a5f1d5ab3e82ccab9f1",
+})
 
 
 def _digest(value):
@@ -132,21 +139,39 @@ def _no_result(reason, detail, *, unknown=False):
 
 def _binary_ref(executable):
     path = Path(executable)
-    if path.is_file() and os.access(path, os.X_OK):
-        return "sha256:" + sha256_file(path)
+    try:
+        if path.is_file() and os.access(path, os.X_OK):
+            return "sha256:" + sha256_file(path)
+    except OSError:
+        return None
     return None
+
+
+def _interrupted(sandbox):
+    code = sandbox["exit_code"]
+    return sandbox["timed_out"] or code < 0 or 129 <= code <= 192
+
+
+def verified_harness(scenario, observation):
+    sandbox = observation.get("sandbox_receipt", {})
+    binary = observation.get("binary_ref")
+    if (not isinstance(binary, str) or binary not in OPENCODE_ALLOWLIST
+            or observation.get("cli_started") is not True
+            or type(sandbox.get("exit_code")) is not int
+            or type(sandbox.get("timed_out")) is not bool):
+        return False
+    if scenario == "interrupt":
+        return _interrupted(sandbox) and observation.get("connected") is True
+    return not sandbox["timed_out"] and sandbox["exit_code"] == 0
 
 
 def _dispatch(argv, task, data, snapshot, work, timeout):
     probe = os_sandbox.probe_sandbox_capabilities()
     if not probe["available"]:
         return _no_result("sandbox_unavailable", probe.get("detail", "probe_failed"))
-    try:
-        binary_ref = _binary_ref(argv[0])
-    except OSError:
-        return _no_result("unverified_no_model_path", "opencode_unreadable")
-    if not binary_ref:
-        return _no_result("unverified_no_model_path", "opencode_missing")
+    binary_ref = _binary_ref(argv[0])
+    if binary_ref not in OPENCODE_ALLOWLIST:
+        return _no_result("unverified_no_model_path", "opencode_unverified")
     try:
         result = os_sandbox.run_in_sandbox(
             argv, snapshot_root=snapshot, workdir=work, timeout_seconds=timeout, env_extra=_ENV,
@@ -157,14 +182,17 @@ def _dispatch(argv, task, data, snapshot, work, timeout):
     observed = 'message="cli starting" version=2.6.7 ' in result["stderr"]
     evidence = {
         "sandbox_receipt": result["sandbox_receipt"], "binary_ref": binary_ref,
-        "harness_evidence": "real_opencode" if observed else "unverified",
+        "cli_started": observed, "harness_evidence": "unverified",
         "stdout_digest": result["stdout_digest"], "stderr_digest": result["stderr_digest"],
         "files": [],
     }
-    if result["timed_out"] or result["exit_code"] < 0 or 129 <= result["exit_code"] <= 192:
-        connected = '"type":"server.connected"' in result["stdout"]
-        return dict(evidence, status="unknown", reason="possibly_sent", connected=connected)
-    if observed and result["exit_code"] == 0 and task["type"] != "interrupt":
+    if _interrupted(result):
+        evidence["connected"] = '"type":"server.connected"' in result["stdout"]
+    if verified_harness(task["type"], evidence):
+        evidence["harness_evidence"] = "real_opencode"
+    if _interrupted(result):
+        return dict(evidence, status="unknown", reason="possibly_sent")
+    if evidence["harness_evidence"] == "real_opencode" and task["type"] != "interrupt":
         try:
             files = _verify_output(task, data, work, result)
         except (ValueError, OSError, os_sandbox.SandboxUnavailable):
@@ -175,9 +203,11 @@ def _dispatch(argv, task, data, snapshot, work, timeout):
 
 def _record(auth, inputs, observation):
     status = observation["status"]
+    sandbox = observation["sandbox_receipt"]
+    finished = sandbox.get("finished_at", datetime.now(UTC).isoformat())
     if status != "unknown":
         auth.record_terminal(status)
-    sandbox = observation["sandbox_receipt"]
+    observation_digest = _digest(observation)
     payload = {name: getattr(auth, name) for name in (
         "run_id", "session_id", "dispatch_request_id", "approval_id", "binding_record_digest",
         "content_digest", "execution_object_digest", "policy_digest", "request_digest", "provenance",
@@ -189,12 +219,14 @@ def _record(auth, inputs, observation):
         adapter_ref=inputs["adapter"]["artifact_digest"],
         sandbox_receipt_ref=sandbox["sandbox_receipt_ref"], status=status,
         started_at=sandbox.get("started_at", auth.started_at),
-        finished_at=sandbox.get("finished_at", datetime.now(UTC).isoformat()),
+        finished_at=finished,
         exit_code=sandbox.get("exit_code"), output_digest=sandbox.get("output_digest"),
         evidence_refs=[auth.intent_record_digest, auth.consumption_record_digest,
-                       inputs["config_ref"]["content_digest"], _digest(observation)],
+                       inputs["config_ref"]["content_digest"], observation_digest],
     )
     # No retry, including after fsync/readback failure. Propagate ReceiptError.
+    execution_receipt.record_evidence(auth.workspace, auth.dispatch_request_id, sandbox,
+                                      observation_digest)
     receipt = execution_receipt.record_receipt(auth.workspace, payload)
     try:
         verification = execution_receipt.verify_receipt_consistency(
@@ -222,6 +254,16 @@ def _denied(reason):
             "harness_evidence": "unverified"}
 
 
+def _synthetic_inputs(workspace, decision, descriptor):
+    scope, run = decision["scope"], decision["run_id"]
+    sessions = SessionStore(workspace)
+    records = (descriptor, sessions.get_session(decision["session_id"]),
+               sessions.get_checkpoint(decision["checkpoint_id"]),
+               RunBindingStore(workspace, scope=scope).get(run),
+               SessionRunBindingStore(workspace, scope).get(run))
+    return all(record and record["provenance"] == "synthetic" for record in records)
+
+
 def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root,
                             timeout_seconds=10) -> dict:
     """Execute once. On persistence errors recover by original Run ID, never resend."""
@@ -236,6 +278,9 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
             "auto_execute": False,
             "harness_evidence": "unverified",
         }
+    if _binary_ref(_transport().OPENCODE) not in OPENCODE_ALLOWLIST:
+        return {"status": "unverified_no_model_path", "reason": "unverified_no_model_path",
+                "auto_execute": False, "harness_evidence": "unverified"}
     decision = authorization_gate.evaluate(request, workspace=workspace, now=now)
     if not decision["allowed"]:
         return _denied(decision["reason"])
@@ -253,6 +298,8 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
     if (not descriptor or line_digest(descriptor) != decision["descriptor_record_digest"]
             or any(descriptor[key] != value for key, value in inputs.items())):
         return _denied("descriptor_mismatch")
+    if not _synthetic_inputs(workspace, decision, descriptor):
+        return _denied("provenance_mismatch")
     with tempfile.TemporaryDirectory(prefix="molt-s3c-") as directory:
         snapshot, work = Path(directory) / "snapshot", Path(directory) / "work"
         work.mkdir(mode=0o700)
@@ -260,7 +307,7 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
             data = _pin(Path(snapshot_root), snapshot, task, decision["content_digest"])
         except (ResourceMismatch, ValueError, OSError, os_sandbox.SandboxUnavailable):
             return _denied("resource_mismatch")
-        coordinator = consumption.AuthorizationCoordinator(workspace, provenance="synthetic")
+        coordinator = consumption.AuthorizationCoordinator(workspace, provenance=descriptor["provenance"])
         try:
             auth = coordinator.authorize_and_begin(request, now=now)
         except consumption.ConsumptionDenied as exc:

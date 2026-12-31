@@ -1,6 +1,8 @@
 import hashlib
+import os
 import signal
 import subprocess
+from contextlib import nullcontext
 
 import pytest
 
@@ -64,7 +66,7 @@ def test_actual_probe_refuses_if_unavailable(roots):
 @pytest.mark.parametrize("case", ["link", "shared", "populated", "overlap"])
 def test_unsafe_roots_never_launch(roots, monkeypatch, case):
     monkeypatch.setattr(sandbox, "probe_sandbox_capabilities",
-                        lambda: {"available": True, "executable": "/usr/bin/bwrap"})
+                        lambda: {"available": True, "executable": "synthetic", "version": "0"})
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("unsafe launch"))
     work = roots["workdir"]
     if case == "link":
@@ -158,3 +160,101 @@ def test_probe_requires_both_checks(roots, monkeypatch, namespace_ok):
     assert result["self_test"] is not namespace_ok
     with pytest.raises(sandbox.SandboxUnavailable):
         sandbox.run_in_sandbox(["/usr/bin/false"], **roots)
+
+
+@pytest.mark.parametrize("status", [b'{"child-pid":3}\n{"exit-code":0}\n', b'', b'bad',
+                                    b'{"child-pid":3}\n{"exit-code":1}', b'{"exit-code":0}',
+                                    b'{"child-pid":3}\nnull\n{"exit-code":0}', b'[]', b'42'])
+def test_launch_status_pipe(roots, monkeypatch, status):
+    def fake_bwrap(command, **kwargs):
+        assert command[1] == "--json-status-fd"
+        fd = int(command[2])
+        assert fd in kwargs["pass_fds"]
+        if status:
+            os.write(fd, status)
+        return nullcontext(None)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_bwrap)
+    monkeypatch.setattr(sandbox, "_capture", lambda *_: {"timed_out": False, "exit_code": 0})
+    args = ("synthetic", ["true"], roots["snapshot_root"], roots["workdir"], 5, {})
+    if status.endswith(b'{"exit-code":0}\n'):
+        assert sandbox._launch(*args)["exit_code"] == 0
+    else:
+        with pytest.raises(sandbox.SandboxUnavailable, match="backend_setup_failed") as error:
+            sandbox._launch(*args)
+        assert error.value.possibly_sent
+
+
+def test_launch_clearenv_with_synthetic_launcher(roots, monkeypatch):
+    # Exercise the actual argv handed to Popen. Model only bwrap's environment
+    # options here. The live test below checks the real child environment.
+    def fake_bwrap(command, **kwargs):
+        env = kwargs["env"] | {"MOLT_SENTINEL_TOKEN": "synthetic", "TZ": "bad"}
+        options = iter(command[3:command.index("--")])
+        for arg in options:
+            if arg == "--clearenv":
+                env.clear()
+            elif arg == "--setenv":
+                key = next(options)
+                env[key] = next(options)
+        assert env == sandbox._HOST_ENV | sandbox._PRIVATE | {"TZ": "UTC"}
+        os.write(int(command[2]), b'{"child-pid":3}\n{"exit-code":0}\n')
+        return nullcontext(None)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_bwrap)
+    monkeypatch.setattr(sandbox, "_capture", lambda *_: {"timed_out": False, "exit_code": 0})
+    sandbox._launch("synthetic", ["/usr/bin/env"], roots["snapshot_root"], roots["workdir"],
+                    5, {"TZ": "UTC"})
+
+
+@pytest.mark.parametrize("outcome", [True, False, "exception", "missing", "invalid", "timeout"])
+def test_child_probe_required(monkeypatch, outcome):
+    monkeypatch.setattr(sandbox, "_backend", lambda: ("synthetic", "bubblewrap 0.13.1"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(sandbox.os, "readlink", lambda path: "synthetic")
+    calls = []
+
+    def launch(binary, argv, *args):
+        calls.append(argv[0])
+        if argv == ["/usr/bin/true"]:
+            return {"timed_out": False, "exit_code": 0}
+        assert argv[0] == "/usr/bin/python3" and sandbox._PARENT in argv and sandbox._CHILD in argv
+        if outcome == "exception":
+            raise RuntimeError("synthetic probe failure")
+        checks = dict.fromkeys(("same_namespaces", "isolated_namespaces", "network_isolated",
+                                "snapshot_read_only", "system_read_only", "root_read_only",
+                                "work_writable", "private_dirs", "no_credentials"), True)
+        checks["no_credentials"] = outcome is not False
+        if outcome == "missing":
+            del checks["same_namespaces"]
+        return dict(timed_out=outcome == "timeout", exit_code=0, config_digest="synthetic",
+                    started_at="", finished_at="", stdout_digest="", stderr_digest="",
+                    output_digest="", stdout="invalid" if outcome == "invalid"
+                    else sandbox.json.dumps(checks))
+
+    monkeypatch.setattr(sandbox, "_launch", launch)
+    report = sandbox.probe_sandbox_capabilities()
+    assert calls == ["/usr/bin/true", "/usr/bin/python3"]
+    assert report["child_isolation"] is report["available"] is (outcome is True)
+    if outcome is not True:
+        assert report["reason_code"] == "sandbox_unavailable"
+
+
+def test_bwrap_clearenv_after_launcher_injection(live, monkeypatch):
+    # Inject into bwrap itself, after Popen's host environment replacement.
+    popen = subprocess.Popen
+    injected = []
+
+    def launch(command, **kwargs):
+        if "--json-status-fd" in command:
+            kwargs["env"] = kwargs["env"] | {"MOLT_SENTINEL_TOKEN": "synthetic", "TZ": "bad"}
+            injected.append(command[-1])
+        return popen(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = sandbox.run_in_sandbox(["/usr/bin/env"], env_extra={"TZ": "UTC"}, **live)
+    assert injected[-1] == "/usr/bin/env" and result["exit_code"] == 0
+    env = dict(line.split("=", 1) for line in result["stdout"].splitlines())
+    if "PWD" in env:
+        assert env.pop("PWD") == "/workspace"
+    assert env == sandbox._HOST_ENV | sandbox._PRIVATE | {"TZ": "UTC"}

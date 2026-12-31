@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import math
 import os
 import re
 from collections.abc import Callable
@@ -13,10 +14,12 @@ from pathlib import Path
 
 from molt import consumption, run_binding, run_descriptor, run_intent, session_run
 from molt import session_state as sidecar
-from molt.core.hash import canonical_json_bytes
+from molt.core.hash import canonical_json_bytes, content_hash
 
 RECEIPTS_NAME = "execution-receipts.jsonl"
 RECEIPT_FORMAT = "molt.execution-receipt/1"
+EVIDENCE_NAME = "execution-evidence.jsonl"
+EVIDENCE_FORMAT = "molt.execution-evidence/1"
 MAX_RECORDS = sidecar.MAX_RECORDS
 MAX_JSON_BYTES = sidecar.MAX_JSON_BYTES
 MAX_STATE_BYTES = sidecar.MAX_STATE_BYTES
@@ -31,7 +34,10 @@ PAYLOAD_KEYS = _DIGESTS | {
     "provenance",
 }
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
-_SENSITIVE = re.compile(r"api[._-]?key|token|secret|password|authorization|bearer|^sk-|^AKIA", re.I)
+_SENSITIVE = re.compile(
+    r"api[._-]?key|token|secret|password|passwd|credential|cookie|private[._-]?key|auth|"
+    r"bearer|(?:^|[._-])sk-|AKIA", re.I,
+)
 
 
 class ReceiptError(ValueError):
@@ -62,6 +68,10 @@ def _identifier(value) -> bool:
     return isinstance(value, str) and bool(_ID.fullmatch(value)) and not _SENSITIVE.search(value)
 
 
+def _reference(value) -> bool:
+    return sidecar._tagged_digest(value) and not _SENSITIVE.search(value)
+
+
 def _validate_payload(payload):
     if not isinstance(payload, dict) or payload.keys() != PAYLOAD_KEYS:
         raise ReceiptInvalid("invalid receipt fields")
@@ -70,11 +80,12 @@ def _validate_payload(payload):
     refs = payload["evidence_refs"]
     if (
         payload["format"] != RECEIPT_FORMAT
-        or not _identifier(payload["run_id"]) or not _identifier(payload["approval_id"])
+        or not all(_identifier(payload[k]) for k in (
+            "run_id", "approval_id", "session_id", "dispatch_request_id"))
         or not sidecar._valid_session_id(payload["session_id"])
         or not consumption._valid_dispatch_request_id(payload["dispatch_request_id"])
-        or any(not sidecar._tagged_digest(payload[k]) for k in _DIGESTS)
-        or any(payload[k] is not None and not sidecar._tagged_digest(payload[k])
+        or any(not _reference(payload[k]) for k in _DIGESTS)
+        or any(payload[k] is not None and not _reference(payload[k])
                for k in ("adapter_ref", "output_digest"))
         or payload["status"] not in (*run_intent.TERMINAL_STATUSES, "unknown")
         or payload["provenance"] not in ("synthetic", "live")
@@ -83,7 +94,7 @@ def _validate_payload(payload):
         or (finished is not None and (not sidecar._utc(finished)
             or datetime.fromisoformat(finished) < datetime.fromisoformat(started)))
         or not isinstance(refs, list) or len(refs) > 256
-        or not all(sidecar._tagged_digest(ref) for ref in refs)
+        or not all(_reference(ref) for ref in refs)
         or (payload["status"] == "completed" and (
             exit_code != 0 or finished is None or payload["output_digest"] is None or not refs
         ))
@@ -91,12 +102,56 @@ def _validate_payload(payload):
         raise ReceiptInvalid("invalid receipt values")
 
 
-def _validate_record(record):
-    if (record.keys() != PAYLOAD_KEYS | {"seq", "prev"} or type(record["seq"]) is not int
+def _valid_sandbox(sandbox):
+    if not isinstance(sandbox, dict) or sandbox.get("backend") != "bwrap":
+        return False
+    material = sandbox.copy()
+    ref = material.pop("sandbox_receipt_ref", None)
+    if not _reference(ref) or ref != "sha256:" + content_hash(material):
+        return False
+    if material.keys() == {"backend", "reason", "detail"}:
+        # A failed probe or lost status has no process output. Never accept free text.
+        return (material["reason"] in ("sandbox_unavailable", "unverified_no_model_path")
+                and material["detail"] in (
+                    "opencode_unverified", "probe_failed", "child_probe_failed",
+                    "child_isolation_failed", "isolation_check_failed", "backend_setup_failed",
+                    "requires_unprivileged_linux", "backend_missing", "invalid_version",
+                    "sandbox_io_failed", "unsafe_directory", "overlapping_directories",
+                    "unsafe_workdir", "namespace_ids_unavailable"))
+    digests = {"config_digest", "argv_digest", "stdout_digest", "stderr_digest", "output_digest"}
+    if material.keys() != digests | {"backend", "version", "started_at", "finished_at",
+                                     "exit_code", "timed_out", "timeout_seconds"}:
+        return False
+    timeout = material["timeout_seconds"]
+    streams = {key: material[key] for key in ("stdout_digest", "stderr_digest")}
+    return (all(_reference(material[k]) for k in digests)
+            and material["output_digest"] == "sha256:" + content_hash(streams)
+            and isinstance(material["version"], str)
+            and re.fullmatch(r"bubblewrap [0-9]+(?:\.[0-9]+)+", material["version"])
+            and sidecar._utc(material["started_at"]) and sidecar._utc(material["finished_at"])
+            and datetime.fromisoformat(material["started_at"]) <= datetime.fromisoformat(material["finished_at"])
+            and type(material["exit_code"]) is int and -127 <= material["exit_code"] <= 255
+            and type(material["timed_out"]) is bool
+            and type(timeout) in (int, float) and 0 < timeout <= 60 and math.isfinite(timeout))
+
+
+def _validate_evidence(payload):
+    if (payload.keys() != {"format", "dispatch_request_id", "sandbox_receipt", "observation_digest"}
+            or payload["format"] != EVIDENCE_FORMAT
+            or not _identifier(payload["dispatch_request_id"])
+            or not consumption._valid_dispatch_request_id(payload["dispatch_request_id"])
+            or not _reference(payload["observation_digest"])
+            or not _valid_sandbox(payload["sandbox_receipt"])):
+        raise ReceiptInvalid("invalid evidence")
+
+
+def _validate_record(record, filename):
+    if (type(record.get("seq")) is not int or "prev" not in record
             or not (record["prev"] is None or sidecar._hex_digest(record["prev"]))):
         raise ReceiptCorrupt("invalid receipt envelope")
     try:
-        _validate_payload({key: record[key] for key in PAYLOAD_KEYS})
+        validate = _validate_evidence if filename == EVIDENCE_NAME else _validate_payload
+        validate({k: v for k, v in record.items() if k not in ("seq", "prev")})
     except ReceiptInvalid as exc:
         raise ReceiptCorrupt("invalid receipt payload") from exc
     return record
@@ -113,7 +168,7 @@ class _Ledger:
 
 
 @contextmanager
-def _ledger(workspace, *, write=False):
+def _ledger(workspace, filename=RECEIPTS_NAME, *, write=False):
     """Reuse the session sidecar's fd checks, canonical decoder and chain validator."""
     path = Path(workspace)
     if not path.is_absolute() or ".." in path.parts:
@@ -153,17 +208,17 @@ def _ledger(workspace, *, write=False):
 
             check_directory()
             if write:
-                fd, _ = sidecar._open_write(directory, RECEIPTS_NAME)
+                fd, _ = sidecar._open_write(directory, filename)
             else:
-                fd = sidecar._open_read(directory, RECEIPTS_NAME)
+                fd = sidecar._open_read(directory, filename)
                 if fd is None:
                     yield None
                     return
             stack.callback(os.close, fd)
             fcntl.flock(fd, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-            raw = sidecar._read_checked(fd, directory, RECEIPTS_NAME)
+            raw = sidecar._read_checked(fd, directory, filename)
             records, index = sidecar._validate_chain(
-                raw, _validate_record, "dispatch_request_id", "receipts",
+                raw, lambda row: _validate_record(row, filename), "dispatch_request_id", filename,
             )
             check_directory()
             yield _Ledger(fd, directory, raw, records, index, check_directory)
@@ -178,15 +233,28 @@ def record_receipt(workspace: Path | str, payload: dict) -> dict:
     """Append once. The caller must not re-execute on any persistence failure."""
     _validate_payload(payload)
     payload = dict(payload, evidence_refs=list(payload["evidence_refs"]))
-    with _ledger(workspace, write=True) as ledger:
+    return _append(workspace, RECEIPTS_NAME, payload)
+
+
+def record_evidence(workspace, dispatch_request_id, sandbox_receipt, observation_digest):
+    if not isinstance(sandbox_receipt, dict):
+        raise ReceiptInvalid("invalid sandbox receipt")
+    payload = {"format": EVIDENCE_FORMAT, "dispatch_request_id": dispatch_request_id,
+               "sandbox_receipt": sandbox_receipt.copy(), "observation_digest": observation_digest}
+    _validate_evidence(payload)
+    return _append(workspace, EVIDENCE_NAME, payload)
+
+
+def _append(workspace, filename, payload):
+    with _ledger(workspace, filename, write=True) as ledger:
         fd, directory, raw = ledger.fd, ledger.directory, ledger.raw
         existing = ledger.index.get(payload["dispatch_request_id"])
         if existing:
-            if any(payload[key] != existing[key] for key in PAYLOAD_KEYS):
+            if any(payload[key] != existing[key] for key in payload):
                 raise ReceiptConflict("dispatch receipt conflict")
             return existing
         record = dict(payload, seq=len(ledger.records) + 1, prev=sidecar._chain_prev(raw))
-        _validate_record(record)
+        _validate_record(record, filename)
         line = canonical_json_bytes(record) + b"\n"
         if (len(ledger.records) >= MAX_RECORDS or len(line) > MAX_JSON_BYTES
                 or len(raw) + len(line) > MAX_STATE_BYTES):
@@ -196,7 +264,7 @@ def record_receipt(workspace: Path | str, payload: dict) -> dict:
                 raise ReceiptPersistenceError("short receipt append")
             os.fsync(fd)
             os.fsync(directory)
-            if sidecar._read_checked(fd, directory, RECEIPTS_NAME) != raw + line:
+            if sidecar._read_checked(fd, directory, filename) != raw + line:
                 raise ReceiptPersistenceError("receipt readback mismatch")
             ledger.check_directory()
         except BaseException:
@@ -217,11 +285,40 @@ def get_receipt(workspace: Path | str, dispatch_request_id: str) -> dict | None:
         return None if ledger is None else ledger.index.get(dispatch_request_id)
 
 
+def get_evidence(workspace, dispatch_request_id):
+    if not consumption._valid_dispatch_request_id(dispatch_request_id):
+        raise ReceiptInvalid("invalid dispatch_request_id")
+    with _ledger(workspace, EVIDENCE_NAME) as ledger:
+        return None if ledger is None else ledger.index.get(dispatch_request_id)
+
+
+def _verify_evidence(workspace, receipt):
+    try:
+        evidence = get_evidence(workspace, receipt["dispatch_request_id"])
+    except ReceiptError as exc:
+        raise ReceiptInconsistent("sandbox_evidence_invalid") from exc
+    if evidence is None:
+        raise ReceiptInconsistent("sandbox_evidence_missing")
+    # The ledger validator recomputes the reference and both-stream digest.
+    sandbox = evidence["sandbox_receipt"]
+    if sandbox["sandbox_receipt_ref"] != receipt["sandbox_receipt_ref"]:
+        raise ReceiptInconsistent("sandbox_receipt_ref_mismatch")
+    if "reason" in sandbox:
+        if receipt["exit_code"] is not None or receipt["output_digest"] is not None:
+            raise ReceiptInconsistent("sandbox_observation_mismatch")
+    elif (any(sandbox[k] != receipt[k] for k in (
+            "started_at", "finished_at", "exit_code", "output_digest"))
+            or (receipt["status"] == "completed" and sandbox["timed_out"])):
+        raise ReceiptInconsistent("sandbox_observation_mismatch")
+    return evidence["observation_digest"]
+
+
 def verify_receipt_consistency(workspace: Path | str, dispatch_request_id: str) -> dict:
     """Read-only current-Run cross-check. Consistency alone proves no execution."""
     receipt = get_receipt(workspace, dispatch_request_id)
     if receipt is None:
         raise ReceiptInconsistent("receipt_missing")
+    observation_digest = _verify_evidence(workspace, receipt)
     run_id = receipt["run_id"]
     # Recovery validates all four Run chains, session materials, consumption anchor,
     # approval v2, recomputed execution object and send_started -> terminal order.
@@ -262,7 +359,20 @@ def verify_receipt_consistency(workspace: Path | str, dispatch_request_id: str) 
             raise ReceiptInconsistent(f"{key}_mismatch")
     if any(receipt[key] is None for key in ("finished_at", "output_digest", "exit_code")):
         raise ReceiptInconsistent("incomplete_observation")
+    send = recovered["events"][0]
+    if (send["event"] != run_intent.EVENT_SEND_STARTED
+            or send["provenance"] != intent["provenance"]
+            or not (datetime.fromisoformat(send["created_at"])
+                    <= datetime.fromisoformat(receipt["started_at"])
+                    <= datetime.fromisoformat(receipt["finished_at"])
+                    <= datetime.fromisoformat(terminal["created_at"]))):
+        raise ReceiptInconsistent("dispatch_time_mismatch")
     required_refs = {session_run.line_digest(consumed), session_run.line_digest(intent)}
+    if descriptor["executor"]["identity"] == "molt.opencode-sandbox":
+        task_digest = (descriptor["config_ref"] or {}).get("content_digest")
+        if not _reference(task_digest):
+            raise ReceiptInconsistent("task_digest_missing")
+        required_refs.update((task_digest, observation_digest))
     if not required_refs.issubset(receipt["evidence_refs"]):
         raise ReceiptInconsistent("evidence_refs_mismatch")
     return {"consistent": True, "dispatch_request_id": dispatch_request_id,

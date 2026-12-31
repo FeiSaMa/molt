@@ -12,7 +12,14 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from molt import consumption, execution_receipt, opencode_wiring, permissions, run_intent  # noqa: E402
+from molt import (  # noqa: E402
+    consumption,
+    execution_receipt,
+    opencode_wiring,
+    os_sandbox,
+    permissions,
+    run_intent,
+)
 from molt.core.hash import canonical_json_bytes, content_hash, sha256_bytes  # noqa: E402
 from molt.isolated_executor import compute_snapshot_tree_digest  # noqa: E402
 from molt.run_binding import RunBindingStore  # noqa: E402
@@ -84,16 +91,24 @@ def prepare_case(workspace, scenario, *, approve=True):
 
 def _matches_observation(case, result):
     receipt = result["receipt"]
+    request = receipt["dispatch_request_id"]
+    evidence = execution_receipt.get_evidence(case["workspace"], request)
     sandbox = result["sandbox_receipt"].copy()
     ref = sandbox.pop("sandbox_receipt_ref")
     streams = {key: result[key] for key in ("stdout_digest", "stderr_digest")}
     observation = {k: v for k, v in result.items()
                    if k not in ("receipt", "verification", "recovery", "auto_execute")}
     return (
-        compute_snapshot_tree_digest(case["snapshot_root"]) == receipt["content_digest"]
+        evidence is not None and evidence["sandbox_receipt"] == result["sandbox_receipt"]
+        and receipt == execution_receipt.get_receipt(case["workspace"], request)
+        and receipt["run_id"] == case["gate_request"]["run_id"]
+        and receipt["status"] == result["status"]
+        and compute_snapshot_tree_digest(case["snapshot_root"]) == receipt["content_digest"]
         and ref == receipt["sandbox_receipt_ref"] == "sha256:" + content_hash(sandbox)
         and receipt["output_digest"] == sandbox["output_digest"] == "sha256:" + content_hash(streams)
-        and "sha256:" + content_hash(observation) in receipt["evidence_refs"]
+        and "sha256:" + content_hash(case["task"]) in receipt["evidence_refs"]
+        and "sha256:" + content_hash(observation) == evidence["observation_digest"]
+        and evidence["observation_digest"] in receipt["evidence_refs"]
     )
 
 
@@ -108,6 +123,7 @@ def classify(scenario, case, result):
     if result["reason"] == "sandbox_unavailable":
         return "SANDBOX_UNAVAILABLE"
     if (result["harness_evidence"] == "real_opencode" and not result["auto_execute"]
+            and opencode_wiring.verified_harness(scenario, result)
             and _matches_observation(case, result)):
         if (scenario in ("read_snapshot_digest", "approved_write") and result["status"] == "completed"
                 and result["verification"]["consistent"] and result["files"]):
@@ -134,6 +150,7 @@ def main():
         parser.error("use a test directory outside this worktree")
     root = Path(tempfile.mkdtemp(prefix="molt-s3c-matrix-", dir=parent))
     tempfile.tempdir = str(root)
+    sandbox = os_sandbox.probe_sandbox_capabilities()
     rows = []
     for scenario, (expected, _) in SCENARIOS.items():
         try:
@@ -147,10 +164,11 @@ def main():
             evidence = {"harness_evidence": "unverified", "auto_execute": False}
         rows.append(dict(scenario=scenario, expected=expected, observed=observed,
                          status=status, evidence=evidence))
-    report = {"provenance": "synthetic", "workspace": str(root), "matrix": rows}
+    report = {"provenance": "synthetic", "workspace": str(root), "sandbox": sandbox, "matrix": rows}
     (root / "matrix.json").write_bytes(canonical_json_bytes(report) + b"\n")
     print(json.dumps(report, indent=2))
-    return int(any(row["status"] != row["expected"] for row in rows))
+    return int(sandbox.get("available") is not True or sandbox.get("child_isolation") is not True
+               or any(row["status"] != row["expected"] for row in rows))
 
 
 if __name__ == "__main__":

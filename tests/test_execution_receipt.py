@@ -1,13 +1,14 @@
 import fcntl
 import os
 import stat
+from datetime import datetime, timedelta
 
 import pytest
 import test_consumption as fixture
 
 from molt import consumption, run_intent
 from molt import execution_receipt as receipts
-from molt.core.hash import canonical_json_bytes, sha256_bytes
+from molt.core.hash import canonical_json_bytes, content_hash, sha256_bytes
 
 DREQ = run_intent.derive_dispatch_request_id(fixture.SCOPE, fixture.RUN)
 OTHER = "sha256:" + "f" * 64
@@ -98,9 +99,17 @@ def test_unsafe_or_invalid_ledger_refuses_read_and_append(tmp_path, case):
 
 
 @pytest.mark.parametrize("failure", ["short", "fsync", "readback", "limit", "lock"])
-def test_failed_persistence_rolls_back(tmp_path, failure, monkeypatch):
-    receipts.record_receipt(tmp_path, payload())
-    path = ledger(tmp_path)
+@pytest.mark.parametrize("evidence", [False, True])
+def test_failed_persistence_rolls_back(tmp_path, failure, monkeypatch, evidence):
+    def append(data):
+        if evidence:
+            return receipts.record_evidence(tmp_path, data["dispatch_request_id"],
+                                            sandbox_material(), OTHER)
+        return receipts.record_receipt(tmp_path, data)
+
+    get = receipts.get_evidence if evidence else receipts.get_receipt
+    append(payload())
+    path = ledger(tmp_path).with_name(receipts.EVIDENCE_NAME) if evidence else ledger(tmp_path)
     before = path.read_bytes()
     with path.open() as file, monkeypatch.context() as patch:
         if failure == "short":
@@ -121,11 +130,14 @@ def test_failed_persistence_rolls_back(tmp_path, failure, monkeypatch):
         else:
             fcntl.flock(file, fcntl.LOCK_EX)
             with pytest.raises(receipts.ReceiptError):
-                receipts.list_receipts(tmp_path)
+                if evidence:
+                    get(tmp_path, DREQ)
+                else:
+                    receipts.list_receipts(tmp_path)
         with pytest.raises(receipts.ReceiptPersistenceError):
-            receipts.record_receipt(tmp_path, second())
+            append(second())
     assert path.read_bytes() == before
-    assert receipts.get_receipt(tmp_path, second()["dispatch_request_id"]) is None
+    assert get(tmp_path, second()["dispatch_request_id"]) is None
 
 
 @pytest.mark.parametrize("key", ["api_key", "token", "secret", "password", "authorization", "extra"])
@@ -156,13 +168,29 @@ def test_explicit_missing_values(tmp_path):
         receipts.verify_receipt_consistency(tmp_path, DREQ)
 
 
-def begin(workspace):
+def sandbox_material(**changes):
+    streams = {"stdout_digest": OTHER, "stderr_digest": OTHER}
+    material = dict(backend="bwrap", version="bubblewrap 0.13.1", argv_digest=OTHER,
+                    config_digest=OTHER, started_at=fixture.NOW.isoformat(),
+                    finished_at=fixture.NOW.isoformat(), exit_code=0, timed_out=False,
+                    timeout_seconds=10, output_digest="sha256:" + content_hash(streams), **streams)
+    material.update(changes)
+    return dict(material, sandbox_receipt_ref="sha256:" + content_hash(material))
+
+
+def begin(workspace, *, code=0, shift=0):
     fixture._setup(workspace)
     auth = consumption.AuthorizationCoordinator(workspace).authorize_and_begin(
         fixture._gate_request(), now=fixture.NOW,
     )
     auth.claim_execution()
+    timestamp = (datetime.fromisoformat(auth.started_at) + timedelta(seconds=shift)).isoformat()
+    sandbox = sandbox_material(started_at=timestamp, finished_at=timestamp, exit_code=code)
+    receipts.record_evidence(workspace, DREQ, sandbox, OTHER)
     data = payload(descriptor_digest=auth.descriptor_record_digest,
+                   started_at=timestamp, finished_at=timestamp, exit_code=code,
+                   output_digest=sandbox["output_digest"],
+                   sandbox_receipt_ref=sandbox["sandbox_receipt_ref"],
                    binding_record_digest=auth.binding_record_digest,
                    execution_object_digest=auth.execution_object_digest,
                    policy_digest=auth.policy_digest, request_digest=auth.request_digest,
@@ -230,10 +258,81 @@ def test_completed_but_persistence_failed_no_reexecution(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("missing", ["exit_code", "output_digest", "finished_at", "evidence_refs"])
 def test_failed_terminal_requires_verifiable_observations(tmp_path, missing):
-    auth, data = begin(tmp_path)
+    auth, data = begin(tmp_path, code=1)
     auth.record_terminal("failed")
     data.update(status="failed", exit_code=1)
     data[missing] = [OTHER] if missing == "evidence_refs" else None
     receipts.record_receipt(tmp_path, data)
-    with pytest.raises(receipts.ReceiptInconsistent, match="incomplete_observation|evidence_refs"):
+    expected = "evidence_refs_mismatch" if missing == "evidence_refs" else "sandbox_observation_mismatch"
+    with pytest.raises(receipts.ReceiptInconsistent, match=expected):
         receipts.verify_receipt_consistency(tmp_path, DREQ)
+
+
+def test_evidence_chain_idempotency_and_conflict(tmp_path):
+    before = fixture._tree_snapshot(tmp_path)
+    assert receipts.get_evidence(tmp_path, DREQ) is None
+    assert fixture._tree_snapshot(tmp_path) == before
+    sandbox = sandbox_material()
+    row = receipts.record_evidence(tmp_path, DREQ, sandbox, OTHER)
+    assert row == receipts.get_evidence(tmp_path, DREQ)
+    path = tmp_path / "run-state" / receipts.EVIDENCE_NAME
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert path.read_bytes() == canonical_json_bytes(row) + b"\n"
+    before = fixture._tree_snapshot(tmp_path)
+    assert receipts.record_evidence(tmp_path, DREQ, sandbox, OTHER) == row
+    with pytest.raises(receipts.ReceiptConflict):
+        receipts.record_evidence(tmp_path, DREQ, sandbox_material(exit_code=1), OTHER)
+    assert fixture._tree_snapshot(tmp_path) == before
+    second_row = receipts.record_evidence(tmp_path, second()["dispatch_request_id"], sandbox, OTHER)
+    assert second_row["prev"] == sha256_bytes(canonical_json_bytes(row) + b"\n")
+    with path.open() as file, pytest.raises(receipts.ReceiptError):
+        fcntl.flock(file, fcntl.LOCK_EX)
+        receipts.get_evidence(tmp_path, DREQ)
+
+
+@pytest.mark.parametrize("case", ["missing", "tamper", "replace", "wrong_stream", "unsafe"])
+def test_evidence_required_and_rehashed(tmp_path, case):
+    auth, data = begin(tmp_path)
+    auth.record_terminal("completed")
+    receipts.record_receipt(tmp_path, data)
+    path = tmp_path / "run-state" / receipts.EVIDENCE_NAME
+    row = receipts.get_evidence(tmp_path, DREQ)
+    if case == "missing":
+        path.rename(tmp_path / "absent")
+    elif case == "unsafe":
+        path.chmod(0o644)
+    else:
+        sandbox = row["sandbox_receipt"]
+        sandbox["stdout_digest" if case == "wrong_stream" else "config_digest"] = fixture.CONTENT
+        if case != "tamper":
+            del sandbox["sandbox_receipt_ref"]
+            sandbox["sandbox_receipt_ref"] = "sha256:" + content_hash(sandbox)
+        path.write_bytes(canonical_json_bytes(row) + b"\n")
+    before = fixture._tree_snapshot(tmp_path)
+    with pytest.raises(receipts.ReceiptInconsistent, match="sandbox_"):
+        receipts.verify_receipt_consistency(tmp_path, DREQ)
+    assert fixture._tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("shift", [-1, 3600])
+def test_receipt_outside_dispatch_window(tmp_path, shift):
+    auth, data = begin(tmp_path, shift=shift)
+    auth.record_terminal("completed")
+    receipts.record_receipt(tmp_path, data)
+    with pytest.raises(receipts.ReceiptInconsistent, match="dispatch_time_mismatch"):
+        receipts.verify_receipt_consistency(tmp_path, DREQ)
+
+
+@pytest.mark.parametrize("word", ["passwd", "Credential", "cookie", "private_key", "private-key",
+                                  "auth", "api.key", "bearer", "token", "secret", "sk-synthetic"])
+def test_sensitive_values_rejected_before_writes(tmp_path, word):
+    for key in receipts._DIGESTS | {"session_id", "run_id", "approval_id", "dispatch_request_id",
+                                    "adapter_ref", "output_digest", "evidence_refs"}:
+        value = "id-" + word
+        with pytest.raises(receipts.ReceiptInvalid):
+            receipts.record_receipt(tmp_path, payload(**{key: [value] if key == "evidence_refs" else value}))
+    for extra in ({"env": word}, {"version": "bubblewrap " + word}, {"argv_digest": word}):
+        with pytest.raises(receipts.ReceiptInvalid):
+            receipts.record_evidence(tmp_path, DREQ, sandbox_material(**extra), OTHER)
+    assert not ledger(tmp_path).parent.exists()

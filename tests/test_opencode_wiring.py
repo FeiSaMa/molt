@@ -3,16 +3,22 @@
 import json
 import os
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from test_consumption import _tree_snapshot
 
+from adapters.opencode import transport
 from adapters.opencode.transport import WRITE_BODY, no_model_argv
 from molt import consumption, execution_receipt, os_sandbox, run_intent
 from molt import opencode_wiring as wiring
-from molt.core.hash import content_hash, sha256_bytes, sha256_file
+from molt.core.hash import canonical_json_bytes, content_hash, sha256_bytes, sha256_file
+from scripts import s3c_no_model_acceptance as matrix
 from scripts.s3c_no_model_acceptance import SCOPE, _matches_observation, classify, prepare_case
+
+_REAL_BINARY_REF = wiring._binary_ref
+_CONFIRMED = "sha256:cff1806e924875ca92d97f15c9c50d3a61c85a8d7d5a6a5f1d5ab3e82ccab9f1"
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +28,7 @@ def _default_probe_available(monkeypatch, request):
     if request.node.get_closest_marker("integration"):
         return
     monkeypatch.setattr(os_sandbox, "probe_sandbox_capabilities", lambda: {"available": True})
+    monkeypatch.setattr(wiring, "_binary_ref", lambda _: _CONFIRMED)
 
 
 def recover(case):
@@ -144,6 +151,20 @@ def test_unavailable_no_fallback(tmp_path, monkeypatch):
     assert _tree_snapshot(case["workspace"]) == before
 
 
+def synthetic_process(argv, stdout, stderr="", code=0, timed_out=False):
+    """Synthetic process observation for unit tests only, never acceptance evidence."""
+    now = datetime.now(UTC).isoformat()
+    streams = {"stdout_digest": "sha256:" + sha256_bytes(stdout.encode()),
+               "stderr_digest": "sha256:" + sha256_bytes(stderr.encode())}
+    sandbox = dict(backend="bwrap", version="bubblewrap 0.13.1", timed_out=timed_out,
+                   exit_code=code, started_at=now, finished_at=now, timeout_seconds=10,
+                   argv_digest=wiring._digest(argv), config_digest=wiring._digest("synthetic"),
+                   output_digest=wiring._digest(streams), **streams)
+    sandbox["sandbox_receipt_ref"] = wiring._digest(sandbox)
+    return dict(stdout=stdout, stderr=stderr, stdout_truncated=False, sandbox_receipt=sandbox,
+                timed_out=timed_out, exit_code=code, **streams)
+
+
 def synthetic_completed(monkeypatch, case):
     """Exercise terminal and receipt plumbing only. Cannot be a matrix PASS."""
     calls = []
@@ -153,12 +174,8 @@ def synthetic_completed(monkeypatch, case):
         assert snapshot != case["snapshot_root"] and (snapshot / task["path"]).read_bytes() == data
         assert not os.listdir(work) and argv == no_model_argv(task)
         calls.append(work)
-        now = case["now"].isoformat()
-        streams = {"stdout_digest": "sha256:" + sha256_bytes(data),
-                   "stderr_digest": "sha256:" + sha256_bytes(b"")}
-        sandbox = {"exit_code": 0, "started_at": now, "finished_at": now,
-                   "output_digest": "sha256:" + content_hash(streams)}
-        sandbox["sandbox_receipt_ref"] = "sha256:" + content_hash(sandbox)
+        sandbox = synthetic_process(argv, data.decode())["sandbox_receipt"]
+        streams = {k: sandbox[k] for k in ("stdout_digest", "stderr_digest")}
         return dict(status="completed", reason=None, files=[], sandbox_receipt=sandbox,
                     harness_evidence="unverified", **streams)
 
@@ -186,14 +203,15 @@ def test_receipt_bound_to_original_dispatch(tmp_path, monkeypatch):
     assert wiring.execute_controlled_task(**case)["status"] == "denied" and len(calls) == 1
 
 
-def test_no_retry_after_receipt_failure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("writer", ["record_receipt", "record_evidence"])
+def test_no_retry_after_receipt_failure(tmp_path, monkeypatch, writer):
     case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
     calls = synthetic_completed(monkeypatch, case)
 
     def fail(*args):
         raise execution_receipt.ReceiptPersistenceError("synthetic disk failure")
 
-    monkeypatch.setattr(execution_receipt, "record_receipt", fail)
+    monkeypatch.setattr(execution_receipt, writer, fail)
     with pytest.raises(execution_receipt.ReceiptPersistenceError):
         wiring.execute_controlled_task(**case)
     assert recover(case)["terminal_status"] == "completed"
@@ -208,7 +226,6 @@ def test_reprobe_failure_vs_lost_backend_status(tmp_path, monkeypatch, lost, sta
     def unavailable(*args, **kwargs):
         raise os_sandbox.SandboxUnavailable("backend_setup_failed", possibly_sent=lost)
 
-    monkeypatch.setattr(wiring, "_binary_ref", lambda _: "sha256:" + content_hash("synthetic"))
     monkeypatch.setattr(os_sandbox, "probe_sandbox_capabilities", lambda: {"available": True})
     monkeypatch.setattr(os_sandbox, "run_in_sandbox", unavailable)
     result = wiring.execute_controlled_task(**case)
@@ -225,13 +242,8 @@ def test_interruption_unknown_without_terminal(tmp_path, monkeypatch, timed_out,
     def interrupt(argv, **kwargs):
         calls.append(argv)
         assert argv[-2:] == ["GET", "/api/event"]
-        return dict(timed_out=timed_out, exit_code=code, stdout="", stderr="",
-                    stdout_digest="", stderr_digest="", sandbox_receipt={
-                        "sandbox_receipt_ref": "sha256:" + content_hash("synthetic"),
-                        "exit_code": code,
-                    })
+        return synthetic_process(argv, "", code=code, timed_out=timed_out)
 
-    monkeypatch.setattr(wiring, "_binary_ref", lambda _: "sha256:" + content_hash("synthetic"))
     monkeypatch.setattr(os_sandbox, "probe_sandbox_capabilities", lambda: {"available": True})
     monkeypatch.setattr(os_sandbox, "run_in_sandbox", interrupt)
     result = wiring.execute_controlled_task(**case)
@@ -279,3 +291,139 @@ def test_real_sandbox_opencode(tmp_path, scenario, expected):
     assert classify(scenario, case, result) == expected, result
     assert _tree_snapshot(case["snapshot_root"]) == before
     assert wiring.execute_controlled_task(**case)["status"] == "denied"
+
+
+_STARTUP = 'message="cli starting" version=2.6.7 synthetic'
+
+
+def synthetic_cli(argv, **kwargs):
+    """Simulate the CLI inside unit tests only. This is not a ThinkPad run."""
+    if argv[-1] == "/api/event":
+        return synthetic_process(argv, '{"type":"server.connected"}', _STARTUP, -9, True)
+    if "POST" in argv:
+        (kwargs["workdir"] / "approved.txt").write_text(WRITE_BODY)
+        response = json.dumps({"location": {"directory": "/workspace"},
+                               "data": {"path": "/workspace/approved.txt"}})
+    else:
+        response = (kwargs["snapshot_root"] / "input.txt").read_text()
+    return synthetic_process(argv, response, _STARTUP)
+
+
+@pytest.mark.parametrize("scenario,expected", [("read_snapshot_digest", "PASS"),
+                                                ("approved_write", "PASS"), ("interrupt", "UNKNOWN")])
+def test_synthetic_classification_only(tmp_path, monkeypatch, scenario, expected):
+    case = prepare_case(tmp_path / "ws", scenario)
+    monkeypatch.setattr(os_sandbox, "run_in_sandbox", synthetic_cli)
+    result = wiring.execute_controlled_task(**case)
+    assert result["receipt"]["provenance"] == "synthetic"
+    assert classify(scenario, case, result) == expected
+    assert classify(scenario, case, dict(result, cli_started=False)) == "UNVERIFIED"
+    assert not wiring.verified_harness(scenario, dict(result, sandbox_receipt={
+        "exit_code": 1, "timed_out": False}))
+
+
+def stub_binary(tmp_path, monkeypatch):
+    stub = tmp_path / "opencode"
+    stub.write_text(f"#!/bin/sh\necho '{_STARTUP}' >&2\necho 'Molt S3c synthetic input'\n")
+    stub.chmod(0o700)
+    monkeypatch.setattr(transport, "OPENCODE", str(stub))
+    monkeypatch.setattr(wiring, "_binary_ref", _REAL_BINARY_REF)
+    return stub
+
+
+@pytest.mark.parametrize("state", ["missing", "non_executable", "forged_log", "unreadable"])
+def test_binary_preflight_no_gate_or_writes(tmp_path, monkeypatch, state):
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    stub = stub_binary(tmp_path, monkeypatch)
+    if state == "missing":
+        monkeypatch.setattr(transport, "OPENCODE", str(tmp_path / "absent"))
+    elif state == "non_executable":
+        stub.chmod(0o600)
+        assert wiring._binary_ref(stub) is None
+    elif state == "unreadable":
+        def unreadable(path):
+            raise PermissionError
+        monkeypatch.setattr(wiring, "sha256_file", unreadable)
+    else:
+        assert wiring._binary_ref(stub) not in wiring.OPENCODE_ALLOWLIST
+    monkeypatch.setattr(wiring.authorization_gate, "evaluate", lambda *a, **k: pytest.fail("gate"))
+    monkeypatch.setattr(os_sandbox, "run_in_sandbox", lambda *a, **k: pytest.fail("launch"))
+    before = _tree_snapshot(case["workspace"])
+    result = wiring.execute_controlled_task(**case)
+    assert result["status"] == result["reason"] == "unverified_no_model_path"
+    assert result["harness_evidence"] == "unverified" and not result["auto_execute"]
+    assert classify("read_snapshot_digest", case, result) == "UNVERIFIED"
+    assert _tree_snapshot(case["workspace"]) == before
+    assert not consumption.inspect_ledger(case["workspace"])["records"]
+    assert not run_intent.DispatchIntentStore(case["workspace"], scope=SCOPE).list_intents()
+    assert not execution_receipt.list_receipts(case["workspace"])
+
+
+def test_reject_same_path_substitution_at_dispatch(tmp_path, monkeypatch):
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    stub = stub_binary(tmp_path, monkeypatch)
+    refs = iter([_CONFIRMED, _REAL_BINARY_REF(stub)])
+    monkeypatch.setattr(wiring, "_binary_ref", lambda _: next(refs))
+    monkeypatch.setattr(os_sandbox, "run_in_sandbox", lambda *a, **k: pytest.fail("stub launch"))
+    result = wiring.execute_controlled_task(**case)
+    assert result["reason"] == "unverified_no_model_path"
+    assert result["harness_evidence"] == "unverified"
+    assert classify("read_snapshot_digest", case, result) == "UNVERIFIED"
+
+
+def test_classify_rejects_forged_real_flag_with_consistent_ledgers(tmp_path, monkeypatch):
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    stub = stub_binary(tmp_path, monkeypatch)
+    monkeypatch.setattr(wiring, "_binary_ref", lambda _: _CONFIRMED)
+    monkeypatch.setattr(os_sandbox, "run_in_sandbox", synthetic_cli)
+    dispatch = wiring._dispatch
+
+    def forged(*args):
+        return dict(dispatch(*args), binary_ref=_REAL_BINARY_REF(stub))
+
+    monkeypatch.setattr(wiring, "_dispatch", forged)
+    result = wiring.execute_controlled_task(**case)
+    assert result["harness_evidence"] == "real_opencode" and result["cli_started"]
+    assert result["verification"]["consistent"] and _matches_observation(case, result)
+    assert classify("read_snapshot_digest", case, result) == "UNVERIFIED"
+
+
+@pytest.mark.parametrize("store", ["SessionStore", "RunBindingStore", "ExecutionDescriptorStore",
+                                    "SessionRunBindingStore"])
+def test_mixed_provenance_cannot_consume(tmp_path, monkeypatch, store):
+    original = getattr(matrix, store)
+
+    def live_store(*args, **kwargs):
+        instance = original(*args, **kwargs)
+        instance.provenance = "live"
+        return instance
+
+    monkeypatch.setattr(matrix, store, live_store)
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    before = _tree_snapshot(case["workspace"])
+    assert wiring.execute_controlled_task(**case)["reason"] == "provenance_mismatch"
+    assert _tree_snapshot(case["workspace"]) == before
+
+
+@pytest.mark.parametrize("index", [2, 3])
+def test_wiring_requires_task_and_observation_refs(tmp_path, monkeypatch, index):
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    synthetic_completed(monkeypatch, case)
+    receipt = wiring.execute_controlled_task(**case)["receipt"]
+    receipt["evidence_refs"][index] = wiring._digest("synthetic replacement")
+    path = case["workspace"] / "run-state" / execution_receipt.RECEIPTS_NAME
+    path.write_bytes(canonical_json_bytes(receipt) + b"\n")
+    with pytest.raises(execution_receipt.ReceiptInconsistent, match="evidence_refs_mismatch"):
+        execution_receipt.verify_receipt_consistency(case["workspace"], receipt["dispatch_request_id"])
+
+
+def test_matrix_child_failure_overrides_matching_rows(tmp_path, monkeypatch, capsys):
+    sandbox = {"available": False, "child_isolation": False, "detail": "child_isolation_failed"}
+    monkeypatch.setattr(os_sandbox, "probe_sandbox_capabilities", lambda: sandbox)
+    monkeypatch.setattr(matrix, "classify", lambda name, *_: matrix.SCENARIOS[name][0])
+    monkeypatch.setattr(matrix.sys, "argv", ["synthetic", "--workspace", str(tmp_path)])
+    monkeypatch.setattr(matrix.tempfile, "tempdir", str(tmp_path))
+    assert matrix.main() == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["sandbox"] == sandbox
+    assert all(row["status"] == row["expected"] for row in report["matrix"])
