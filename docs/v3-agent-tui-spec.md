@@ -556,6 +556,7 @@ pnpm --dir agent test:golden
 E2E-1 为 mock provider 的读→写→答；E2E-2 用真实 kernel 与隔离 state 验证 managed 快照；E2E-3 验证提交后断线按原 ID 恢复；E2E-4 从中间节点 fork；E2E-5 验证会话 + 配置 + 文件回滚逐字节一致；E2E-6 验证记忆写入→检索→注入。
 
 权限矩阵：P-01 空规则 → ask；P-02 allow → allow；P-03 allow + deny `.env` → deny；P-04 saved always `.env` → deny；P-05 ask all + allow git → `git status` allow；P-06 `git status; rm -rf /` → 逐子命令 ask/deny；P-07 多资源 → deny 聚合；P-08 deny net → deny；P-09 无 bwrap → 拒绝；P-10 session rule 新会话 → ask；P-11 global deny → deny；P-12 超时 24 h → timeout 不执行。
+注：M5-S2 对两处矩阵语义做了变更（ADR-0040，2026-12-31）——P-01 空规则/无命中改为默认 `deny`；显式 `deny` 全局优先（任何层、任何资源命中 `deny` 即整请求拒绝），其余按 `global → project → session` 与同层 `order` last-match。历史矩阵保留不删。
 
 golden 只覆盖 managed 快照路径（`commit_file_contents` / `_record` / `_publish` / `recover` / 应用层 rollback）；`echo`、`activate`、`merge`、`propose`、`digest` 不在本轮。夹具位于 `tests/fixtures/golden/<case>/{files,sequence.json}`；`capture_python.py` 输出 `index.json`、`broker.json`、`generations`、`events`（保留原 `ts` / `request_id`）；TS 侧注入 clock 与 `nextRequestId` 顺序回放。逐字节比较 `index.json`、`broker.json`、generation、`manifest_hash`、`committed_at` 与事件路径；任一字节差异即失败，输出首个 JSON Pointer，禁止归一化。九个用例为：G-01 首次提交、G-02 二次提交、G-03 无变更、G-04 stale generation、G-05 stale head、G-06 journal 断线 committed、G-07 not_found 重放、G-08 外部改 current、G-09 rollback 前向提交。
 

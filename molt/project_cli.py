@@ -232,7 +232,7 @@ class Project:
         validate_paths(self.files)
         if any(is_reserved_project_path(path) for path in self.files):
             raise ValueError(
-                "project-state, run-state and session-state are reserved managed paths",
+                "project-state, run-state, session-state and permission-state are reserved managed paths",
             )
         self.config = config
         self.config_path = config_path

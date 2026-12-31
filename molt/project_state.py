@@ -20,6 +20,7 @@ from molt.version_files import validate_paths, validate_sizes
 STATE_NAME = "project-state"
 RUN_STATE_NAME = "run-state"
 SESSION_STATE_NAME = "session-state"
+PERMISSION_STATE_NAME = "permission-state"
 RECORD_FORMAT = "molt.project-state/1"
 DRAFT_FORMAT = "molt.project-draft/1"
 MODE_FORMAT = "molt.project-mode/1"
@@ -71,7 +72,9 @@ class _ProjectEntryChanged(ProjectStateCorrupt):
 
 
 def is_reserved_project_path(path: str) -> bool:
-    return path.split("/", 1)[0] in {STATE_NAME, RUN_STATE_NAME, SESSION_STATE_NAME}
+    return path.split("/", 1)[0] in {
+        STATE_NAME, RUN_STATE_NAME, SESSION_STATE_NAME, PERMISSION_STATE_NAME,
+    }
 
 
 def _keys(value, keys: set[str]) -> bool:
