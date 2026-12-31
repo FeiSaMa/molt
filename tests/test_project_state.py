@@ -590,6 +590,7 @@ def test_sidecar_rejects_unknown_temporary_file(edit_project, directory):
         "project-state", "project-state/x",
         "run-state", "run-state/x",
         "session-state", "session-state/x",
+        "permission-state", "permission-state/x",
     ],
 )
 def test_project_rejects_reserved_managed_path(tmp_path, path):

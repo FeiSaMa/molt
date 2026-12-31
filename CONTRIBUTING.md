@@ -35,6 +35,11 @@ cargo fmt --all -- --check
 cargo clippy --locked -p molt-kernel --all-targets --features fault-injection -- -D warnings
 ```
 
+Linux Unix socket paths are limited to about 108 bytes. A long temporary
+directory path (for example a long `mktemp` name combined with a pytest test
+name) can trigger `workspace path is too long for the Linux Unix socket`; tests
+should use a short `TMPDIR` such as `/tmp/molt-t` or the default `/tmp`.
+
 For TUI changes, run the offline TUI quality gate from the repository
 worktree:
 

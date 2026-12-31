@@ -1,7 +1,7 @@
 # Dashboard
 
-as_of: 2026-12-30
-baseline: 9b10b6f
+as_of: 2026-12-31
+baseline: b14c58d
 scope: One-screen operational view: current phase pointer, top blockers, in-flight work, and where evidence lives.
 does_not_own: Gate definitions — [long-term-architecture.md](../docs/roadmap/long-term-architecture.md); current status — [docs/roadmap.md](../docs/roadmap.md); task detail — [phase-1 backlog](tasks/phase-1-backlog.md), [future research backlog](tasks/future-research-backlog.md); phase/milestone index — [ROADMAP.md](ROADMAP.md).
 
@@ -14,7 +14,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
-| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 Session Metadata/Checkpoint NEXT; M4 remaining tracked in parallel | 2026-12-30 |
+| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 local implementation IN PROGRESS on `work/m5-s2-permissions` (unmerged, not declared complete); M4 remaining tracked in parallel | 2026-12-31 |
 
 ## Top blockers
 
@@ -57,6 +57,8 @@ verified_at: 2026-12-29
 2026-12-30 — maintainer FeiSaMa accepted ADR-0036 (with two limitations) and ADR-0037 (limited verification conclusion). Feature expansion paused; next action is a branch-wide cross-slice review of `work/m4-run-binding` (persistence order, concurrency, crash windows, multi-sidecar referential consistency) before architectural audit, fault injection, push/PR/CI, R1–R16 acceptance matrix and Phase 2 gate ruling.
 
 2026-12-30 — `work/m4-run-binding` pushed as PR #176; CI run 52767152372 all checks pass (lint/schema/boundary/audit/kernel/full-suite/secret-scan plus native packages 3-distro build/install checks). [M4 acceptance matrix](../docs/recovery/m4-acceptance-matrix.md) established (does not claim M4/Phase 2 complete). [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) is Proposed, awaiting maintainer ruling on Phase 2 entry eligibility and the first M5 slice. Phase 1 remains DONE; route state and phase status unchanged.
+
+2026-12-31 — maintainer FeiSaMa accepted [ADR-0040](../docs/decisions/0040-permission-evaluator-approval-store.md) (M5-S2 Deny-first permission evaluator, three-state approval and durable approval store; explicit `deny` global priority and empty/no-match default `deny`, 24h TTL, `fs.read`/`fs.write` first scope). Local M5-S2 implementation is IN PROGRESS on `work/m5-s2-permissions`: uncommitted, unmerged, not verified or accepted, and not claiming M5-S2/M5/Phase 2 completion. Retained boundaries: trusted entry without independent identity authentication; lexical normalization is not symlink/TOCTOU protection; approval is not execution authorization; `always` deferred; Runtime Enforcement and Real Dispatch not authorized. Phase 1 remains DONE; Phase 2 remains IN PROGRESS.
 
 ## Evidence index
 

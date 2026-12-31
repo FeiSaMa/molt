@@ -150,3 +150,4 @@ bwrap --die-with-parent --new-session \
 |---|---|---|---|
 | 2026-11-21 | `a5ce76dbbe60` | 初稿（W-04c）：规则模型、聚合、审批、工具分级、bwrap、密钥 | spec §19 |
 | 2026-11-27 | `6198139` | 补 D8：明确权限引擎与 v3 工具沙箱未交付；C1 直连不替代 Q8；X1–X4 写延期条件；状态保持 Draft | 2026-11-27 设计-实现对账（spec §18 Q8/Q9，本文件 §8；`crates/molt-tui/src/approval.rs`、`molt/version_workers.py` 静态核对） |
+| 2026-12-31 | `b14c58d` | 注记：本 ADR 正文保持 Draft 历史不改；M5-S2 现行裁决（显式 `deny` 全局优先、空规则/无命中默认 `deny`）与首版判定器/三态审批存储见 ADR-0040 | 维护者 FeiSaMa 2026-12-31 裁决（ADR-0040） |

@@ -59,6 +59,7 @@ ADR states; "implementation token" is the closed-set assessment of what the code
 | [0037](../decisions/0037-real-closure-verification.md) | Read-only real Kernel + OpenCode no-model pinned-read closure verification | Accepted (limited verification conclusion, 2026-12-30, maintainer FeiSaMa) | `PARTIAL` (real kernel and opencode debug-agents integration tests pass locally; no model calls, real dispatch or adapter capabilities) |
 | [0038](../decisions/0038-phase2-entry-and-m5-slice.md) | Phase 2 entry eligibility and first M5 slice (Session metadata + checkpoint minimal slice) | Accepted (2026-12-30, maintainer FeiSaMa; Phase 2 / M5-S1 started) | `IN PROGRESS` (M5-S1 starting; M4 remaining items tracked in parallel) |
 | [0039](../decisions/0039-session-metadata-checkpoint.md) | M5-S1 Session metadata and checkpoint sidecar; restore is read-only and never switches Workspace Snapshot | Accepted (2026-12-31, maintainer FeiSaMa; design direction accepted; PR open, merge deferred) | `PARTIAL` (implementation + tests; independent Critic PASS; PR open, merge deferred) |
+| [0040](../decisions/0040-permission-evaluator-approval-store.md) | M5-S2 Deny-first permission evaluator, three-state approval state machine and durable sidecar approval store | Accepted (2026-12-31, maintainer FeiSaMa; deny global priority + default deny, three-state approval, 24h TTL, `fs.read`/`fs.write` first scope) | `IN PROGRESS` (local implementation on `work/m5-s2-permissions`; unmerged, not declared complete) |
 
 The statuses above are the ADRs' own; the implementation tokens are this audit's and are not
 ADR amendments.
@@ -197,6 +198,7 @@ it, and where it is visible. None of these has an ADR.
 | 2026-12-30 | Maintainer FeiSaMa ruled ADR-0033 Accepted and froze minimal Binding v1 semantics (local sidecar record/query only; no real dispatch until items 3–5 guarantees). [ADR-0033](../decisions/0033-m4-run-binding-minimal-slice.md) |
 | 2026-12-30 | Maintainer FeiSaMa accepted ADR-0034 and ADR-0035, freezing minimal Snapshot reference protection and Execution Descriptor semantics, with five invariants: unique valid Binding association; no silent Descriptor replacement; version strings/mutable paths/`latest` cannot alone prove fixed input; missing or unverifiable required inputs are `unavailable`; unavailable inputs must not enter real Dispatch. [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md) · [ADR-0035](../decisions/0035-execution-descriptor.md) |
 | 2026-12-30 | PR #176 CI run 52767152372 all checks pass (including native packages 3 distros); [M4 acceptance matrix](../recovery/m4-acceptance-matrix.md) established without claiming M4/Phase 2 completion; [ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md) filed as Proposed awaiting maintainer ruling. |
+| 2026-12-31 | Maintainer FeiSaMa accepted [ADR-0040](../decisions/0040-permission-evaluator-approval-store.md) (four rulings: explicit `deny` global priority and empty/no-match default `deny`; three-state approval with immutable terminal states; 24h TTL; `fs.read`/`fs.write` first-version scope) and recorded the M5-S2 retained boundaries (trusted entry only, no independent identity authentication, lexical normalization is not symlink/TOCTOU protection, approval is not execution authorization, `always` deferred, Runtime Enforcement/Real Dispatch not authorized). Local M5-S2 implementation is in progress on `work/m5-s2-permissions`; unmerged and not declared complete or accepted. |
 
 The local history records all five v7 merges. It records review-related corrections, with named
 non-author approval for each PR still unverified from this checkout. The [task backlog](../../project-management/tasks/phase-1-backlog.md)
@@ -215,9 +217,12 @@ The following record what remains open or is not a decision. Where an ADR has be
    Real dispatch and adapter capability verification (query/replay/confirm-not-dispatched/
    cancel) remain open; Binding must not drive real dispatch.
    ADR-0038 (2026-12-30) accepts Phase 2 entry and starts M5-S1; ADR-0039
-   (2026-12-31) accepts the M5-S1 design direction (PR open, merge deferred); M5-S2/S3
-   remain planned. Current evidence: [M4 acceptance matrix](../recovery/m4-acceptance-matrix.md)
-   and [ADR-0039](../decisions/0039-session-metadata-checkpoint.md).
+   (2026-12-31) accepts the M5-S1 design direction (PR open, merge deferred); ADR-0040
+   (2026-12-31) accepts the M5-S2 contract with local implementation in progress on
+   `work/m5-s2-permissions` (unmerged, not declared complete); M5-S3 remains planned.
+   Current evidence: [M4 acceptance matrix](../recovery/m4-acceptance-matrix.md),
+   [ADR-0039](../decisions/0039-session-metadata-checkpoint.md) and
+   [ADR-0040](../decisions/0040-permission-evaluator-approval-store.md).
    See the [invariant map](invariant-map.md#run-contract-r1-r16) for coverage gaps.
 2. **Kernel extension for project trees.** ADR-0027 lists kernel extension, tree GC, and the
    independent trial as remaining (`docs/decisions/0027-project-mode-and-advise.md:9`). The
@@ -247,7 +252,7 @@ The following record what remains open or is not a decision. Where an ADR has be
 ## How to add a decision
 
 1. Create `docs/decisions/NNNN-slug.md` with the next unused number. The highest present is
-   `0039`; `0016` and `0017` are retired and must not be reused.
+   `0040`; `0016` and `0017` are retired and must not be reused.
 2. Include the status table used by the recent ADRs (status, date, baseline; add
    implementation status when the ADR is a draft that has partial delivery).
 3. State the decision, the alternatives considered, the consequences, and the alternatives
