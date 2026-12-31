@@ -203,6 +203,25 @@ def test_coordinator_samples_trusted_clock_after_lock(tmp_path):
     assert not run_intent.DispatchIntentStore(case["workspace"], scope=SCOPE).list_intents()
 
 
+def test_consumed_at_uses_post_intent_resample(tmp_path, monkeypatch):
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    approval_id = case["gate_request"]["approval_id"]
+    expires = datetime.fromisoformat(
+        permissions.ApprovalStore(case["workspace"]).get(approval_id)["expires_at"],
+    )
+    gate_time = expires - timedelta(seconds=4)
+    lock_time = expires - timedelta(seconds=3)
+    consume_time = expires - timedelta(seconds=2)
+    times = iter([gate_time, lock_time, consume_time])  # gate, lock-in check, post-intent re-check
+    case["now"] = lambda: next(times)
+    monkeypatch.setattr(os_sandbox, "run_in_sandbox", synthetic_cli)
+    result = wiring.execute_controlled_task(**case)
+    assert result["status"] == "completed"
+    records = consumption.inspect_ledger(case["workspace"])["records"]
+    assert len(records) == 1
+    assert records[0]["consumed_at"] == consume_time.isoformat()
+
+
 def test_lock_wait_expiry_is_resampled_after_lock(tmp_path):
     case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
     approval_id = case["gate_request"]["approval_id"]

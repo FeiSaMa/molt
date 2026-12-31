@@ -25,7 +25,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/s3c_no_model_acceptance.py --workspace
 
 ## 接口与任务
 
-`molt.opencode_wiring.execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root, timeout_seconds=10) -> dict`。工作区和 Snapshot 导出使用绝对路径。可信调用方提供原 S3a 请求、可信控制入口时间（`now` 可为带时区 datetime 或零参 callable：gate 前采样一次，S3b coordinator 取得排他锁后重新采样，过期检查用消费时的新鲜时间）和独占、无凭据的导出。超时以秒计，须大于 0 且不超过 60。只允许下表精确字段。未知字段、额外内容、路径穿越、任意命令和环境参数均拒绝。
+`molt.opencode_wiring.execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root, timeout_seconds=10) -> dict`。工作区和 Snapshot 导出使用绝对路径。可信调用方提供原 S3a 请求、可信控制入口时间（`now` 真实执行路径须为零参 callable 时钟：gate 前采样一次，S3b coordinator 取得排他锁后以及 Intent 后分别重新采样，二次采样值同时写 `consumed_at`；固定带时区 datetime 仅限确定性测试）和独占、无凭据的导出。超时以秒计，须大于 0 且不超过 60。只允许下表精确字段。未知字段、额外内容、路径穿越、任意命令和环境参数均拒绝。
 
 | task 示例 | 必须匹配的单项授权 | 实际动作 |
 |---|---|---|

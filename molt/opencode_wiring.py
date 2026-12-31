@@ -268,9 +268,10 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
                             timeout_seconds=10) -> dict:
     """Execute once. On persistence errors recover by original Run ID, never resend.
 
-    ``now`` is the trusted control-entry time: either a timezone-aware datetime
-    (deterministic tests) or a zero-argument callable sampled for the gate and
-    re-sampled by the coordinator after its exclusive lock (fresh expiry check).
+    ``now`` is the trusted control-entry time: a zero-argument callable clock
+    for real execution paths (sampled for the gate and re-sampled by the
+    coordinator after its exclusive lock and after Intent persistence); a
+    fixed timezone-aware datetime is accepted for deterministic tests only.
     """
     request, task = deepcopy(gate_request), deepcopy(task)
     # Pre-check OS isolation capability BEFORE consuming any human approval:

@@ -223,10 +223,12 @@ def _as_utc(value, label: str = "now") -> datetime:
 def resolve_trusted_now(now) -> datetime:
     """Resolve a trusted control-entry time.
 
-    ``now`` may be a timezone-aware datetime (deterministic tests) or a
-    zero-argument callable returning one (trusted clock, sampled at the moment
-    of the check). The consumption path passes/receives a callable so expiry is
-    re-sampled AFTER the exclusive ledger lock is acquired.
+    ``now`` may be a zero-argument callable returning a timezone-aware datetime
+    (trusted clock, the only allowed form for real execution paths; sampled at
+    the moment of the check) or a fixed timezone-aware datetime (deterministic
+    tests only). The consumption path re-samples AFTER the exclusive ledger
+    lock is acquired and again after Intent persistence (the latter value is
+    also used for ``consumed_at``).
     """
     value = now() if callable(now) else now
     if value is None:
@@ -1382,11 +1384,15 @@ class AuthorizationCoordinator:
                 raise ConsumptionConflict("intent_already_exists", decision)
             _crash_point("after_intent")
             tx.verify_current()
+            # Post-intent re-verification samples the trusted clock again; the
+            # same fresh value is recorded as consumed_at so the audit time
+            # matches the final gate check (M6 recomputation relies on it).
+            consume_now = resolve_trusted_now(now)
             if any(creation.record[key] != decision[key] for key in (
                 "scope", "run_id", "snapshot", "content_digest", "dispatch_request_id",
                 "binding_record_digest", "descriptor_record_digest",
             )) or authorization_gate._evaluate_locked(
-                request, workspace=self.workspace, now=resolve_trusted_now(now),
+                request, workspace=self.workspace, now=consume_now,
                 consumption_state=tx.state(), expected_intent=creation.record,
             ) != decision:
                 raise ConsumptionDenied("authorization_inconsistent")
@@ -1394,7 +1400,7 @@ class AuthorizationCoordinator:
             consumption_record = tx.append(
                 approval_id=approval_id,
                 dispatch_request_id=dispatch_request_id,
-                consumed_at=now_dt.isoformat(),
+                consumed_at=consume_now.isoformat(),
                 policy_digest=decision["policy_digest"],
                 request_digest=decision["request_digest"],
                 binding_record_digest=decision["binding_record_digest"],
