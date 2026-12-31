@@ -41,6 +41,19 @@ molt 是开发者主动管理 Agent 工作过程的基础设施：优先保障�
 
 ADR-0020 规定的是 v3 的**实现分层**：入口、TUI、agent、broker、kernel 之间的进程边界与依赖禁令。本文规定的是**能力分层与阶段门槛**，粒度更粗，生命周期更长。本文不新增进程、不定义模块、不改变任何现有边界；不能用本文的四层去推导或改写 ADR-0020 的 D1 依赖链。
 
+## 职责边界：Molt 与外部智能行为（2026-12-31 补充，ADR-0045 Accepted）
+
+Molt 负责**版本化状态、执行契约、证据、权限治理、实验评价、候选选择与受控恢复**。反思、主动任务生成、模型路由、Memory、Completion Reviewer 等具体智能行为允许由外部 Agent、Harness、Plugin 或独立项目实现。原则：**Molt 可以管理某项能力的演化，而无需实现该能力本身。**
+
+| 类别 | 归属 | 示例 |
+| --- | --- | --- |
+| 核心机制 | Molt Core（L1） | CAS、版本、事务、恢复、审计 |
+| 演化基础设施 | Molt Platform（L3/L4） | Run、Evidence、Evaluation、Selection |
+| 外部交互接口 | Molt Integration（L2 及后续） | Adapter、CLI、Agent-facing API、事件 |
+| 具体智能行为 | 外部 Agent / Plugin | 反思、主动性、任务生成、路由、记忆 |
+
+演化对象按研究分为 E1 信息与经验、E2 行为策略、E3 Skills、E4 确定性工具与脚本、E5 Plugin/Hook/独立外围设施（研究分层，不是新里程碑）。三者状态需区分：**声明式状态**直接版本化；**可执行制品**记录源码、依赖与制品身份；**运行时状态**关联部署身份与实际执行证据，生命周期由外部组件管理。新能力不自动获得权限、预算或部署资格；文件版本回退不等于运行时恢复，也不等于撤销外部副作用。详见 [ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) 与 [Completion & Reflection 预研](../research/completion-reflection.md)。
+
 ## 设计原则
 
 1. **Core Independence** — 核心只管理不透明对象与事务，不运行 Agent、不解释业务状态、不持有业务凭据。核心在无 UI、无模型、无网络的条件下可独立完成完整生命周期。
@@ -124,6 +137,8 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 
 **目标**：在核心与集成稳定后，提供可选的 Agent 平台能力；用户可以自带执行端，也可以使用 molt 提供的执行端。
 
+> **2026-12-31 范围同步（ADR-0045 D7）**：Phase 2 剩余路线已冻结为 P2-0 … P2-5（见 [roadmap.md](../roadmap.md)）。验收以**外部 Harness 执行路径**的最小受权限闭环为目标；自带执行端保持可选组件，不作为 Phase 2 的中心或完成前置（ADR-0032 D4、ADR-0038、ADR-0041 D7）。自带执行端保留为未来可选能力，等出现具体需求再决定是否开发，不人为安排到 Phase 3 或 Phase 4；若未来把自带执行路径纳入验收，需单独裁决。
+
 **进入条件**
 
 - Phase 1 完成条件全部满足。
@@ -132,7 +147,7 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 **完成条件**
 
 - **Session 先行**：会话的创建、分叉、检查点与恢复具备可复核语义；会话状态与文件版本状态分离，不能用对话回退代替文件回退。
-- 自带执行与外部执行**均可选**：两条路径都能在真实 Runtime 上完成一次受权限约束的执行；未通过权限检查时拒绝执行，不降级。
+- ~~自带执行与外部执行**均可选**：两条路径都能在真实 Runtime 上完成一次受权限约束的执行~~ —— **该条已被 [ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) D7 取代（历史要求，非当前完成条件/阻塞项）**。当前有效的范围：Phase 2 以**外部执行路径**的最小受权限闭环验收；未通过权限检查时拒绝执行，不降级；自带执行端保留为未来可选能力，不指定交付阶段（待有具体需求另行裁决）。
 - Run 在启动时固定 Snapshot，活动指针随后变化不影响该 Run 的输入；首条绑定记录可由独立一方复核。
 - 权限判定覆盖工具调用与资源访问，deny 优先；审批结果有明确三态，不把“未响应”当作允许。
 - Memory 保持归档状态，不因本阶段而成为交付承诺；Routing 等待真实使用数据，不以推测数据定稿。
@@ -141,6 +156,8 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 ### Phase 3 — Optimization
 
 **目标**：让优化建立在可复算的证据上，而不是建立在单次感觉或实现者自报上。
+
+**研究补充（2026-12-31，ADR-0045 D5）**：保留 Dispatch Evaluation 预研；新增 Completion Evaluation 研究候选（默认 Harness、Prompt 提醒、外层结束审查、独立 Reviewer、事件驱动反思）。Agent-facing 接口语义（Inspect/Observe/Signal/Compare/Propose/Experiment/Decision）按真实消费者需求在 M6/M7 逐步形成最小实现；不新增强制门槛，预研数据保持 `pre-research`/`formal=false`。
 
 **进入条件**
 
@@ -158,6 +175,8 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 ### Phase 4 — Ecosystem
 
 **目标**：让独立扩展作者只依靠公开材料就能开发、验证并维护扩展。
+
+**补充（2026-12-31，ADR-0045 D3）**：M8 再考虑公共 SDK 的接口稳定化、兼容承诺与扩展生态；当前不冻结 API、语言、包结构或新协议。
 
 **进入条件**
 
@@ -181,6 +200,14 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 - 本阶段只在正当开发与离线或已获授权的范围内进行；不规划、不协助漏洞利用或攻击行为。
 - 自治程度由审批逐项授予，不由“阶段已到”自动获得。
 
+**研究方向（2026-12-31 补充，ADR-0045）**
+
+- 自主发现改进机会、自主生成内部任务、自主提出外围工具与 Plugin；
+- 在隔离环境中验证候选能力；有限资源条件下的策略适应；
+- 跨任务、跨会话的持续行为演化；人工接管、停止与可恢复性。
+
+具体智能行为由外部组件实现，Molt 负责支撑、约束、记录与评价；以下准入条件不变。
+
 **进入条件**
 
 - Phase 3 与 Phase 4 完成条件全部满足。
@@ -197,6 +224,22 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 - 每一次自治权限的提升都单独审批、单独记录；不存在一次性永久授权。
 - 未授权范围、越权工具调用和预算超限均被拒绝，且拒绝可审计。
 
+### 阶段依赖图（2026-12-31 补充）
+
+```text
+Phase 0 ──► Phase 1 ──► Phase 2 ──► Phase 3 ──► Phase 4 ──► Phase 5
+              │           │           │           │           │
+              │           │           │           │           └─ 独立准入：六项控制分别书面方案并审批
+              │           │           │           └─ M8 公共 SDK / 扩展生态
+              │           │           └─ M6 证据评价 ─► M7 优化与人审
+              │           └─ M4 Run 绑定（跨阶段）· M5 会话与运行时
+              └─ M2 Adapter SDK（接入）
+
+并行研究（不改变阶段门槛）：
+  M6 派发评估预研 ──► Completion Evaluation 预研（M6/M7 研究候选）
+  Miyu Completion & Reflection Plugin（外部独立，不纳入 Phase 2）
+```
+
 ## 里程碑对照（M0–M8）
 
 以下名称与顺序为既有约定，本文只补充其与阶段门槛的关系，不改变其含义，也不把里程碑当成可跳过的复选框。
@@ -205,7 +248,7 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 | --- | --- | --- | --- |
 | M0 | Core Contract Freeze | 冻结可靠基础；原 ID 恢复；无 UI 也能走完生命周期 | Phase 0 |
 | M1 | Workspace API | 固定导出、跨语言 Reader；Writer 按实际需求提供 | Phase 1（可跨阶段） |
-| M2 | Adapter SDK | OpenCode 深化；固定版本 Codex 在无副作用路径各自实测后再抽象 | Phase 1 |
+| M2 | Adapter SDK | OpenCode 深化；固定版本 Codex 在无副作用路径各自实测后再抽象。**M2 Adapter SDK 面向执行端接入；面向演化交互的 Agent-facing API 是另一方向**（ADR-0045 D3，M6/M7 按真实消费者形成最小接口，M8 考虑公共 SDK） | Phase 1 |
 | M3 | Independent Trial | 原独立试用/反馈材料保留为可选产品反馈；2026-12-29 起不再作为 Phase 1 门槛 | 可选（原 Phase 1） |
 | M4 | Agent Execution Contract | 固定 Snapshot；活动指针变化不漂移；首条绑定可独立复核 | Phase 2（可跨阶段） |
 | M5 | Session + Runtime | 会话与运行时语义；真实 Runtime 通过权限检查 | Phase 2 |
