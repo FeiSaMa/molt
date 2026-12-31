@@ -229,6 +229,10 @@ def resolve_trusted_now(now) -> datetime:
     re-sampled AFTER the exclusive ledger lock is acquired.
     """
     value = now() if callable(now) else now
+    if value is None:
+        raise ConsumptionInvalid(
+            "now must be provided (trusted clock callable or timezone-aware datetime)",
+        )
     return _as_utc(value)
 
 
