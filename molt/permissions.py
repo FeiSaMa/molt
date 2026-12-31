@@ -144,6 +144,14 @@ def _safe_text(value, limit: int = MAX_TEXT) -> bool:
     )
 
 
+def _same_actor(approver: str, subject: str) -> bool:
+    """Compare actor ids after trimming outer whitespace and NFKC."""
+    return unicodedata.normalize("NFKC", approver.strip()) == unicodedata.normalize(
+        "NFKC",
+        subject.strip(),
+    )
+
+
 def _require_text(value, label: str, limit: int = MAX_TEXT) -> str:
     if not _safe_text(value, limit):
         raise PermissionInvalid(
@@ -561,7 +569,11 @@ def _validate_record(record) -> dict:
             or decided is None
         ):
             raise PermissionCorrupt("approval decision record is invalid")
-        if approver_id == record["subject_id"]:
+        if (
+            not _safe_text(approver_id)
+            or approver_id != approver_id.strip()
+            or _same_actor(approver_id, record["subject_id"])
+        ):
             raise PermissionCorrupt("approval decision record is invalid")
         if decided >= expires:
             raise PermissionCorrupt("approval decision time is not before expiry")
@@ -569,7 +581,11 @@ def _validate_record(record) -> dict:
         if deny_reason not in DENY_REASONS or decided is None:
             raise PermissionCorrupt("approval decision record is invalid")
         if deny_reason == "reject":
-            if not _safe_text(approver_id) or approver_id == record["subject_id"]:
+            if (
+                not _safe_text(approver_id)
+                or approver_id != approver_id.strip()
+                or _same_actor(approver_id, record["subject_id"])
+            ):
                 raise PermissionCorrupt("approval decision record is invalid")
             if decided >= expires:
                 raise PermissionCorrupt("approval decision time is not before expiry")
@@ -1053,6 +1069,10 @@ class ApprovalStore:
         """
         _normalize_approval_id(approval_id)
         subject = _require_text(subject_id, "subject_id")
+        if subject != subject.strip():
+            raise PermissionInvalid(
+                "subject_id must not have leading or trailing whitespace",
+            )
         session = _require_text(session_id, "session_id")
         normalized_action = _normalize_action(action)
         normalized_resources = _normalize_resource_list(resources, sort=True)
@@ -1158,6 +1178,10 @@ class ApprovalStore:
         """Approve or reject a pending, unexpired approval under one lock."""
         _normalize_approval_id(approval_id)
         approver = _require_text(approver_id, "approver_id")
+        if approver != approver.strip():
+            raise PermissionInvalid(
+                "approver_id must not have leading or trailing whitespace",
+            )
         if not isinstance(decision, str) or decision not in APPROVAL_DECISIONS:
             raise PermissionInvalid("decision must be approve or reject")
         if not _tagged_digest(policy_digest):
@@ -1180,7 +1204,7 @@ class ApprovalStore:
                 raise PermissionConflict(
                     f"approval {approval_id!r} is already terminal",
                 )
-            if approver == record["subject_id"]:
+            if _same_actor(approver, record["subject_id"]):
                 raise PermissionInvalid("approver_id must differ from subject_id")
             expires = _parse_utc_text(record["expires_at"])
             if expires is not None and now_dt >= expires:
