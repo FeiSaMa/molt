@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +30,18 @@ def test_v1_replaced_ask_policy(tmp_path, offline):
 @pytest.mark.parametrize("kind", ["active_snapshot", "snapshot", "content_digest", "checkpoint"])
 def test_v2_snapshot_drift(tmp_path, kind, offline):
     assert matrix.drift(tmp_path / kind, kind, online=True)["zero_writes"]
+
+
+def test_v2_silent_drift(tmp_path, offline):
+    evidence = matrix.drift(tmp_path / "silent", "silent_drift", online=True)
+    assert evidence == dict(outcome="denied", reason="resource_mismatch", detail="source_changed",
+                            zero_writes=True, layer="wiring")
+
+
+def test_v2_rebind(tmp_path):
+    evidence = matrix.drift(tmp_path / "rebind", "rebind")
+    assert evidence["old_result"] == "RunBindingConflict" and evidence["old_zero_writes"]
+    assert evidence["new_result"] == "bound" and evidence["new_run"] != evidence["old_run"]
 
 
 @pytest.mark.parametrize("mode", ["thread", "process"])
@@ -80,6 +94,15 @@ def test_router_matrix_no_sandbox(tmp_path, monkeypatch, capsys):
         status = "SANDBOX_UNAVAILABLE" if i in (5, 8) else "GOVERNANCE_PASS"
         assert rows[f"V{i}"]["status"] == status
     assert rows["V7"]["layer"] == rows["V6"]["layer"] == "offline_preflight"
+    drift = rows["V2"]["evidence"]
+    assert drift["silent_drift"]["detail"] == "source_changed" and drift["silent_drift"]["zero_writes"]
+    assert drift["rebind"]["new_result"] == "bound"
+    resources = rows["V7"]["evidence"]
+    assert resources["traversal"]["outcome"] == "ValueError"
+    assert resources["traversal"]["reason"] == "invalid controlled task"
+    for variant in ("symlink", "hardlink", "extra", "replacement"):
+        assert resources[variant]["outcome"] == "denied"
+        assert resources[variant]["detail"] == (variant if variant.endswith("link") else "source_changed")
 
 
 def test_v5_unknown_never_replayed(tmp_path, offline, monkeypatch):
@@ -110,6 +133,12 @@ def test_v7_resource_mismatch(tmp_path, offline, variant):
     evidence = matrix.negative(tmp_path / variant, variant, online=True)
     assert evidence["zero_writes"]
     assert evidence["reason"] == ("invalid controlled task" if variant == "traversal" else "resource_mismatch")
+    assert evidence["outcome"] == ("ValueError" if variant == "traversal" else "denied")
+    assert evidence["detail"] == {
+        "traversal": None, "symlink": "symlink", "hardlink": "hardlink",
+        "extra": "source_changed", "replacement": "source_changed",
+        "other_read": "action_or_resource_mismatch", "other_write": "action_or_resource_mismatch",
+    }[variant]
 
 
 @pytest.mark.parametrize("change", ["source_tree", "extra_source", "pinned_copy", "work_symlink", "work_root"])
@@ -144,6 +173,8 @@ def test_v7_replacement_at_pin(tmp_path, offline, monkeypatch, change):
     monkeypatch.setattr(wiring, "_pin", replace)
     result = wiring.execute_controlled_task(**case)
     assert (result["status"], result["reason"]) == ("denied", "resource_mismatch")
+    assert result["detail"] == ("work_changed" if writing else
+                                "snapshot_changed" if change == "pinned_copy" else "source_changed")
     matrix.pristine(case, after_injection[0])
     assert outside.read_bytes() == b"synthetic sentinel"
 
@@ -183,8 +214,12 @@ def test_v8_standalone(tmp_path, scenario):
     assert report["status"] == "PASS" and report["harness_evidence"] == "unverified"
     assert report["dispatch_request_id"] == result["receipt"]["dispatch_request_id"]
     assert report["execution_object_digest"] == result["receipt"]["execution_object_digest"]
+    for key in ("adapter_ref", "executor_ref"):
+        assert report[key] == result["receipt"][key]
+    assert report["linked_only"] == ["config_digest", "stderr_digest"] + (
+        ["stdout_digest"] if scenario == "approved_write" else [])
     before = matrix.tree(root)
-    assert independent.verify(root) == report
+    assert independent.verify(root, matrix.ROOT) == report
     assert matrix.tree(root) == before
 
 
@@ -195,6 +230,61 @@ USED = "permission-state/consumptions.jsonl"
 EVENTS = "run-state/dispatch-events.jsonl"
 EVIDENCE = "run-state/execution-evidence.jsonl"
 RECEIPT = "run-state/execution-receipts.jsonl"
+
+
+@pytest.mark.parametrize("kind", ["executor", "adapter"])
+def test_v8_coordinated_artifact_forgery(tmp_path, monkeypatch, kind):
+    alternate = tmp_path / "alternate"
+    shutil.copytree(matrix.ROOT / "adapters/opencode", alternate / "adapters/opencode")
+    (alternate / "molt").mkdir()
+    for name in ("opencode_wiring.py", "os_sandbox.py"):
+        shutil.copyfile(matrix.ROOT / "molt" / name, alternate / "molt" / name)
+    if kind == "adapter":
+        extra = alternate / "adapters/opencode/nested/extra.py"
+        extra.parent.mkdir()
+        extra.write_bytes(b"# synthetic extra module")
+        files = wiring.tree_files(alternate / "adapters/opencode")
+        forged = wiring._digest({path: value for path, value in files.items() if path.endswith(".py")})
+        monkeypatch.setattr(wiring, "adapter_ref", lambda: forged)
+    else:
+        module = alternate / "molt/os_sandbox.py"
+        module.write_bytes(module.read_bytes() + b"\n# synthetic change")
+        monkeypatch.setattr(os_sandbox, "__file__", str(module))
+    # Rebuild the descriptor, approvals, all downstream hashes, anchor and
+    # receipt together. The chain is valid against the substituted source.
+    root = tmp_path / "forged"
+    completed(root)
+    assert independent.verify(root, alternate)["status"] == "PASS"
+    report = independent.verify(root, matrix.ROOT)
+    assert (report["status"], report["failed_check"]) == ("FAIL", "descriptor." + kind)
+
+
+@pytest.mark.parametrize("name", ["workspace", "snapshot", "session-state", "permission-state", "run-state",
+                                  "task.json", "snapshot/input.txt", "observation.json", RECEIPT, ANCHOR])
+def test_v8_loose_copy(tmp_path, name):
+    original = tmp_path / "original"
+    completed(original)
+    root = shutil.copytree(original, tmp_path / "copy")
+    path = root if name == "workspace" else root / name
+    path.chmod(0o755 if path.is_dir() else 0o644)
+    report = independent.verify(root, matrix.ROOT)
+    assert (report["status"], report["failed_check"]) == ("FAIL", name + ".mode")
+
+
+def test_v8_foreign_owner(tmp_path, monkeypatch):
+    root = tmp_path / "foreign"
+    completed(root)
+    uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    report = independent.verify(root, matrix.ROOT)
+    assert (report["status"], report["failed_check"]) == ("FAIL", "workspace.owner")
+
+
+def test_v8_missing_source_fails_closed(tmp_path):
+    root = tmp_path / "missing-source"
+    completed(root)
+    report = independent.verify(root, tmp_path / "absent")
+    assert (report["status"], report["failed_check"]) == ("FAIL", "source.root")
 
 
 @pytest.mark.parametrize("file,key,value,failed", [
@@ -234,6 +324,7 @@ RECEIPT = "run-state/execution-receipts.jsonl"
     (RECEIPT, "exit_code", False, "receipt.exit_code"),
     (RECEIPT, "status", "unknown", "receipt.status"),
     (RECEIPT, "adapter_ref", BAD, "receipt.adapter_ref"),
+    (RECEIPT, "executor_ref", BAD, "receipt.executor_ref"),
     (RECEIPT, "execution_object_digest", BAD, "receipt.execution_object_digest"),
     (RECEIPT, "dispatch_request_id", "dreq-" + "0" * 64, "receipt.dispatch_request_id"),
 ])
@@ -249,7 +340,7 @@ def test_v8_rewritten_evidence(tmp_path, file, key, value, failed):
         target = target[parent]
     target[last] = value
     path.write_bytes(b"".join(lines[:-1]) + canonical_json_bytes(row) + (bytes([10]) if file.endswith("jsonl") else b""))
-    report = independent.verify(root)
+    report = independent.verify(root, matrix.ROOT)
     assert (report["status"], report["failed_check"]) == ("FAIL", failed)
 
 
@@ -270,7 +361,8 @@ def test_v8_missing_or_truncated(tmp_path, file, damage, failed):
     else:
         path.write_bytes({"tail": raw.splitlines(keepends=True)[0], "partial": raw[:-4],
                           "empty": b"", "duplicate": raw * 2}[damage])
-    process = subprocess.run([sys.executable, "-I", "-S", "-B", independent.__file__, root],
+    process = subprocess.run([sys.executable, "-I", "-S", "-B", independent.__file__,
+                              "--source-root", matrix.ROOT, root],
                              cwd=tmp_path, capture_output=True, timeout=15)
     assert process.returncode == 1
     report = json.loads(process.stdout)
@@ -287,7 +379,7 @@ def test_v8_reanchored_consumption_still_bound_by_receipt(tmp_path):
     anchor = json.loads((root / ANCHOR).read_bytes())
     anchor["last_record_digest"] = hashlib.sha256(raw).hexdigest()
     (root / ANCHOR).write_bytes(canonical_json_bytes(anchor))
-    assert independent.verify(root)["failed_check"] == "receipt.evidence_refs"
+    assert independent.verify(root, matrix.ROOT)["failed_check"] == "receipt.evidence_refs"
 
 
 def test_v8_matching_forged_execution_digests(tmp_path):
@@ -309,7 +401,7 @@ def test_v8_matching_forged_execution_digests(tmp_path):
     (root / ANCHOR).write_bytes(canonical_json_bytes(anchor))
     receipt["evidence_refs"][1] = "sha256:" + anchor["last_record_digest"]
     (root / RECEIPT).write_bytes(canonical_json_bytes(receipt) + b"\n")
-    report = independent.verify(root)
+    report = independent.verify(root, matrix.ROOT)
     assert (report["status"], report["failed_check"]) == ("FAIL", "requested.execution_object_digest")
 
 

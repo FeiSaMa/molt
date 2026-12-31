@@ -14,7 +14,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
-| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 merged (`e01efbe`); M5-S3 S3a merged (`19c28c7`) and accepted/closed; M5-S3 overall PARTIAL; S3b CLOSED (`4050b4b`), S3c merged (`0e18434`). [S3d local implementation](../docs/operations/s3d-acceptance.md) IN PROGRESS, unmerged. ThinkPad rerun and M5-S3 acceptance pending. M4 remaining tracked in parallel | 2026-12-31 |
+| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 merged (`e01efbe`); M5-S3 S3a merged (`19c28c7`) and accepted/closed; M5-S3 overall PARTIAL; S3b CLOSED (`4050b4b`), S3c merged (`0e18434`). [S3d local implementation](../docs/operations/s3d-acceptance.md) IN PROGRESS, unmerged. ThinkPad passed V1–V8 before the Critic fixes. PR #184 and M5-S3 acceptance remain pending. M4 remaining tracked in parallel | 2026-12-31 |
 
 ## Top blockers
 
@@ -100,4 +100,4 @@ No row on this page is `INDEPENDENTLY_VERIFIED`. Tiers used elsewhere in this tr
 
 2026-12-31 — M5-S3c PR #183 squash-merged as `0e18434` (CI 12/12) → S3c merged; M5-S3 remains PARTIAL. Maintainer FeiSaMa one-shot authorized S3d acceptance matrix V1–V8 and filed [ADR-0044](../docs/decisions/0044-m5-s3d-acceptance.md) Accepted (V8 independent receipt recomputation must not merely re-call the implementation; no real model calls / production fault injection / external side effects / frozen-contract changes / large modules).
 
-2026-12-31 — [M5-S3d local implementation](../docs/operations/s3d-acceptance.md) IN PROGRESS on `work/m5-s3d-acceptance`, unmerged. Router verified the synthetic governance paths. V5 and V8 reported `SANDBOX_UNAVAILABLE`. The ThinkPad no-model rerun and M5-S3 overall acceptance are pending. M5-S3 remains PARTIAL.
+2026-12-31 — [M5-S3d local implementation](../docs/operations/s3d-acceptance.md) IN PROGRESS on `work/m5-s3d-acceptance`, unmerged. Router verified the synthetic governance paths. V5 and V8 reported `SANDBOX_UNAVAILABLE`. ThinkPad passed the no-model matrix before the Critic fixes (8/8, exit 0). PR #184 and M5-S3 acceptance remain pending. M5-S3 remains PARTIAL.

@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa 2026-12-31 一次性授权 S3d 完整验收矩阵；启动条件 main `0e18434` push CI 实际通过） |
+| 状态 | Accepted（维护者 FeiSaMa 2026-12-31 一次性授权 S3d 完整验收矩阵；启动条件 main `0e18434` push CI 实际通过）。S3d IN PROGRESS（PR #184，未合并） |
 | 日期 | 2026-12-31 |
 | 基线 | `0e18434`（`main`，S3c 合并后；分支 `work/m5-s3d-acceptance`） |
 | 关联 | [ADR-0041](0041-m5-s3-runtime-enforcement.md) D6（组合行为验收七个场景）、[ADR-0042](0042-m5-s3b-consumption-isolation.md)、[ADR-0043](0043-m5-s3c-opencode-wiring.md) |
@@ -34,6 +34,18 @@ S3a（离线门禁 `19c28c7`）、S3b（消费与合成隔离 `4050b4b`）、S3c
 `session-bindings.jsonl` 等）重新计算 canonical 摘要与关联（`approval/2 execution_object_digest`
 ↔ `consumption/2` ↔ `intent/dispatch_request_id` ↔ 终态 ↔ 回执 ↔ `sandbox_receipt_ref`/证据材料），
 并覆盖篡改/缺失负例。
+
+### V8 验收限制
+
+[独立验证器](../operations/s3d-acceptance.md)要求调用方提供匹配执行版本的受信 `--source-root`。
+用独立 canonical 实现重算 Adapter 与 Executor 的源码映射摘要，分别核对描述符和回执。验证器核查证据目录、文件的属主与权限。
+即使描述符、回执、关联链和锚点被联动改写，制品摘要与受信源码不符仍须失败。源码本身的可信性和实际执行真实性不由本地链证明。
+
+从固定任务复算 `argv_digest`，从读任务输入复算 `stdout_digest`，从流摘要复算 `output_digest`，从沙箱回执字段复算 `sandbox_receipt_ref`。
+以下字段只核对格式和关联，报告列为 `linked_only`。
+
+- `config_digest` 缺少原始临时挂载绝对路径及宿主机相关的 bwrap 选项。
+- 两种任务的 `stderr_digest` 和写任务的 `stdout_digest` 缺少原始流字节。写入文件的内容与 CLI 响应是不同材料。
 
 ## 一次性授权范围（维护者 FeiSaMa 2026-12-31）
 

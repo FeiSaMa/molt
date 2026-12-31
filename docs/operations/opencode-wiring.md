@@ -1,6 +1,6 @@
 # OpenCode 单一 Adapter 接线与无模型矩阵
 
-[ADR-0043 D2、D3、D6、D7](../decisions/0043-m5-s3c-opencode-wiring.md) 第 2、3 步已本地实现，PR #183 **IN PROGRESS**，待 Critic 修复复核、ThinkPad 复验与合并。真实模型调用、外部副作用未授权。S3d 未启动。当前仅面向源码工作树内的合成验收。独立发行包不含可选的 `adapters/opencode` 源码树，缺失时拒绝派发。
+依据 [ADR-0043 D2、D3、D6、D7](../decisions/0043-m5-s3c-opencode-wiring.md) 实现无模型接线。S3c 已合并 `0e18434`（PR #183），ThinkPad 四步验收已完成。S3d 已授权（ADR-0044 Accepted），IN PROGRESS（PR #184，未合并）。真实模型调用与外部副作用仍未授权。当前仅面向源码工作树内的合成验收。独立发行包不含可选的 `adapters/opencode` 源码树，缺失时拒绝派发。
 
 ## 当前证据与复跑
 
@@ -8,12 +8,12 @@
 
 | 场景 | 预期 | Router 脚本实跑 | ThinkPad 真实验收 |
 |---|---|---|---|
-| read_snapshot_digest | PASS | SANDBOX_UNAVAILABLE（预检先于门禁），读取未验证 | 待跑 |
-| unauthorized_read | DENIED | SANDBOX_UNAVAILABLE（预检先于门禁，未进入治理层） | 待跑 |
-| approved_write | PASS | SANDBOX_UNAVAILABLE（预检先于门禁），写入未验证 | 待跑 |
-| interrupt | UNKNOWN | SANDBOX_UNAVAILABLE（预检先于门禁），中断未验证 | 待跑 |
+| read_snapshot_digest | PASS | SANDBOX_UNAVAILABLE（预检先于门禁），读取未验证 | PASS |
+| unauthorized_read | DENIED | SANDBOX_UNAVAILABLE（预检先于门禁，未进入治理层） | DENIED |
+| approved_write | PASS | SANDBOX_UNAVAILABLE（预检先于门禁），写入未验证 | PASS |
+| interrupt | UNKNOWN | SANDBOX_UNAVAILABLE（预检先于门禁），中断未验证 | UNKNOWN |
 
-Router 四项均在门禁前停止。治理层 DENIED 在 Router 仅由模拟预检通过的合成单测覆盖。真实治理层 DENIED 与 OS 沙箱边界拒绝在 ThinkPad 分别复验。Router 的 bwrap 0.13.1 自检返回 `backend_setup_failed`。不得放宽宿主安全配置。ThinkPad 上用非 root 账户、系统 `/usr/bin/opencode` 2.6.7、bwrap 0.13.1 和 Python 3.11+ 从工作树执行。脚本只依赖标准库及本树源码。
+Router 四项均在门禁前停止。治理层 DENIED 在 Router 仅由模拟预检通过的合成单测覆盖。真实治理层 DENIED 与 OS 沙箱边界拒绝已在 ThinkPad 分别复验。Router 的 bwrap 0.13.1 自检返回 `backend_setup_failed`。不得放宽宿主安全配置。ThinkPad 上用非 root 账户、系统 `/usr/bin/opencode` 2.6.7、bwrap 0.13.1 和 Python 3.11+ 从工作树执行。脚本只依赖标准库及本树源码。
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/s3c_no_model_acceptance.py --workspace /tmp
@@ -25,7 +25,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/s3c_no_model_acceptance.py --workspace
 
 ## 接口与任务
 
-`molt.opencode_wiring.execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root, timeout_seconds=10) -> dict`。工作区和 Snapshot 导出使用绝对路径。可信调用方提供原 S3a 请求、可信控制入口时间（`now` 真实执行路径须为零参 callable 时钟：gate 前采样一次，S3b coordinator 取得排他锁后以及 Intent 后分别重新采样，二次采样值同时写 `consumed_at`；固定带时区 datetime 仅限确定性测试）和独占、无凭据的导出。超时以秒计，须大于 0 且不超过 60。只允许下表精确字段。未知字段、额外内容、路径穿越、任意命令和环境参数均拒绝。
+`molt.opencode_wiring.execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root, timeout_seconds=10) -> dict`。工作区和 Snapshot 导出使用绝对路径。可信调用方提供原 S3a 请求、可信控制入口时间（`now` 真实执行路径须为零参 callable 时钟：gate 前采样一次，S3b coordinator 取得排他锁后以及 Intent 后分别重新采样，二次采样值同时写 `consumed_at`；固定带时区 datetime 仅限确定性测试）和独占、无凭据的导出。超时以秒计，须大于 0 且不超过 60。只允许下表精确字段。未知字段、额外内容、路径穿越、任意命令和环境参数均拒绝。路径穿越在任务校验时抛出 `ValueError("invalid controlled task")`。合法任务与授权资源不一致或导出复核失败时返回 `denied / resource_mismatch`，`detail` 给出失配原因，见 [S3d V7](s3d-acceptance.md)。
 
 | task 示例 | 必须匹配的单项授权 | 实际动作 |
 |---|---|---|

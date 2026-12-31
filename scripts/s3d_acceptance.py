@@ -11,6 +11,7 @@ import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,8 +20,9 @@ sys.path.insert(0, str(ROOT))
 from molt import authorization_gate, consumption, os_sandbox, permissions, run_intent  # noqa: E402
 from molt import opencode_wiring as wiring  # noqa: E402
 from molt.core.hash import canonical_json_bytes, content_hash  # noqa: E402
-from molt.isolated_executor import compute_snapshot_tree_digest  # noqa: E402
-from scripts.s3c_no_model_acceptance import SCOPE, classify, prepare_case  # noqa: E402
+from molt.isolated_executor import ResourceMismatch, compute_snapshot_tree_digest  # noqa: E402
+from molt.run_binding import RunBindingConflict, RunBindingStore  # noqa: E402
+from scripts.s3c_no_model_acceptance import SCOPE, classify, prepare_case, write_private  # noqa: E402
 
 READ = "read_snapshot_digest"
 CAPABILITIES = ("query_by_request_id", "idempotent_replay", "confirm_not_dispatched", "cancel")
@@ -65,11 +67,38 @@ def pristine(case, before):
     require(tree(root) == before, "workspace changed")
 
 
+def rebind(case):
+    root = case["workspace"]
+    old = case["gate_request"]["run_id"]
+    store = RunBindingStore(root, scope=SCOPE, provenance="synthetic")
+    original = store.get(old)
+    (case["snapshot_root"] / "input.txt").write_bytes(b"New synthetic snapshot\n")
+    content = compute_snapshot_tree_digest(case["snapshot_root"])
+    updated = dict(snapshot="sha256:" + content_hash({"synthetic": content}), content_digest=content, generation=2)
+    before = tree(root)
+    try:
+        store.bind(old, **updated)
+    except RunBindingConflict:
+        pristine(case, before)
+    else:
+        raise Mismatch("old run rebound")
+    new = f"run-{uuid4()}"
+    binding = store.bind(new, **updated)
+    require(store.get(old) == original and store.get(new) == binding
+            and all(binding[k] == v for k, v in updated.items()), "new run binding")
+    return dict(layer="run_binding", old_run=old, old_result="RunBindingConflict", old_zero_writes=True,
+                new_run=new, new_result="bound", snapshot=binding["snapshot"])
+
+
 def drift(root, variant, *, online=False):
+    if variant == "silent_drift":
+        return negative(root, variant, online=online)
     case = prepare_case(root, READ)
     initial = gate(case)
     require(initial["allowed"], "baseline denied")
     req = case["gate_request"]
+    if variant == "rebind":
+        return rebind(case)
     if variant == "policy":
         req["rules"][0]["id"] = "replacement-ask"
         body = {k: req[k] for k in ("subject_id", "session_id", "action", "resources", "run_ref")}
@@ -105,7 +134,8 @@ def drift(root, variant, *, online=False):
         result = wiring.execute_controlled_task(**case)
         require(result["status"] == "denied" and result["reason"] == reason, "wiring drift check")
     pristine(case, before)
-    return dict(reason=reason, zero_writes=True, original_policy=initial["policy_digest"],
+    return dict(reason=reason, zero_writes=True, layer="wiring" if online else "gate_and_coordinator",
+                original_policy=initial["policy_digest"],
                 current_policy=permissions.policy_digest(req["rules"]), snapshot_material=req["snapshot_material"])
 
 
@@ -251,6 +281,8 @@ def negative(root, variant, *, online=False):
     source = case["snapshot_root"]
     task = case["task"]
     reason = "resource_mismatch"
+    detail = None
+    outcome = "denied"
     if variant in CAPABILITIES:
         case["task"] = task = {"type": variant}
         reason = "capability_unverified"
@@ -265,43 +297,63 @@ def negative(root, variant, *, online=False):
         os.link(source / "input.txt", source / "alias")
     elif variant == "extra":
         (source / "opencode.json").write_text("{}")
+    elif variant == "silent_drift":
+        request = canonical_json_bytes(case["gate_request"])
+        (source / "input.txt").write_bytes(b"Silent synthetic change\n")
     elif variant == "replacement":
         source = root / "replacement"
         source.mkdir(mode=0o700)
         (source / "input.txt").write_bytes(b"synthetic replacement")
         case["snapshot_root"] = source
     before = tree(root)
+    if variant == "silent_drift":
+        require(compute_snapshot_tree_digest(source) != decision["content_digest"], "unchanged tree")
+        require(gate(case) == decision and canonical_json_bytes(case["gate_request"]) == request,
+                "gate or request changed on unreported drift")
     try:
         if online:
             result = wiring.execute_controlled_task(**case)
             require(result["status"] == "denied", "not denied")
             actual = result["reason"]
+            detail = result.get("detail")
         else:
             _, actual = wiring._preflight_task(decision, task, case["timeout_seconds"])
-            if not actual and variant in ("extra", "replacement", "hardlink", "symlink"):
+            if actual == "resource_mismatch":
+                detail = "action_or_resource_mismatch"
+            if not actual:
                 with tempfile.TemporaryDirectory(dir=root.parent) as temp:
                     work = Path(temp) / "work"
                     work.mkdir(mode=0o700)
                     try:
                         wiring._checked_pin(source, Path(temp) / "pin", work, task, decision["content_digest"])
-                    except ValueError:
+                    except ResourceMismatch as exc:
                         actual = "resource_mismatch"
+                        detail = exc.evidence["reason"]
     except ValueError as exc:
         if variant != "traversal" or str(exc) != reason:
             raise
         actual = str(exc)
+        outcome = "ValueError"
     require(actual == reason, "wrong denial")
+    if variant == "traversal":
+        require(outcome == "ValueError", "expected invalid task shape")
+    if reason == "resource_mismatch":
+        expected = {"other_read": "action_or_resource_mismatch", "other_write": "action_or_resource_mismatch",
+                    "symlink": "symlink", "hardlink": "hardlink"}.get(variant, "source_changed")
+        require(detail == expected, "wrong resource mismatch detail")
     pristine(case, before)
-    return dict(reason=actual, zero_writes=True, layer="wiring" if online else "offline_preflight")
+    return dict(outcome=outcome, reason=actual, detail=detail, zero_writes=True,
+                layer="wiring" if online else "offline_preflight")
 
 
 def preserve_observation(root, result):
     observation = {k: v for k, v in result.items() if k not in ("receipt", "verification", "recovery", "auto_execute")}
-    (root / "observation.json").write_bytes(canonical_json_bytes(observation))
+    write_private(root / "observation.json", canonical_json_bytes(observation))
 
 
 def independent(root):
-    command = [sys.executable, "-I", "-S", "-B", str(ROOT / "scripts/s3d_independent_verify.py"), str(root)]
+    command = [sys.executable, "-I", "-S", "-B", str(ROOT / "scripts/s3d_independent_verify.py"),
+               "--source-root", str(ROOT), str(root)]
     completed = subprocess.run(command, capture_output=True, timeout=30, cwd=root)
     (root / "verification.json").write_bytes(completed.stdout)
     result = json.loads(completed.stdout)
@@ -325,12 +377,13 @@ def harness(root, scenario):
 RESOURCES = ("other_read", "other_write", "traversal", "symlink", "hardlink", "extra", "replacement")
 MATRIX = {
     "V1": ("approval_policy_mismatch", drift, ("policy",)),
-    "V2": ("snapshot drift denied", drift, ("active_snapshot", "checkpoint", "snapshot", "content_digest")),
+    "V2": ("reject drift and bind changed snapshot only to a new run", drift,
+           ("active_snapshot", "checkpoint", "snapshot", "content_digest", "silent_drift", "rebind")),
     "V3": ("one consumption and one synthetic effect per race", race, ("thread", "process")),
     "V4": ("read-only recovery, no replay or release", crash, WINDOWS),
     "V5": ("real OpenCode interruption, unknown without replay", harness, ("interrupt",)),
     "V6": ("capability_unverified", negative, CAPABILITIES),
-    "V7": ("resource violations denied before consumption", negative, RESOURCES),
+    "V7": ("traversal raises ValueError, resource mismatch denied before consumption", negative, RESOURCES),
     "V8": ("real OpenCode completed, independent PASS", harness, (READ, "approved_write")),
 }
 
@@ -347,6 +400,8 @@ def matrix(root):
         layer = "opencode" if run is harness else "coordinator"
         if run in (negative, drift):
             layer = "wiring" if ready else ("offline_preflight" if run is negative else "gate_and_coordinator")
+        if name == "V2":
+            layer = "per_variant"
         row = dict(scenario=name, expected=expected, evidence=evidence, layer=layer,
                    status="PASS" if run is harness else "GOVERNANCE_PASS")
         rows.append(row)

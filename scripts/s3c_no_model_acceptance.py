@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from datetime import UTC, datetime
@@ -36,15 +37,20 @@ SCENARIOS = {
 }
 
 
+def write_private(path, data):
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as file:
+        file.write(data)
+
+
 def prepare_case(workspace, scenario, *, approve=True):
     """Only for fresh synthetic fixtures. No caller-provided rules or approval material."""
     workspace.mkdir(mode=0o700)
     task = SCENARIOS[scenario][1].copy()
-    (workspace / "task.json").write_bytes(canonical_json_bytes(task))
+    write_private(workspace / "task.json", canonical_json_bytes(task))
     source = workspace / "snapshot"
     source.mkdir(mode=0o700)
     if task["type"] == "read_snapshot_digest":
-        (source / "input.txt").write_bytes(b"Molt S3c synthetic input\n")
+        write_private(source / "input.txt", b"Molt S3c synthetic input\n")
     content = compute_snapshot_tree_digest(source)
     snapshot = "sha256:" + content_hash({"synthetic": content})
     sessions = SessionStore(workspace, provenance="synthetic")

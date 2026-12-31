@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import stat
 from datetime import datetime, timedelta
@@ -29,6 +30,19 @@ def line_ref(row):
     return "sha256:" + sha(canonical(row) + b"\n")
 
 
+def adapter_files(directory, prefix=""):
+    # Walk explicitly so unreadable directories cannot silently drop inputs.
+    for path in directory.iterdir():
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            if path.name not in {"__pycache__", ".pytest_cache", ".ruff_cache"}:
+                yield from adapter_files(path, prefix + path.name + "/")
+        elif not stat.S_ISREG(mode):
+            raise ValueError("unexpected adapter entry")
+        elif path.name.endswith(".py"):
+            yield prefix + path.name, sha(path.read_bytes())
+
+
 def instant(value):
     when = datetime.fromisoformat(value)
     if when.utcoffset() != timedelta(0):
@@ -37,8 +51,9 @@ def instant(value):
 
 
 class Audit:
-    def __init__(self, root):
+    def __init__(self, root, source_root):
         self.root = Path(root)
+        self.source_root = Path(source_root)
         self.checks = []
         self.current = "workspace"
 
@@ -62,11 +77,34 @@ class Audit:
             instant(row["created_at"])
         self.check(name + ".fields", set(row) == keys)
 
-    def read(self, name):
+    def artifacts(self):
+        adapter = self.source_root / "adapters/opencode"
+        executor = self.source_root / "molt"
+        for directory in (self.source_root, adapter.parent, adapter, executor):
+            self.current = "source.root" if directory == self.source_root else "source." + directory.name
+            self.check(self.current, stat.S_ISDIR(directory.lstat().st_mode))
+        self.current = "source.adapter"
+        files = dict(adapter_files(adapter))
+        self.check(self.current, "transport.py" in files)
+        modules = {}
+        for name in ("opencode_wiring.py", "os_sandbox.py"):
+            self.current = "source." + name
+            path = executor / name
+            self.check(self.current, stat.S_ISREG(path.lstat().st_mode))
+            modules[name] = sha(path.read_bytes())
+        return digest(files), digest(modules)
+
+    def private(self, name, path, mode):
         self.current = name
-        path = self.root / name
         info = path.lstat()
-        self.check(name + ".file", not path.parent.is_symlink() and stat.S_ISREG(info.st_mode)
+        self.check(name + ".owner", info.st_uid == os.getuid())
+        self.check(name + ".mode", stat.S_IMODE(info.st_mode) == mode)
+        return info
+
+    def read(self, name):
+        path = self.root / name
+        info = self.private(name, path, 0o600)
+        self.check(name + ".file", stat.S_ISREG(info.st_mode)
                    and info.st_nlink == 1 and info.st_size <= 1024 * 1024)
         return path.read_bytes()
 
@@ -91,14 +129,17 @@ class Audit:
         return rows
 
     def run(self):
-        self.check("workspace.directory", stat.S_ISDIR(self.root.lstat().st_mode))
+        for name in ("workspace", "session-state", "permission-state", "run-state", "snapshot"):
+            path = self.root if name == "workspace" else self.root / name
+            info = self.private(name, path, 0o700)
+            self.check(name + ".directory", stat.S_ISDIR(info.st_mode))
+        adapter_ref, executor_ref = self.artifacts()
         task = self.decode("task", self.read("task.json"))
         write = task == {"type": "approved_write", "path": "approved.txt"}
         self.check("task.controlled", write or task == {"type": "read_snapshot_digest", "path": "input.txt"})
         self.current = "snapshot"
         source = self.root / "snapshot"
-        self.check("snapshot.entries", not source.is_symlink() and
-                   sorted(p.name for p in source.iterdir()) == ([] if write else ["input.txt"]))
+        self.check("snapshot.entries", sorted(p.name for p in source.iterdir()) == ([] if write else ["input.txt"]))
         data = b"molt-s3c-synthetic" if write else self.read("snapshot/input.txt")
         if not write:
             self.check("snapshot.input", data == b"Molt S3c synthetic input\n")
@@ -128,12 +169,9 @@ class Audit:
         self.record("descriptor", descriptor, **bound, binding_seq=1, generation=1, kind="descriptor",
                     provenance="synthetic", model=None, provider=None,
                     executor=dict(identity="molt.opencode-sandbox", version="1",
-                                  artifact_digest=descriptor["executor"]["artifact_digest"]),
-                    adapter=dict(revision="s3c-standalone-1", artifact_digest=descriptor["adapter"]["artifact_digest"]),
+                                  artifact_digest=executor_ref),
+                    adapter=dict(revision="s3c-standalone-1", artifact_digest=adapter_ref),
                     config_ref=dict(kind="local_file", source="task.json", content_digest=digest(task)))
-        self.current = "descriptor.artifacts"
-        for key in ("executor", "adapter"):
-            self.check(key + ".artifact_digest", re.fullmatch("sha256:[0-9a-f]{64}", descriptor[key]["artifact_digest"]))
         fixed = dict(**bound, descriptor_record_digest=line_ref(descriptor))
         self.record("session-binding", link, **fixed, event="bound", provenance="synthetic",
                     session_id=sid, checkpoint_id=checkpoint["checkpoint_id"])
@@ -206,11 +244,13 @@ class Audit:
         self.record("evidence", evidence, sandbox_receipt=sandbox, dispatch_request_id=dispatch, observation_digest=digest(observation))
         self.record("receipt", receipt, **auth, run_id=run, session_id=sid, provenance="synthetic",
                     snapshot_id=snapshot, content_digest=content, descriptor_digest=line_ref(descriptor),
-                    adapter_ref=descriptor["adapter"]["artifact_digest"], executor_ref=descriptor["executor"]["artifact_digest"],
+                    adapter_ref=adapter_ref, executor_ref=executor_ref,
                     sandbox_receipt_ref=ref, status="completed", started_at=sandbox["started_at"],
                     finished_at=sandbox["finished_at"], exit_code=0, output_digest=digest(streams),
                     evidence_refs=[line_ref(intent), line_ref(consumed), digest(task), digest(observation)])
         return dict(dispatch_request_id=dispatch, harness_evidence=harness, execution_object_digest=execution,
+                    adapter_ref=adapter_ref, executor_ref=executor_ref,
+                    linked_only=["config_digest", "stderr_digest"] + (["stdout_digest"] if write else []),
                     sandbox_receipt_ref=ref, consumption_record_digest=line_ref(consumed))
 
     def verify_observation(self, task, write, data, sandbox):
@@ -249,8 +289,8 @@ class Audit:
         return ref, streams, observation
 
 
-def verify(workspace):
-    audit = Audit(workspace)
+def verify(workspace, source_root):
+    audit = Audit(workspace, source_root)
     try:
         result = audit.run()
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
@@ -261,7 +301,9 @@ def verify(workspace):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path, help="individual evidence workspace containing observation.json")
-    report = verify(parser.parse_args().workspace)
+    parser.add_argument("--source-root", required=True, type=Path, help="trusted source tree for this run")
+    args = parser.parse_args()
+    report = verify(args.workspace, args.source_root)
     print(json.dumps(report, indent=2))
     return int(report["status"] != "PASS")
 

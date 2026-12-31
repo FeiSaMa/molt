@@ -84,11 +84,24 @@ def _read_file(directory: Path, name: str) -> bytes:
         return data
 
 
+def _require_tree(path, expected, reason):
+    try:
+        actual = compute_snapshot_tree_digest(path)
+    except ResourceMismatch as exc:
+        detail = exc.evidence.get("reason", reason)
+        if detail == "snapshot_non_regular" and exc.evidence.get("mode") == stat.S_IFLNK:
+            detail = "symlink"
+        elif detail == "snapshot_hardlink":
+            detail = "hardlink"
+        raise ResourceMismatch({"reason": detail}) from exc
+    if actual != expected:
+        raise ResourceMismatch({"reason": reason})
+
+
 def _pin(source, snapshot, task, expected):
     # Restrict the entire mounted tree, including possible project config and
     # plugin discovery. Never bind a mutable caller path into the sandbox.
-    if compute_snapshot_tree_digest(source) != expected:
-        raise ValueError("snapshot mismatch")
+    _require_tree(source, expected, "source_changed")
     snapshot.mkdir(mode=0o700)
     data = b""
     if task["type"] == "read_snapshot_digest":
@@ -99,8 +112,7 @@ def _pin(source, snapshot, task, expected):
         target = snapshot / task["path"]
         target.write_bytes(data)
         target.chmod(0o400)
-    if compute_snapshot_tree_digest(snapshot) != expected:
-        raise ValueError("snapshot must contain only the authorized input")
+    _require_tree(snapshot, expected, "snapshot_changed")
     return data
 
 
@@ -273,13 +285,15 @@ def _checked_pin(source, snapshot, work, task, expected):
     data = _pin(source, snapshot, task, expected)
     # Reject drift during export before spending the approval. Dispatch still
     # uses only the private copy, never the mutable source path.
+    if not os.path.samestat(original, source.lstat()):
+        raise ResourceMismatch({"reason": "source_changed"})
+    _require_tree(source, expected, "source_changed")
+    _require_tree(snapshot, expected, "snapshot_changed")
     current_work = work.lstat()
-    if (not os.path.samestat(original, source.lstat())
-            or not os.path.samestat(original_work, current_work)
+    if (not os.path.samestat(original_work, current_work)
             or not stat.S_ISDIR(current_work.st_mode) or stat.S_IMODE(current_work.st_mode) != 0o700
-            or compute_snapshot_tree_digest(source) != expected
-            or compute_snapshot_tree_digest(snapshot) != expected or os.listdir(work)):
-        raise ValueError("resource changed during export")
+            or os.listdir(work)):
+        raise ResourceMismatch({"reason": "work_changed"})
     return data
 
 
@@ -321,6 +335,8 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
     if not decision["allowed"]:
         return _denied(decision["reason"])
     argv, reason = _preflight_task(decision, task, timeout_seconds)
+    if reason == "resource_mismatch":
+        return dict(_denied(reason), detail="action_or_resource_mismatch")
     if reason:
         return _denied(reason)
     inputs = descriptor_inputs(task)
@@ -335,8 +351,10 @@ def execute_controlled_task(workspace, gate_request, task, *, now, snapshot_root
         work.mkdir(mode=0o700)
         try:
             data = _checked_pin(Path(snapshot_root), snapshot, work, task, decision["content_digest"])
-        except (ResourceMismatch, ValueError, OSError, os_sandbox.SandboxUnavailable):
-            return _denied("resource_mismatch")
+        except ResourceMismatch as exc:
+            return dict(_denied("resource_mismatch"), detail=exc.evidence.get("reason", "pin_failed"))
+        except (ValueError, OSError, os_sandbox.SandboxUnavailable):
+            return dict(_denied("resource_mismatch"), detail="pin_failed")
         coordinator = consumption.AuthorizationCoordinator(workspace, provenance=descriptor["provenance"])
         try:
             auth = coordinator.authorize_and_begin(request, now=now)
