@@ -1,8 +1,11 @@
 """Synthetic ledger tests and separately gated real OpenCode/bwrap cases."""
 
+import fcntl
 import json
 import os
 import re
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -198,6 +201,67 @@ def test_coordinator_samples_trusted_clock_after_lock(tmp_path):
     assert _tree_snapshot(case["workspace"]) == before
     assert not consumption.inspect_ledger(case["workspace"])["records"]
     assert not run_intent.DispatchIntentStore(case["workspace"], scope=SCOPE).list_intents()
+
+
+def test_lock_wait_expiry_is_resampled_after_lock(tmp_path):
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    approval_id = case["gate_request"]["approval_id"]
+    expires = datetime.fromisoformat(
+        permissions.ApprovalStore(case["workspace"]).get(approval_id)["expires_at"],
+    )
+    ledger = case["workspace"] / "permission-state" / "consumptions.jsonl"
+    lock_fd = os.open(ledger, os.O_RDWR)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    released = threading.Event()
+    samples: list[bool] = []
+
+    def clock():
+        # Only a sample taken while holding the lock (after the waiter is
+        # released) observes the expired time.
+        samples.append(released.is_set())
+        if released.is_set():
+            return expires + timedelta(seconds=1)
+        return expires - timedelta(seconds=1)
+
+    def release_after_wait():
+        time.sleep(0.3)
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        released.set()
+
+    thread = threading.Thread(target=release_after_wait)
+    thread.start()
+    before = _tree_snapshot(case["workspace"])
+    try:
+        coordinator = consumption.AuthorizationCoordinator(
+            case["workspace"], provenance="synthetic",
+        )
+        with pytest.raises(consumption.ConsumptionDenied) as excinfo:
+            coordinator.authorize_and_begin(case["gate_request"], now=clock)
+        assert excinfo.value.reason == "approval_expired"
+    finally:
+        thread.join()
+        os.close(lock_fd)
+    assert samples == [True]
+    assert _tree_snapshot(case["workspace"]) == before
+    assert not consumption.inspect_ledger(case["workspace"])["records"]
+    assert not run_intent.DispatchIntentStore(case["workspace"], scope=SCOPE).list_intents()
+
+
+def test_consumption_at_exact_expires_at_is_rejected(tmp_path):
+    case = prepare_case(tmp_path / "ws", "read_snapshot_digest")
+    approval_id = case["gate_request"]["approval_id"]
+    expires = datetime.fromisoformat(
+        permissions.ApprovalStore(case["workspace"]).get(approval_id)["expires_at"],
+    )
+    times = iter([expires - timedelta(seconds=1), expires])  # gate ok, consume at boundary
+    case["now"] = lambda: next(times)
+    before = _tree_snapshot(case["workspace"])
+    result = wiring.execute_controlled_task(**case)
+    assert (result["status"], result["reason"]) == ("denied", "approval_expired")
+    assert _tree_snapshot(case["workspace"]) == before
+    assert not consumption.inspect_ledger(case["workspace"])["records"]
+    assert not run_intent.DispatchIntentStore(case["workspace"], scope=SCOPE).list_intents()
+    assert not execution_receipt.list_receipts(case["workspace"])
 
 
 def synthetic_completed(monkeypatch, case):
