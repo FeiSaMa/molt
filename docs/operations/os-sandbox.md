@@ -1,7 +1,7 @@
 # OS 隔离与能力探测（M5-S3c 第 1 步）
 
 [ADR-0043 D1](../decisions/0043-m5-s3c-opencode-wiring.md) 的本地基础模块为
-`molt/os_sandbox.py`。当前 IN PROGRESS。模块不签发授权、不消费审批、不接入 OpenCode。
+`molt/os_sandbox.py`。S3c 已合并 `0e18434`，ThinkPad 真实 bwrap 验收已完成（真实模型调用/外部副作用未授权；S3d IN PROGRESS）。模块不签发授权、不消费审批、不接入 OpenCode。
 [OpenCode 接线](opencode-wiring.md) 在门禁前调用能力预检，通过 S3a Gate 和 S3b Coordinator 后复探并执行。治理层拒绝和 OS 层拒绝分别验收。
 
 ## 能力探测

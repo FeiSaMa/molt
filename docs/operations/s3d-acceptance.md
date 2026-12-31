@@ -7,7 +7,8 @@
 
 [测试](../../tests/test_s3d_acceptance.py)与[矩阵脚本](../../scripts/s3d_acceptance.py)使用独立的合成工作区。七文件指 `test_s3d_acceptance`、`test_opencode_wiring`、`test_consumption`、`test_authorization_gate`、`test_execution_receipt`、`test_permissions`、`test_session_run`。以下区分 DSH 复核修复前后的版本。
 
-- **ThinkPad（修复前）**　七文件 `308 passed, 0 skipped`。真实 bwrap + OpenCode 无模型矩阵退出 0，8 项全部符合预期，含 V5 中断与 V8 读写。外部证据位于 `~/.local/state/molt/work/2026-12-31-s3d-thinkpad/matrix.json`。本次修复后尚未在 ThinkPad 复跑。
+- **ThinkPad（修复前 `c927868`）**　七文件 `308 passed, 0 skipped`；无模型矩阵退出 0，8 项符合预期，含 V5 中断与 V8 读写；证据 `~/.local/state/molt/work/2026-12-31-s3d-thinkpad/matrix.json`。
+- **ThinkPad（修复后 `6c2ad86`）**　七文件 `325 passed, 0 skipped`；无模型矩阵退出 0，8 项全部符合预期（V2 含 `silent_drift`/`rebind`，V8 含 `adapter_ref`/`executor_ref` 独立复算与 `linked_only` 标注）；证据 `~/.local/state/molt/work/2026-12-31-s3d-thinkpad/matrix-final.json`。
 - **Router**　修复前七文件 `302 passed, 6 skipped`，修复后 `319 passed, 6 skipped`。两次矩阵均退出 1，V1–V4、V6、V7 为 `GOVERNANCE_PASS`，V5、V8 为 `SANDBOX_UNAVAILABLE`。下表列出修复后覆盖。
 
 | 项目 | 测试名 | 脚本入口与判据 | Router |
