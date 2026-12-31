@@ -1,5 +1,8 @@
 # C1-IA/1 隔离见证原生接入证据（P1 离线骨架）
 
+> **2026-12-29 当前状态：** Phase 1 C-1 已按 [ADR-0031](../decisions/0031-phase1-closure-2026-12-29.md) 以 C1-IA 诊断矩阵 16/16 收口；本文件以下“仍 unmet / run.py 固定 BLOCKED”段落是各历史骨架阶段的记录，保留原貌。formal C1-IA/1 收集器骨架与 `run.py` 仍保持 fail-closed `BLOCKED`，没有被伪装为 PASS；C1–C10 原生能力行仍未升级。
+
+
 状态：**P1 离线骨架，未实现原生执行与隔离**。本页只描述独立证据格式与离线判定器，不构成 C-1 验收，也不改变任何历史结论。
 
 - 设计草案：`docs/decisions/0030-c1-equivalent-native-evidence.md`（ADR-0030，维护者分支 `c1-equiv-adr`，PR #118 尚未合入；当前仓以草案路径为准）

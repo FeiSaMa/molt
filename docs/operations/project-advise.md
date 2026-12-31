@@ -4,7 +4,7 @@ This document specifies the advice and save binding slices of [ADR-0027](../deci
 
 See the [project state sidecar](project-state.md) for local `skip`, `draft`, and `promote` commands.
 Local mode storage and resolution are specified in [project mode state](project-mode.md). `advise` uses that resolution for its `mode` and `mode_source` fields and remains read-only. `save --advice` is an optional gate. When `require_advice=true`, auto/on saves require `--advice`. Without `--advice`, advice does not participate in save when `require_advice=false`.
-The `project-state` path and its descendants are reserved and cannot appear in `project.json`'s `files` list.
+The `project-state`, `run-state` and `session-state` paths and their descendants are reserved and cannot appear in `project.json`'s `files` list.
 
 ## Policy
 

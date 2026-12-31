@@ -101,7 +101,6 @@ ADR-0020 规定的是 v3 的**实现分层**：入口、TUI、agent、broker、k
 **完成条件**
 
 - 至少两个不同的外部 Harness 在**无副作用路径**上各自实测通过：读取固定快照、提交状态、处理错误与未知结果。实测记录包含所用版本、输入、命令和结果。
-- 至少一位非实现者仅凭公开材料完成一次接入，并留下原始反馈（卡点、耗时、需要口头解释的步骤），而不是由实现者代填结论。
 - 接入过程未修改被接入方的内部代码；如必须修改，说明属于适配层还是暴露了契约缺口。
 - 跨语言 Reader 可用：非 Python 程序能读取已提交快照并核对版本标识。
 - 既有窄范围试用不能替代本节验收；窄用例和固定输入复用属于非约束情形，不计入“通用接入”证据。
@@ -116,6 +115,10 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 
 
 2026-12-20 状态：v8 恢复计划基线为 `dae1f6f`；其后 v7/v8 交付与当前执行状态、证据索引见 [project-management/DASHBOARD.md](../../project-management/DASHBOARD.md)。Phase 1 仍为 DOING；C-1 按 ADR-0028 B2 维持未满足，观察器原型 M1–M4 与 M5/req6 STOP 评估见 [Observer tools](../../tools/l3_observer/README.md)，独立参与者（V8R-11）与原生证据（V8R-12）仍为阻塞项。
+
+2026-12-29 状态（ADR-0031）：维护者 FeiSaMa 指示从 Phase 1 完成条件中移除独立参与者（C-2），并授权收口 C-1/C-3/C-4/C-5。C-1 以 OpenCode 2.6.7 与 Codex 0.179.0 各 8 项、合计 16/16 PASS 的 C1-IA 诊断矩阵收口（保留诊断/合成口径与无系统调用级观察器限制）；C-3 由 V8R-14 5 passed，C-4 由 Node Reader 6 passed 复核，C-5 规则已应用。Phase 1 状态为 **DONE**；详见 [ADR-0031](../decisions/0031-phase1-closure-2026-12-29.md) 与[收口证据](../recovery/phase-1-closure-2026-12-29.md)。C1–C10 原生能力行仍不因本决定升级。
+
+2026-12-30 推进路线（ADR-0032）：Phase 1 已 DONE；Phase 2 主线先交付 M4 Run Binding（Run 身份、确定 Snapshot 绑定、持久化与可复核接口），M5 Session/Runtime 采用最小切片逐步推进，再收口权限/审批/证据与 Phase 2 验收。M6/M7 研究支线并行用 Miyu 真实任务积累任务集、真实 observations 与评价函数实验，但预研数据一律标 `pre-research`、`formal=false`，不自动成为正式 M6 验收证据；正式 M6/M7 仍需 Phase 2 完成、真实 Run 证据、M6 独立复算与 M7 人审 Promote/Rollback。详见 [ADR-0032](../decisions/0032-m4-first-m6m7-preresearch.md)。
 
 ### Phase 2 — Agent Platform
 
@@ -203,7 +206,7 @@ M3 保持 `ready_for_independent_trial`（材料仍为 `9f19712` 加公开接收
 | M0 | Core Contract Freeze | 冻结可靠基础；原 ID 恢复；无 UI 也能走完生命周期 | Phase 0 |
 | M1 | Workspace API | 固定导出、跨语言 Reader；Writer 按实际需求提供 | Phase 1（可跨阶段） |
 | M2 | Adapter SDK | OpenCode 深化；固定版本 Codex 在无副作用路径各自实测后再抽象 | Phase 1 |
-| M3 | Independent Trial | 非实现者按文档试用并留下原始反馈；既有窄试用不代替 SDK 验收 | Phase 1 |
+| M3 | Independent Trial | 原独立试用/反馈材料保留为可选产品反馈；2026-12-29 起不再作为 Phase 1 门槛 | 可选（原 Phase 1） |
 | M4 | Agent Execution Contract | 固定 Snapshot；活动指针变化不漂移；首条绑定可独立复核 | Phase 2（可跨阶段） |
 | M5 | Session + Runtime | 会话与运行时语义；真实 Runtime 通过权限检查 | Phase 2 |
 | M6 | Evidence + Evaluation | 证据可独立复算 | Phase 3（可跨阶段） |

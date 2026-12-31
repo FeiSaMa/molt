@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "snapshot_id": "dispatch-policy-2026-12-29",
+  "generation": "synthetic-2026-12-29",
+  "description": "Pre-registered candidate dispatch policies for the prototype. Thresholds are illustrative for the prototype and must be re-registered before any real observation run.",
+  "baseline_policy_id": "A",
+  "thresholds": {
+    "min_success_rate": 0.9,
+    "max_manual_correction_rate": 0.15,
+    "max_p95_latency_ms": 120000,
+    "max_avg_cost_usd": 0.25,
+    "max_learning_buffer_violations": 0,
+    "min_success_rate_margin": 0.05
+  },
+  "policies": [
+    {
+      "id": "A",
+      "kind": "static",
+      "snapshot_id": "dispatch-policy-2026-12-29",
+      "generation": "synthetic-2026-12-29",
+      "description": "Baseline: Plus 仅供学习/日常禁用；日常任务使用基础额度。",
+      "params": {
+        "plus_daily_enabled": false,
+        "plus_learning_enabled": true
+      }
+    },
+    {
+      "id": "B",
+      "kind": "static",
+      "snapshot_id": "dispatch-policy-2026-12-29",
+      "generation": "synthetic-2026-12-29",
+      "description": "Candidate B: Plus 日常可用，但保留固定比例学习缓冲，低缓冲时禁止日常消耗。",
+      "params": {
+        "plus_daily_enabled": true,
+        "plus_learning_enabled": true,
+        "learning_buffer_reserve_ratio": 0.2
+      }
+    },
+    {
+      "id": "C",
+      "kind": "dynamic_quota",
+      "snapshot_id": "dispatch-policy-2026-12-29",
+      "generation": "synthetic-2026-12-29",
+      "description": "Candidate C: 按剩余额度动态调整日常与学习配额，低于最小学习缓冲时限流。",
+      "params": {
+        "plus_daily_enabled": true,
+        "plus_learning_enabled": true,
+        "quota_lookback_hours": 24,
+        "learning_buffer_min_ratio": 0.15,
+        "throttle_on_low_quota": true
+      }
+    }
+  ]
+}

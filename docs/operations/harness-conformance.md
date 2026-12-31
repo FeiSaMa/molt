@@ -1,5 +1,7 @@
 # M1-02a synthetic conformance kit
 
+> **2026-12-29 当前状态：** Phase 1 已按 [ADR-0031](../decisions/0031-phase1-closure-2026-12-29.md) 收口；本合成 conformance kit 的边界与历史声明保持，不被改标为 native support。
+
 **Status:** synthetic conformance evidence only. This kit does not complete Phase 1, replace a real external Harness, or replace M3 independent-trial feedback.
 
 The Bash and Node programs independently exercise the same public-CLI lifecycle against an initialized synthetic workspace and a running kernel. Neither imports molt or Python modules. Each expects `<molt-bin> <project-config>`, does not start or stop the kernel, and emits exactly one JSON record on stdout. Diagnostics go to stderr and failures return a non-zero exit code.

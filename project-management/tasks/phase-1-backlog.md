@@ -1,7 +1,7 @@
 # Phase 1 Backlog
 
-as_of: 2026-12-19
-baseline: bff5eb6
+as_of: 2026-12-29
+baseline: 2d4612f
 scope: Work required to exit Phase 1 (Universal Integration) in the v8 recovery program: governance links, evidence reproducibility, and integration evidence.
 does_not_own: Gate text — [long-term-architecture.md](../../docs/roadmap/long-term-architecture.md); current status — [docs/roadmap.md](../../docs/roadmap.md); phase index — [ROADMAP.md](../ROADMAP.md); blockers view — [DASHBOARD.md](../DASHBOARD.md); deferred research — [future-research-backlog.md](future-research-backlog.md).
 
@@ -10,7 +10,7 @@ does_not_own: Gate text — [long-term-architecture.md](../../docs/roadmap/long-
 This backlog exists to make Phase 1 exit decidable. It contains only work that contributes to the Phase 1 completion conditions, to the integrity of the evidence used to judge them, or to the one cross-phase draft the brief places here.
 
 - Status tokens (`TODO` / `DOING` / `BLOCKED` / `REVIEW` / `DONE` / `DEFERRED`) are task-level only. They never mark a phase or milestone. Phase and milestone status is owned by [docs/roadmap.md](../../docs/roadmap.md).
-- Nothing in this file can mark M3 `DONE` or Phase 1 complete. M3 becomes eligible only after a non-implementer trial record exists and passes review; Phase 1 exit is a separate review against the five gate conditions.
+- **2026-12-29 收口：** 用户明确指示删除独立参与者条件 C-2 并授权收口 C-1/C-3/C-4/C-5；Phase 1 已按 ADR-0031 为 DONE。以下保留历史任务行与证据口径，V8R-11 不再作为门槛。
 - Estimates are relative (S/M/L). No dates, calendars, or quotas.
 - Owner goals: G1 = condition 1 (two harnesses, no-side-effect path); G2 = condition 2 (one non-implementer, raw feedback); G3 = condition 3 (no upstream modification); G4 = condition 4 (cross-language Reader); G5 = condition 5 (narrow trials do not substitute); G6 = Phase-1 exit-evidence integrity. One row (V8R-13) maps to G7 = M4 cross-phase draft, which both roadmap documents explicitly exclude from Phase-1 acceptance; it is listed here because the brief places it in this backlog, and the deviation is recorded rather than silently reclassified.
 - Columns are the shared task schema: ID | Title | Description | Rationale | Priority | Status | Estimate | Dependencies | Deliverable | Acceptance criteria | Evidence | Next action. Flags `[AUTH]` and `[AUTH/HD]` in the Deliverable cell mean repository write authorization and a human decision are required before the action.
@@ -19,16 +19,16 @@ This backlog exists to make Phase 1 exit decidable. It contains only work that c
 
 ## Condition mapping
 
-Gate text is [long-term-architecture.md:101-107](../../docs/roadmap/long-term-architecture.md). Conditions are quoted in [readiness §Phase 1 completion conditions](../../docs/recovery/universal-integration-readiness.md#phase-1-completion-conditions-quoted).
+Gate text is [long-term-architecture.md §Phase 1](../../docs/roadmap/long-term-architecture.md#phase-1--universal-integration). Conditions are quoted in [readiness §Phase 1 completion conditions](../../docs/recovery/universal-integration-readiness.md#phase-1-completion-conditions-quoted).
 
 | Condition | Gate requirement (short) | Tasks | Gaps this backlog cannot close |
 | --- | --- | --- | --- |
-| C-1 | Two harnesses pass a measured no-side-effect path, with versions, inputs, commands, results | V8R-12 | Native observer capability; qualified native evidence (B2 ruling: narrowing does not satisfy C-1) |
-| C-2 | One non-implementer integrates from public material and leaves raw feedback | V8R-11 | Availability of a participant |
-| C-3 | No modification of the integrated party's internal code | V8R-14 | — |
-| C-4 | Non-Python Reader reads a committed snapshot and checks version identity | none (evidence exists; assembled in V8R-18) | — |
-| C-5 | Narrow trials and fixed-input reuse do not count as universal-integration evidence | V8R-18 | — |
-| Exit evidence | All five judged together, by a reviewer | V8R-18 | Reviewer availability |
+| C-1 | Two harnesses pass a measured no-side-effect path, with versions, inputs, commands, results | V8R-12 | Closed by ADR-0031 on C1-IA diagnostic matrix 16/16 (limitations preserved) |
+| C-2 | **Removed from Phase 1 on 2026-12-29** | V8R-11 (withdrawn) | None; optional product feedback only |
+| C-3 | No modification of the integrated party's internal code | V8R-14 | Closed: 5 passed on 2026-12-29 |
+| C-4 | Non-Python Reader reads a committed snapshot and checks version identity | none (evidence exists; assembled in V8R-18) | Closed: 6 passed on 2026-12-29 |
+| C-5 | Narrow trials and fixed-input reuse do not count as universal-integration evidence | V8R-18 | Rule applied and recorded |
+| Exit evidence | The four remaining conditions judged together | V8R-18 | Closed by ADR-0031 (maintainer decision 2026-12-29) |
 
 C-4 is executed at `dae1f6f` ([readiness table, row 4](../../docs/recovery/universal-integration-readiness.md#condition-by-condition-evidence)); no new task is opened for it, and V8R-18 carries it into the exit table.
 
@@ -52,21 +52,20 @@ C-4 is executed at `dae1f6f` ([readiness table, row 4](../../docs/recovery/unive
 
 | ID | Title | Description | Rationale | Priority | Status | Estimate | Dependencies | Deliverable | Acceptance criteria | Evidence | Next action |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| V8R-11 | Independent participant trial | One non-implementer completes the integration using only public material and leaves raw feedback in their own words. | G2. This is the only Phase-1 condition with no substitute; kit readiness is not a trial result. | P0 | BLOCKED | L | external participant | Participant-metadata block filled by the participant plus raw feedback; the implementer does not pre-fill conclusions. | Participant did not implement the feature; only public material was used; feedback records blockers, elapsed time, and steps that needed oral explanation; the record carries source commit or artifact SHA-256 and environment; M3 becomes eligible for `DONE` only after review. | SOURCE-READ · [trial record](../../docs/operations/independent-trial.md) still has empty participant and feedback fields; #88–#97 add no trial record. | When a non-implementer is available, share only the public `9f19712` trial material and receiver erratum, then collect their raw record for review. |
-| V8R-12 | Native consume/submit evidence | Obtain qualified native consume/submit proof on both harnesses, or equivalent native evidence that satisfies C-1. | G1. The condition requires a measured native path; fixture turns and endpoint counts do not establish it. | P0 | BLOCKED | L | qualified syscall-level descendant observer, or equivalent native evidence (B2 ruling: narrowing does not satisfy C-1) | Qualified native evidence bound to adapter revision and harness version, sufficient to satisfy C-1. | No C1–C10 row is upgraded without it; the chosen route records revision, version, command, and result. | SOURCE-READ · #96 (`eda6e73`) adds [ADR-0028](../../docs/decisions/0028-c1-native-evidence-scope.md) and its [memo](../../docs/operations/c1-native-evidence-memo.md). ADR-0028 records the 2026-12-19 B2 ruling: C-1 remains unmet, narrowing is not a basis for satisfaction, and no observer probing is authorized; no qualified native evidence is recorded. Observer prototype M1–M4 merged (#100, `177830b`); M5/req6 offline assessment (strict trusted-probe standard) found both current harnesses STOP-NO-AUDITABLE-EDGE (maintainer chose strict route A on 2026-12-20), so no qualification path was established and req6 stays BLOCKED. | C-1 remains unmet and C1–C10 unchanged. Advance only with separate authorization for route A qualification/evidence work, or equivalent native evidence; observer probing is not authorized by the B2 ruling. Recorded 2026-12-20: M5/req6 STOP under strict standard; C-1 unchanged until separately authorized route A work yields a qualified observer or equivalent native evidence. |
+| V8R-11 | Independent participant trial (removed from Phase 1) | Optional product trial record; no longer a Phase 1 condition after 2026-12-29 owner decision. | G2 removed from Phase 1 gate. | P0 | REMOVED | L | none | Historical record only. | No longer required for Phase 1. | [ADR-0031](../../docs/decisions/0031-phase1-closure-2026-12-29.md). | Do not block Phase 1 on a participant; collect feedback optionally. |
+| V8R-12 | Native consume/submit evidence | Closed under ADR-0031: C-1 accepted on OpenCode 2.6.7 + Codex 0.179.0 C1-IA diagnostic matrix 16/16 (R/E2/W/E3/E1/LK/U1/U2). | G1 closed for Phase 1 by owner decision; native observer/native capability rows remain unverified. | P0 | DONE | L | none | ADR-0031 + closure evidence index. | Phase 1 C-1 accepted with limitations preserved; no native C1–C10 upgrade. | [ADR-0031](../../docs/decisions/0031-phase1-closure-2026-12-29.md) · [closure evidence](../../docs/recovery/phase-1-closure-2026-12-29.md). | Preserve limitations; do not claim native support. |
 | V8R-13 | M4 binding ADR, semantic decision only | Record the binding semantics for a definite Snapshot, non-drift, and reviewability of the initial binding fact, explicitly without fields, encoding, storage, or API. | G7. Phase 2 entry needs a written decision that binding uses a definite version, never "latest". Excluded from Phase-1 acceptance. | P1 | DONE | M | none | Accepted ADR text only; no implementation, no schema change, no API surface. | Accepted ADR states binding at Run start, non-drift when the active pointer changes, and independent reviewability of the initial binding fact; contains no field, encoding, storage, or API decision. | SOURCE-READ · #97 (`4d4293f`) changes only [ADR-0029](../../docs/decisions/0029-run-snapshot-binding.md). D1–D4 record binding a committed Snapshot at Run start, non-drift, independent reviewability of the initial binding fact, and deferral of fields, encoding, storage and API. The ADR was accepted 2026-12-19. | Run binding remains unimplemented; M4 decides fields, encoding, storage, and API. |
 | V8R-14 | Adapter import-isolation test | Add a test asserting that code under `adapters/**` imports no molt module, opens no socket, and reads no broker state; run it in CI. | G3. Record the adapter's public CLI boundary as one source of C-3 evidence. | P1 | DONE | S | V8R-02 (CI wiring) | One test module plus a CI hook. | Test fails on any molt import, socket use, or broker read under `adapters/**`; passes on the current tree; runs in CI. | SOURCE-READ + EXECUTED · #95 (`cd2598b`) adds `tests/test_adapter_import_isolation.py` and the blocking anti-skip step; 2026-12-20 resolution of the all-socket criterion and current-tree run (`5 passed in 0.31s`) recorded in [CI coverage](../../docs/operations/ci-test-module-coverage.md#v8r-14-all-socket-判据裁决与当前树结果2026-12-20). | Closed 2026-12-20 with the documented L3 loopback allowlist resolution; static-check limitations recorded. |
 | V8R-15 | Dependency-anomaly remediation plan | Plan a shared CLI wrapper under `conformance/`, relative imports, and removal of the dangling pyproject exclude. | G6. The anomalies make the conformance wrapper fragile and obscure which entry point CI actually exercises. | P2 | DONE | M | V8R-03 | Plan only in this stage; no code change. | Plan names each anomaly, its fix, and the ordering; states what V8R-02 would need; includes a rollback note; no code edited. | SOURCE-READ · [V8R-15 plan](../../docs/research/v8r15-dependency-anomaly-remediation-plan.md) merged in #99 (`1f5e2ca`); names each anomaly, ordering, V8R-02 CI connection, rollback and verification criteria; no code edited. Implementation merged in #113 (`aa486ba`): root `conformance/` CLI wrapper (`python -m conformance`), explicit package imports, dangling `/molt/adapters` exclude removed; non-kernel full suite 917 passed / 349 skipped. | Closed: plan #99 + implementation #113 (`aa486ba`). |
-| V8R-18 | Phase-1 acceptance evidence table | Build the five-condition table with met/not-met per condition, evidence links, and reviewer sign-off. | G6, Phase-1 exit assembly. Exit review needs one table rather than five documents read in parallel. | P1 | DOING | M | V8R-11, V8R-12, V8R-14 | Table with five condition rows, evidence links, and a sign-off block. | All five conditions present and mapped to gate text; each row links executable or readable evidence; no row marked met on self-report; reviewer sign-off records name and date; C-1, C-2, and C-3 stay not-met until their tasks land. | SOURCE-READ · [Phase-1 acceptance evidence table](../../docs/recovery/phase-1-acceptance-evidence-table.md) merged in #99 (`1f5e2ca`); five conditions mapped to gate lines; C-1/C-2 not met, C-3/C-4 evidence present with reviewer sign-off pending, C-5 rule recorded; sign-off block empty. | Fill rows as C-1/C-2/C-3 close and route to an independent reviewer for name/date sign-off; table does not change roadmap status tokens. |
+| V8R-18 | Phase-1 acceptance evidence table | Closed: four remaining conditions (C-1/C-3/C-4/C-5) recorded with ADR-0031 maintainer sign-off; C-2 removed. | G6, Phase-1 exit assembly. | P1 | DONE | M | V8R-12, V8R-14 | [phase-1-acceptance-evidence-table.md](../../docs/recovery/phase-1-acceptance-evidence-table.md). | All remaining conditions present; evidence links present; maintainer sign-off recorded. | EXECUTED 2026-12-29 C-3 5 passed / C-4 6 passed; C-1 16/16 diagnostic matrix accepted; [closure evidence](../../docs/recovery/phase-1-closure-2026-12-29.md). | Closed; Phase 1 DONE under ADR-0031. |
 
 ## Critical path
 
-C-1 and C-2 are the binding constraints and neither is code-bound:
+Phase 1 exit is closed as of 2026-12-29 under [ADR-0031](../../docs/decisions/0031-phase1-closure-2026-12-29.md):
 
-1. V8R-12 (native evidence; advance only with separate authorization) and V8R-11 (participant) are independent external dependencies.
-2. V8R-14 supplies a static adapter boundary check. C-3 also needs evidence about the integrated party’s source tree.
-3. V8R-18 assembles the exit table; it cannot close before C-1, C-2, and C-3 have evidence.
-4. Phase-1 exit review follows V8R-18. The review is not a task and has no owner in this backlog.
+1. C-2 independent participant removed from the Phase 1 gate by owner decision.
+2. C-1 accepted on the two-harness C1-IA diagnostic matrix (16/16 PASS) with diagnostic/native limitations preserved.
+3. C-3 and C-4 executed (5 passed and 6 passed); C-5 rule applied; V8R-18 closed with maintainer sign-off.
 
 ## Parallelizable
 
@@ -74,12 +73,7 @@ Independent of each other and of the external blockers: V8R-01, V8R-03, V8R-06, 
 
 ## Blocked/external
 
-| Task | Blocking dependency | Unblock condition |
-| --- | --- | --- |
-| V8R-11 | No non-implementer participant | A participant record in the participant's own words, from public material only |
-| V8R-12 | C-1 unmet under ADR-0028 B2 (2026-12-19); no observer-probing authorization | Separately authorized route A work resulting in a qualified observer, or equivalent native evidence; C-1 remains unmet until then |
-
-The participant record remains a separate dependency; the ADR-0028 B2 ruling is recorded, while qualified native evidence is still outstanding.
+No remaining Phase 1 blocker under ADR-0031. V8R-11 was withdrawn with C-2; V8R-12 was closed by the owner decision on the existing diagnostic matrix. Native C1–C10 capability rows, B7, and system-call observer work remain outside this Phase 1 closure and require separate decisions.
 
 ## Authorization-required
 
@@ -100,7 +94,7 @@ The participant record remains a separate dependency; the ADR-0028 B2 ruling is 
 | V8R-03 | Assert→skipif in the conformance wrapper; `CONTRIBUTING.md:45-48` wording | No edit before approval |
 | V8R-06 | Append vs rewrite of the dated paragraph | Append only |
 | V8R-07 | Merge order and review requirement | Order free; at least one review per PR |
-| V8R-12 | No pending decision: B2 adopted on 2026-12-19 | C-1 remains unmet; no observer probing authorized |
+| V8R-12 | Native consume/submit evidence | Closed under ADR-0031: C-1 accepted on OpenCode 2.6.7 + Codex 0.179.0 C1-IA diagnostic matrix 16/16 (R/E2/W/E3/E1/LK/U1/U2). | G1 closed for Phase 1 by owner decision; native observer/native capability rows remain unverified. | P0 | DONE | L | none | ADR-0031 + closure evidence index. | Phase 1 C-1 accepted with limitations preserved; no native C1–C10 upgrade. | [ADR-0031](../../docs/decisions/0031-phase1-closure-2026-12-29.md) · [closure evidence](../../docs/recovery/phase-1-closure-2026-12-29.md). | Preserve limitations; do not claim native support. |
 
 ## Not in this backlog
 
