@@ -166,7 +166,9 @@ result = evaluate(
   比较 approver 与 subject（请求主体及审批记录主体）时先做
   `unicodedata.normalize("NFKC", ...)`，相等即判 `approval_self_approved`。
   `ApprovalStore.decide` 具有同等严格性：approver 首尾空白或 NFKC 后等于主体 →
-  `PermissionInvalid`。
+  `PermissionInvalid`。注：存储链校验（`ApprovalStore.get` 的 `_validate_record`）会先以
+  `PermissionCorrupt` 拒绝带首尾空白或 NFKC 后与主体相等的 `approver_id`（及 denied(reject) 同理），
+  因此篡改记录通常表现为 `approval_corrupt`；门禁自身的显式自批/空白检查是纵深防御。
 - **摘要规则**：`policy_digest` 来自 `permissions.evaluate`；`request_digest` 按
   `permissions._make_request_digest` 同规则计算（复用该函数，字段为
   `subject_id/session_id/action/resources/run_ref/policy_digest`，resources 为排序后的
@@ -208,6 +210,10 @@ result = evaluate(
   同一 `approval_id` 出现多条有效消费、或读取时路径不安全 → `consumption_unknown`
   拒绝（fail-closed）；读取锁忙 → `consumption_busy` 拒绝；命中本次 `approval_id` →
   `approval_consumed` 拒绝；全部有效且未命中 → 通过（`consumption_clear`）。
+- 命中当前 `approval_id` 的记录还必须与本轮门禁结果一致：`dispatch_request_id`（格式须为
+  `dreq-<64hex>`）、`policy_digest`、`request_digest`、`binding_record_digest` 任一不一致 →
+  `consumption_unknown`（fail-closed）；仅“未命中当前 `approval_id`”的记录不比较这些摘要，
+  但仍做完整结构/链校验（含 `dispatch_request_id` 格式）。
 - **S3a 不写消费账本、不消费审批、不创建任何文件**；消费与持久化顺序由 S3b 实现
   （ADR-0041 D3）。
 

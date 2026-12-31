@@ -650,6 +650,7 @@ def test_explicit_null_policy_digest_is_invalid(tmp_path):
     ("field", "value"),
     [
         ("dispatch_request_id", "not-a-request-id"),
+        ("dispatch_request_id", "dreq-" + "77" * 32),
         ("policy_digest", "sha256:" + "12" * 32),
         ("request_digest", "sha256:" + "34" * 32),
         ("binding_record_digest", "sha256:" + "56" * 32),
@@ -662,6 +663,29 @@ def test_consumption_record_contradicting_current_gate_is_unknown(tmp_path, fiel
     _write_consumptions(workspace, raw)
     result = _evaluate(workspace)
     _failed(result, "consumption", "consumption_unknown")
+
+
+def test_invalid_dispatch_request_id_on_other_approval_is_unknown(tmp_path):
+    workspace = _make_workspace(tmp_path, "other-bad-dreq")
+    _setup_environment(workspace)
+    raw = _consumption_chain(
+        [APPROVAL2_ID], workspace=workspace, dispatch_request_id="not-a-request-id",
+    )
+    _write_consumptions(workspace, raw)
+    result = _evaluate(workspace)
+    _failed(result, "consumption", "consumption_unknown")
+
+
+def test_expired_approved_takes_precedence_over_request_mismatch(tmp_path):
+    workspace = _make_workspace(tmp_path, "expired-request")
+    _setup_environment(workspace)
+    other_resource = _gate_request(resources=["workspace:src/b.txt"])
+    mismatch = _evaluate(workspace, other_resource, now=T0 + timedelta(seconds=60))
+    assert mismatch["allowed"] is False
+    assert mismatch["reason"] == "approval_request_mismatch"
+    expired = _evaluate(workspace, other_resource, now=T0 + timedelta(seconds=3600))
+    assert expired["allowed"] is False
+    assert expired["reason"] == "approval_expired"
 
 
 def test_session_missing_or_corrupt_denied(tmp_path):

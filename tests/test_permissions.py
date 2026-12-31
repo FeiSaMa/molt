@@ -983,6 +983,18 @@ def test_corrupt_chain_record_and_filesystem_entries_fail_closed(tmp_path, monke
     add_case("approved_with_deny_reason", mutated(1, deny_reason="reject"))
     add_case("approved_without_approver", mutated(1, approver_id=None))
     add_case("approved_self", mutated(1, approver_id=SUBJECT))
+    add_case(
+        "approved_approver_whitespace",
+        mutated(1, approver_id=" human-reviewer"),
+    )
+    add_case(
+        "approved_approver_confusable_self",
+        mutated(1, approver_id="ａｇｅｎｔ-1"),
+    )
+    add_case(
+        "denied_reject_approver_whitespace",
+        mutated(1, status="denied", deny_reason="reject", approver_id="human-reviewer "),
+    )
     add_case("decided_without_decided_at", mutated(1, decided_at=None))
     add_case(
         "decided_before_created",
@@ -1390,6 +1402,7 @@ def test_permissions_module_is_stdlib_only():
         if stripped.startswith("import ") or stripped.startswith("from "):
             for name in forbidden:
                 assert name not in stripped
+
 
 def test_request_rejects_subject_id_outer_whitespace(tmp_path):
     store = _store(tmp_path)

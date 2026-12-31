@@ -38,7 +38,7 @@
 
 | 字段 | 说明 |
 | --- | --- |
-| `subject_id` | 请求主体，非空文本、无控制字符 |
+| `subject_id` | 请求主体，非空文本、无控制字符、拒绝首尾空白 |
 | `session_id` | 会话标识，非空文本、无控制字符 |
 | `action` | 首版仅 `fs.read`、`fs.write` |
 | `resources` | `workspace:<rel>` 列表，至少 1 项，规范化后不可重复 |
