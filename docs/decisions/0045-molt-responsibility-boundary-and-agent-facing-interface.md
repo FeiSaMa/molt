@@ -5,7 +5,7 @@
 | 状态 | Accepted（维护者 FeiSaMa，2026-12-31）；边界与方向决定，不构成实现、接口或验收授权 |
 | 日期 | 2026-12-31 |
 | 基线 | `main@89388cd`（M5-S3d PR #184 已合并，M5-S3 整体验收待定） |
-| 关联 | [长期架构](../roadmap/long-term-architecture.md)、[ADR-0020](0020-v3-layering.md)、[ADR-0029](0029-run-snapshot-binding.md)、[ADR-0032](0032-m4-first-m6m7-preresearch.md)、[ADR-0038](0038-phase2-entry-and-m5-slice.md)、[ADR-0041](0041-m5-s3-runtime-enforcement.md)、[ADR-0044](0044-m5-s3d-acceptance.md)、[M6 派发评估预研](../research/m6-dispatch-evaluation.md)、[Completion & Reflection 预研](../research/completion-reflection.md) |
+| 关联 | [长期架构](../roadmap/long-term-architecture.md)、[ADR-0020](0020-v3-layering.md)、[ADR-0029](0029-run-snapshot-binding.md)、[ADR-0032](0032-m4-first-m6m7-preresearch.md)、[ADR-0038](0038-phase2-entry-and-m5-slice.md)、[ADR-0041](0041-m5-s3-runtime-enforcement.md)、[ADR-0044](0044-m5-s3d-acceptance.md)、[M6 派发评估预研](../research/m6-dispatch-evaluation.md)、[Completion & Reflection 预研](../research/completion-reflection.md)、[Collaborative Evolution 预研占位](../research/collaborative-evolution.md) |
 
 ## 背景
 
@@ -84,6 +84,7 @@ Molt 允许来自人类维护者、受管 Agent、独立外部 Agent、确定性
 - Molt 不预设特定演化路径或实现方式具有优越性。**E1–E5 表示演化对象类别，不构成能力等级。**
 - 允许候选变更涉及策略、工具、技能、独立外围设施及 Harness 的实现，但具体实施与启用受既有授权边界约束。
 - 允许研究改进后的系统能否进一步提高自身发现问题、生成候选及验证改进的能力。**递归改进属于长期研究方向，不构成当前阶段的交付承诺。**
+- 多用户、独立 Agent、不同 Harness 与分化分支共同维护可继承可重组的演化树（协作演化），以及外部智慧参与下的递归改进，作为 M7/M8 及后续阶段的研究延伸占位，见 [Collaborative Evolution 预研](collaborative-evolution.md)；共享能力不隐式共享权限、凭据、私人记忆或执行授权。
 - 候选生成、评价、授权与晋升的权责分离。参与优化的 Agent 不得自行放宽安全约束、扩大权限或改变冻结的验收标准。
 
 ### D3：Agent-facing API / SDK 方向
