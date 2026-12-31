@@ -66,6 +66,10 @@ verified_at: 2026-12-29
 
 2026-12-31 — M5-S3 S3a Runtime Authorization Gate merged as `19c28c7` (PR #180, CI 12/12) and accepted/closed after two DSH Critic rounds plus a targeted critic on the final fix; M5-S3 overall remains **PARTIAL**. S3b preconditions recorded in [ADR-0041](../docs/decisions/0041-m5-s3-runtime-enforcement.md): explicit Session–Run identity binding; approval bound to concrete Run, Execution Descriptor and actual inputs; consumption ledger must distinguish first-time absence from lost history; independent `permission-state/consumptions.jsonl` ledger accepted with consistency/persistence-order/crash-recovery semantics. S3b–S3d remain unauthorized; no execution or dispatch authorization is opened.
 
+2026-12-31 — [ADR-0042](../docs/decisions/0042-m5-s3b-consumption-isolation.md) (M5-S3b detailed design: Session–Run identity binding, approval↔execution-object binding, consumption ledger writer + completeness anchor, crash-recovery order, fd-constrained synthetic isolation) filed as Proposed on `work/m5-s3b-consumption-isolation`; design only, Q1–Q6 pending ruling, S3b implementation not authorized.
+
+2026-12-31 — Maintainer FeiSaMa ruled Q1–Q6 on [ADR-0042](../docs/decisions/0042-m5-s3b-consumption-isolation.md) → Accepted: Session–Run binding sidecar; `molt.approval/2` mandatory `execution_object_digest` (v1 readable, not execution-eligible, no auto-upgrade); anchor with ledger identity/known seq/tail digest against full-tail truncation, inconsistent ledger/anchor fail-closed, no auto-rebuild, threat-model boundary; consumption ledger `molt.approval-consumption/2` with `execution_object_digest`; fd-constrained fixed synthetic task handler only (not a general sandbox); pure read-only `recover_authorization(run_id)`. S3b implementation starts (local, unmerged); S3c/S3d remain unauthorized.
+
 ## Evidence index
 
 | Document | Covers |
