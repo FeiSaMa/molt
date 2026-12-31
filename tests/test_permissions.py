@@ -705,7 +705,18 @@ def test_decide_cancel_self_approval_and_policy_mismatch(tmp_path):
     raw = path.read_bytes()
 
     # Self-approval and invalid approver/decision inputs are rejected.
-    for approver in (SUBJECT, "", " ", "bad\nid", None):
+    for approver in (
+        SUBJECT,
+        f" {SUBJECT}",
+        f"{SUBJECT} ",
+        "ａｇｅｎｔ-1",  # NFKC normalizes to SUBJECT
+        " human-reviewer",
+        "human-reviewer ",
+        "",
+        " ",
+        "bad\nid",
+        None,
+    ):
         with pytest.raises(PermissionInvalid):
             store.decide(
                 APR, approver_id=approver, decision="approve",
@@ -1379,3 +1390,10 @@ def test_permissions_module_is_stdlib_only():
         if stripped.startswith("import ") or stripped.startswith("from "):
             for name in forbidden:
                 assert name not in stripped
+
+def test_request_rejects_subject_id_outer_whitespace(tmp_path):
+    store = _store(tmp_path)
+    for bad in (" agent-1", "agent-1 ", " agent-1 "):
+        with pytest.raises(PermissionInvalid):
+            store.request(APR, **_request_kwargs(subject_id=bad))
+    assert store.get(APR) is None

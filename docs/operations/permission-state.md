@@ -121,7 +121,7 @@
 | `request(approval_id, *, subject_id, session_id, action, resources, evaluation, policy_digest, run_ref=None, ttl_seconds=None, now=None)` | 创建 `PENDING` 审批；`evaluation` 必须为 `evaluate()` 返回的 dict，且 `decision == "ask"`、`action` 与请求一致、规范化资源集合与请求 `resources` 一致、`policy_digest` 与传入值一致；缺失或不符抛 `PermissionInvalid`。`approval_id` 由调用方提供稳定值。同 `approval_id` 同载荷幂等返回原记录且**不刷新 `expires_at`**、不追加；异载荷抛 `PermissionConflict`。 |
 | `get(approval_id, *, now=None)` | 返回最新记录视图或 `None`；只读，不创建目录/文件。 |
 | `list_pending(*, now=None)` | 按请求顺序返回持久状态为 `pending` 的记录视图（含已到期但未显式 `expire` 的计算态记录，带 `expired=true`）；终态不返回。 |
-| `decide(approval_id, *, approver_id, decision, policy_digest, now=None)` | `decision ∈ approve/reject`；在同一把排他锁内校验状态、策略摘要、自批与到期。批准 → `APPROVED`；拒绝 → `DENIED(reject)`。`approver_id` 必须存在且不等于请求 `subject_id`；`policy_digest` 与记录不一致抛 `PermissionPolicyMismatch`；`now` 早于记录 `created_at` 抛 `PermissionInvalid`；已终态抛 `PermissionConflict`；已到期抛 `PermissionExpired`（不追加事件）。 |
+| `decide(approval_id, *, approver_id, decision, policy_digest, now=None)` | `decision ∈ approve/reject`；在同一把排他锁内校验状态、策略摘要、自批与到期。批准 → `APPROVED`；拒绝 → `DENIED(reject)`。`approver_id` 必须存在、不得带首尾空白，且与请求 `subject_id` 经 NFKC 规范化（双方先去首尾空白）比较不得相等；`request` 的 `subject_id` 同样不得带首尾空白（否则 `PermissionInvalid`）；`policy_digest` 与记录不一致抛 `PermissionPolicyMismatch`；`now` 早于记录 `created_at` 抛 `PermissionInvalid`；已终态抛 `PermissionConflict`；已到期抛 `PermissionExpired`（不追加事件）。 |
 | `cancel(approval_id, *, now=None)` | `PENDING` 且未到期 → `DENIED(cancel)`，`approver_id` 为 `null`；`now` 早于记录 `created_at` 抛 `PermissionInvalid`；已终态抛 `PermissionConflict`；已到期抛 `PermissionExpired`。 |
 | `expire(approval_id, *, now=None)` | 显式持久化到期：仅当记录 `PENDING` 且 `now >= expires_at` → `DENIED(expire)`；尚未到期抛 `PermissionInvalid`；已终态抛 `PermissionConflict`。 |
 | `check_approval(approval_id, *, policy_digest, now=None)` | 返回 `{"usable": bool, "reason": ...}`。只读、不写事件。 |
@@ -210,7 +210,7 @@
 
 链校验还会检查：`requested` 事件后同 ID 只能有至多一个 `decided` 事件；`decided` 必须
 接在 `pending` 之后且不可变载荷与请求一致；`decided_at >= created_at`；
-`expires_at == created_at + ttl_seconds`；`approver_id != subject_id`。
+`expires_at == created_at + ttl_seconds`；`approver_id` 无首尾空白，且 NFKC(去空白后 `approver_id`) != NFKC(去空白后 `subject_id`)。
 
 ## 异常
 

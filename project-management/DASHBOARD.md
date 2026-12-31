@@ -14,7 +14,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
-| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 local implementation IN PROGRESS on `work/m5-s2-permissions` (unmerged, not declared complete); M4 remaining tracked in parallel | 2026-12-31 |
+| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 merged (`e01efbe`); M5-S3 S3a local offline implementation IN PROGRESS on `work/m5-s3a-authorization-gate` (unmerged, not declared complete; S3b–S3d not authorized); M4 remaining tracked in parallel | 2026-12-31 |
 
 ## Top blockers
 
@@ -61,6 +61,8 @@ verified_at: 2026-12-29
 2026-12-31 — maintainer FeiSaMa accepted [ADR-0040](../docs/decisions/0040-permission-evaluator-approval-store.md) (M5-S2 Deny-first permission evaluator, three-state approval and durable approval store; explicit `deny` global priority and empty/no-match default `deny`, 24h TTL, `fs.read`/`fs.write` first scope). Local M5-S2 implementation is IN PROGRESS on `work/m5-s2-permissions`: uncommitted, unmerged, not verified or accepted, and not claiming M5-S2/M5/Phase 2 completion. Retained boundaries: trusted entry without independent identity authentication; lexical normalization is not symlink/TOCTOU protection; approval is not execution authorization; `always` deferred; Runtime Enforcement and Real Dispatch not authorized. Phase 1 remains DONE; Phase 2 remains IN PROGRESS.
 
 2026-12-31 — M5-S2 PR #178 squash-merged as `e01efbe` after 12/12 CI pass. Maintainer FeiSaMa set the M5-S3 target architecture and four-slice route (S3a offline authorization gate → S3b one-time consumption + isolated boundary → S3c OpenCode minimal wiring → S3d fault injection/recovery acceptance); [ADR-0041](../docs/decisions/0041-m5-s3-runtime-enforcement.md) Accepted with six rulings and constraints (only S3a offline implementation authorized; S3b–S3d require separate authorization/sequence); design only, no implementation, not Phase 2 acceptance.
+
+2026-12-31 — M5-S3 S3a Runtime Authorization Gate local offline implementation is IN PROGRESS on `work/m5-s3a-authorization-gate`: read-only `molt/authorization_gate.py`, contract doc `docs/operations/authorization-gate.md`, and tests; no execution, dispatch, consumption write or real Harness call. Uncommitted, unmerged, not verified or accepted, and not declaring S3a/M5/Phase 2 completion; S3b–S3d remain unauthorized. Phase 1 remains DONE; Phase 2 remains IN PROGRESS.
 
 ## Evidence index
 
