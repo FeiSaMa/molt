@@ -48,10 +48,16 @@ ADR states; "implementation token" is the closed-set assessment of what the code
 | [0026](../decisions/0026-cross-request-id-dedup.md) | Deduplicate commit intent by `(manifest_hash, ts)` across request IDs | Accepted | `IMPLEMENTED` |
 | [0027](../decisions/0027-project-mode-and-advise.md) | Project-level policy, deterministic advise, save-mode routing, sidecar, draft/promote | Draft (local core implemented; kernel extension, GC, independent trial remain) | `PARTIAL` |
 | [0028](../decisions/0028-c1-native-evidence-scope.md) | C-1 native-observer and bounded-narrowing route decision | Accepted (2026-12-19, maintainer B2 ruling; draft merged in #96, `eda6e73`) | `UNVERIFIED` (C-1 unmet; qualified native evidence unavailable) |
-| [0029](../decisions/0029-run-snapshot-binding.md) | Fixed Snapshot identity at Run start and independent review of the initial binding | Accepted (2026-12-19, revised per five review items; draft merged in #97, `4d4293f`) | `UNVERIFIED` (Run binding unimplemented; M4 fields, encoding, storage, and API open) |
+| [0029](../decisions/0029-run-snapshot-binding.md) | Fixed Snapshot identity at Run start and independent review of the initial binding | Accepted (2026-12-19, revised per five review items; draft merged in #97, `4d4293f`) | `PARTIAL` (minimal record layer per ADR-0033; independent review and execution closure unimplemented) |
 | [0030](../decisions/0030-c1-equivalent-native-evidence.md) | C1-IA/1 isolation-attested native integration evidence proposal | Proposed (not adopted as a standalone acceptance decision) | `PARTIAL` (offline skeletons + diagnostic runs only; native capabilities unverified) |
 | [0031](../decisions/0031-phase1-closure-2026-12-29.md) | Remove independent-participant C-2; close Phase 1 via C1-IA diagnostic matrix + C-3/C-4/C-5 | Accepted (2026-12-29, maintainer FeiSaMa explicit authorization) | `DONE` for Phase 1 gate; C1–C10 native rows remain `UNVERIFIED` |
-| [0032](../decisions/0032-m4-first-m6m7-preresearch.md) | Phase 2 mainline prioritizes M4; M5 minimal slices; M6/M7 pre-research in parallel with non-formal boundary | Accepted (2026-12-30, maintainer FeiSaMa route decision) | `IN PROGRESS` (M4 not implemented; pre-research only) |
+| [0032](../decisions/0032-m4-first-m6m7-preresearch.md) | Phase 2 mainline prioritizes M4; M5 minimal slices; M6/M7 pre-research in parallel with non-formal boundary | Accepted (2026-12-30, maintainer FeiSaMa route decision) | `IN PROGRESS` (M4 local pieces implemented; review remediation in progress; Phase 2 not entered) |
+| [0033](../decisions/0033-m4-run-binding-minimal-slice.md) | Minimal M4 Run–Snapshot binding record slice (`molt.run-binding/1`) with frozen v1 semantics | Accepted (2026-12-30, maintainer FeiSaMa ruling; minimal Binding v1 semantics frozen) | `PARTIAL` (local sidecar record/query implemented; refs/descriptor/intent/recovery/real closure not implemented) |
+| [0034](../decisions/0034-snapshot-reference-lifecycle.md) | Read-only derived Snapshot reference projection and active-only protection | Accepted (2026-12-30, maintainer FeiSaMa; minimal projection/protection semantics frozen) | `PARTIAL` (reference protection implemented; release/tombstone/GC and real closure not implemented) |
+| [0035](../decisions/0035-execution-descriptor.md) | Minimal Execution Descriptor sidecar with one-way binding association and declared input availability evaluation | Accepted (2026-12-30, maintainer FeiSaMa; minimal Descriptor semantics and five invariants frozen) | `PARTIAL` (descriptor record/query and evaluate implemented; Dispatch Intent/recovery and real closure not implemented) |
+| [0036](../decisions/0036-dispatch-intent-recovery.md) | Local Dispatch Intent sidecar and conservative recovery state machine | Accepted (2026-12-30, maintainer FeiSaMa; two limitations recorded) | `PARTIAL` (local intent/event store and recovery implemented; real dispatch and adapter capabilities not implemented) |
+| [0037](../decisions/0037-real-closure-verification.md) | Read-only real Kernel + OpenCode no-model pinned-read closure verification | Accepted (limited verification conclusion, 2026-12-30, maintainer FeiSaMa) | `PARTIAL` (real kernel and opencode debug-agents integration tests pass locally; no model calls, real dispatch or adapter capabilities) |
+| [0038](../decisions/0038-phase2-entry-and-m5-slice.md) | Phase 2 entry eligibility and first M5 slice (Session metadata + checkpoint minimal slice) | Accepted (2026-12-30, maintainer FeiSaMa; Phase 2 / M5-S1 started) | `IN PROGRESS` (M5-S1 starting; M4 remaining items tracked in parallel) |
 
 The statuses above are the ADRs' own; the implementation tokens are this audit's and are not
 ADR amendments.
@@ -187,6 +193,9 @@ it, and where it is visible. None of these has an ADR.
 | #98 `7c293ce` | v8 program-doc reconciliation with merged #88–#97; ADR-0028 B2 ruling and revised ADR-0029 acceptance recorded. [Backlog](../../project-management/tasks/phase-1-backlog.md) |
 | #99 `1f5e2ca` | Phase-1 acceptance evidence table and V8R-15 dependency-anomaly remediation plan added. [Evidence table](../recovery/phase-1-acceptance-evidence-table.md) · [V8R-15 plan](../research/v8r15-dependency-anomaly-remediation-plan.md) |
 | #100 `177830b` | C-1 route-A observer prototype M1–M4 (synthetic lifecycle, socket stream, bypass coverage table) merged; M5/req6 offline assessment STOP-NO-AUDITABLE-EDGE under strict standard. No C-1/Phase-1 status change. [Observer tools](../../tools/l3_observer/README.md) |
+| 2026-12-30 | Maintainer FeiSaMa ruled ADR-0033 Accepted and froze minimal Binding v1 semantics (local sidecar record/query only; no real dispatch until items 3–5 guarantees). [ADR-0033](../decisions/0033-m4-run-binding-minimal-slice.md) |
+| 2026-12-30 | Maintainer FeiSaMa accepted ADR-0034 and ADR-0035, freezing minimal Snapshot reference protection and Execution Descriptor semantics, with five invariants: unique valid Binding association; no silent Descriptor replacement; version strings/mutable paths/`latest` cannot alone prove fixed input; missing or unverifiable required inputs are `unavailable`; unavailable inputs must not enter real Dispatch. [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md) · [ADR-0035](../decisions/0035-execution-descriptor.md) |
+| 2026-12-30 | PR #176 CI run 52767152372 all checks pass (including native packages 3 distros); [M4 acceptance matrix](../recovery/m4-acceptance-matrix.md) established without claiming M4/Phase 2 completion; [ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md) filed as Proposed awaiting maintainer ruling. |
 
 The local history records all five v7 merges. It records review-related corrections, with named
 non-author approval for each PR still unverified from this checkout. The [task backlog](../../project-management/tasks/phase-1-backlog.md)
@@ -196,8 +205,17 @@ tracks the outstanding acceptance checks.
 
 The following record what remains open or is not a decision. Where an ADR has been accepted, only its accepted scope is a decision; the open remainder below must not be cited as decided.
 
-1. **M4 Run Contract.** ADR-0029 has accepted the minimum Run–Snapshot binding semantics.
-   Run binding remains unimplemented; fields, encoding, storage, and API remain open for M4.
+1. **M4 Run Contract.** ADR-0029 has accepted the minimum Run–Snapshot binding semantics;
+   ADR-0033 (2026-12-30) has ruled and frozen the minimal Binding v1 record layer.
+   ADR-0034 and ADR-0035 (2026-12-30) are Accepted and freeze the minimal Snapshot
+   reference projection/protection and Execution Descriptor semantics. Local Dispatch
+   Intent/recovery and real Kernel/OpenCode no-model closure verification are implemented;
+   ADR-0036 and ADR-0037 (limited verification conclusion) are Accepted (2026-12-30).
+   Real dispatch, adapter capability verification (query/replay/confirm-not-dispatched/
+   cancel) and Phase 2 entry remain open; Binding must not drive real dispatch.
+   Current evidence and gaps: [M4 acceptance matrix](../recovery/m4-acceptance-matrix.md);
+   proposed Phase 2 entry eligibility and first M5 slice:
+   [ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md) (Proposed, awaiting ruling).
    See the [invariant map](invariant-map.md#run-contract-r1-r16) for coverage gaps.
 2. **Kernel extension for project trees.** ADR-0027 lists kernel extension, tree GC, and the
    independent trial as remaining (`docs/decisions/0027-project-mode-and-advise.md:9`). The
@@ -227,7 +245,7 @@ The following record what remains open or is not a decision. Where an ADR has be
 ## How to add a decision
 
 1. Create `docs/decisions/NNNN-slug.md` with the next unused number. The highest present is
-   `0032`; `0016` and `0017` are retired and must not be reused.
+   `0038`; `0016` and `0017` are retired and must not be reused.
 2. Include the status table used by the recent ADRs (status, date, baseline; add
    implementation status when the ADR is a draft that has partial delivery).
 3. State the decision, the alternatives considered, the consequences, and the alternatives

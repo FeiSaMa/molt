@@ -231,7 +231,7 @@ class Project:
             raise ValueError("files 必须是非空相对路径数组")
         validate_paths(self.files)
         if any(is_reserved_project_path(path) for path in self.files):
-            raise ValueError("project-state is a reserved managed path")
+            raise ValueError("project-state and run-state are reserved managed paths")
         self.config = config
         self.config_path = config_path
         self.identity = sha256_bytes(canonical_json_bytes([str(self.edits), str(self.exports), sorted(self.files)]))

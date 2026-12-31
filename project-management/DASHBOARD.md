@@ -14,7 +14,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
-| Current route | [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md) — M4 first; M6/M7 pre-research in parallel | 2026-12-30 |
+| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 Session Metadata/Checkpoint NEXT; M4 remaining tracked in parallel | 2026-12-30 |
 
 ## Top blockers
 
@@ -44,6 +44,18 @@ verified_at: 2026-12-29
 
 2026-12-30 — [ADR-0032](../docs/decisions/0032-m4-first-m6m7-preresearch.md) records the next route: Phase 2 mainline starts with M4 Run Binding, M5 minimal slices, permissions/approval/evidence closure; M6/M7 pre-research runs in parallel on real Miyu tasks with `formal=false` boundary.
 
+2026-12-30 — [ADR-0033](../docs/decisions/0033-m4-run-binding-minimal-slice.md) Accepted by maintainer FeiSaMa, freezing minimal Binding v1 semantics; `run-state/` added as a reserved project path. Current order: 1 reserved paths → 2 ADR-0033 ruling → 3 Snapshot live-reference lifecycle → 4 Execution Descriptor → 5 Dispatch Intent + recovery state machine → 6 real Kernel/Harness closure. Binding must not drive real dispatch before items 3–5 guarantees. Phase 1 remains DONE; route unchanged.
+
+2026-12-30 — maintainer FeiSaMa accepted [ADR-0034](../docs/decisions/0034-snapshot-reference-lifecycle.md) and [ADR-0035](../docs/decisions/0035-execution-descriptor.md), freezing minimal Snapshot reference protection and Execution Descriptor semantics with five invariants: Descriptor must associate a unique valid Binding; no silent Descriptor replacement for the same Run; version strings, mutable paths or `latest` cannot alone prove fixed input; missing or unverifiable required inputs are explicitly `unavailable`; unavailable inputs must not enter real Dispatch. Work is now at item 5 (Dispatch Intent + recovery state machine), still to do; the dispatch boundary is unchanged. Phase 1 remains DONE; route state and phase status unchanged.
+
+2026-12-30 — maintainer FeiSaMa accepted [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) and formally started Phase 2 / M5-S1. M5-S1 acceptance is limited to stable session_id create/query, explicit-identity Session Checkpoint, durable idempotent/conflict records, restore without implicit Workspace Snapshot switch, fail-closed missing/corrupt/unverifiable states, tests/contract docs/independent Critic review; no full Session Tree, Memory, model routing or self-built Runtime. Route: M4 remaining invariants/acceptance (PARTIAL, parallel) → M5-S1 NEXT → M5-S2 Deny-first/three-state approval PLANNED → M5-S3 external execution wiring PLANNED → Phase 2 closure PENDING; M6/M7 pre-research independent. Phase 1 remains DONE.
+
+2026-12-30 — items 5 and 6 implemented on `work/m4-run-binding` for maintainer review: [ADR-0036](../docs/decisions/0036-dispatch-intent-recovery.md) (local dispatch intent + conservative recovery, Proposed), [ADR-0037](../docs/decisions/0037-real-closure-verification.md) (real kernel + real OpenCode `debug agents` no-model pinned-read closure, Proposed). Verified ad-hoc 66 tests passed with real `MOLT_KERNEL_BIN` and real `opencode`, ruff clean. No model inference, real dispatch, external side effects or adapter capability verification; `ready` remains false. Phase 1 remains DONE; route state and phase status unchanged.
+
+2026-12-30 — maintainer FeiSaMa accepted ADR-0036 (with two limitations) and ADR-0037 (limited verification conclusion). Feature expansion paused; next action is a branch-wide cross-slice review of `work/m4-run-binding` (persistence order, concurrency, crash windows, multi-sidecar referential consistency) before architectural audit, fault injection, push/PR/CI, R1–R16 acceptance matrix and Phase 2 gate ruling.
+
+2026-12-30 — `work/m4-run-binding` pushed as PR #176; CI run 52767152372 all checks pass (lint/schema/boundary/audit/kernel/full-suite/secret-scan plus native packages 3-distro build/install checks). [M4 acceptance matrix](../docs/recovery/m4-acceptance-matrix.md) established (does not claim M4/Phase 2 complete). [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) is Proposed, awaiting maintainer ruling on Phase 2 entry eligibility and the first M5 slice. Phase 1 remains DONE; route state and phase status unchanged.
+
 ## Evidence index
 
 | Document | Covers |
@@ -51,6 +63,7 @@ verified_at: 2026-12-29
 | [v8-repository-state.md](../docs/recovery/v8-repository-state.md) | Historical branch, PR, CI, and test snapshot at `dae1f6f` |
 | [universal-integration-readiness.md](../docs/recovery/universal-integration-readiness.md) | Historical `dae1f6f` readiness assessment; current status in ADR-0031 |
 | [phase-1-closure-2026-12-29.md](../docs/recovery/phase-1-closure-2026-12-29.md) | 2026-12-29 Phase 1 closure evidence index (C-1/C-3/C-4/C-5) |
+| [m4-acceptance-matrix.md](../docs/recovery/m4-acceptance-matrix.md) | M4 R1–R16 acceptance evidence matrix at `eea3ab3` (PR #176, CI run 52767152372); does not claim M4/Phase 2 complete |
 | [v7-delivery-closure.md](../docs/recovery/v7-delivery-closure.md) | Pre-merge v7 dependency graph and review criteria |
 | [v7-architecture-integration-assessment.md](../docs/recovery/v7-architecture-integration-assessment.md) | Pre-merge v7 layer mapping, kernel boundary impact, F07/F08 limits |
 | [implementation-documentation-audit.md](../docs/recovery/implementation-documentation-audit.md) | Contract register, contradictions, stale claims, smallest corrections |

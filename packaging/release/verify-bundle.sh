@@ -41,6 +41,8 @@ for name in ("molt", "attic", "bench", "shells", "scenarios", "schemas", "tests"
 runtime = {
     "molt/__init__.py", "molt/__main__.py", "molt/cli.py", "molt/kernel_client.py",
     "molt/project_advise.py", "molt/project_cli.py", "molt/project_state.py",
+    "molt/run_binding.py", "molt/run_descriptor.py", "molt/run_integration.py",
+    "molt/run_intent.py", "molt/run_reference.py",
     "molt/version_cli.py", "molt/version_files.py",
     "molt/version_workers.py", "molt/versioning.py", "molt/core/__init__.py",
     "molt/core/errors.py", "molt/core/fsutil.py", "molt/core/hash.py",
