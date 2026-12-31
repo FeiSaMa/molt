@@ -6,8 +6,8 @@
 - `<workspace>/session-state/sessions.jsonl`
 - `<workspace>/session-state/checkpoints.jsonl`
 
-状态为 Proposed，契约草案见 [ADR-0039](../decisions/0039-session-metadata-checkpoint.md)
-（待维护者评审）。本切片只实现本地记录、校验与只读恢复报告；不实现完整
+状态为 Accepted（设计方向接受，PR 暂缓合并），见 [ADR-0039](../decisions/0039-session-metadata-checkpoint.md)
+（2026-12-31）。本切片只实现本地记录、校验与只读恢复报告；不实现完整
 Session Tree/fork、Memory、模型路由、Runtime、权限/审批、Run 派发，也不修改
 kernel、schema 或 protocol。`restore_session` 严格只读，**不切换 Workspace
 Snapshot**，也不执行文件回退。
@@ -192,4 +192,5 @@ python -m pytest -q -rs tests/test_session_state.py \
   已提交或内容匹配；本模块不改变 kernel、schema 或 protocol。
 - 错误 owner 检查依赖文件系统 stat 比较，普通用户无法在不改属主的情况下构造并
   直接测试该分支；整链重写与尾截断在本地不可检测。
-- 本模块不声明 M5-S1 或 Phase 2 完成；ADR-0039 仍待维护者评审与独立 Critic 审查。
+- 本模块不声明 M5-S1、M5 或 Phase 2 完成；ADR-0039 已 Accepted（设计方向接受），独立 Critic 审查通过，Draft PR 以 `work/m4-run-binding` 为临时 base，暂缓合并。
+- 保留限制：Checkpoint 引用不等于 Snapshot 生命周期保护；`restore_session` 当前仅解析并返回恢复材料，不代表 Runtime 会话已经恢复；哈希链与本地持久化记录不构成独立真实性证明；M5-S1 不代表完整 Session Tree 或 M5 验收完成。
