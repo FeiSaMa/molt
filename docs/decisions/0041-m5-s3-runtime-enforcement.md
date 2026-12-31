@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；六项裁决全部 ACCEPT 并附约束；当前仅授权 S3a 离线实现，真实 Harness 派发及副作用操作另行单独授权）。S3a 已合并 `19c28c7` 并验收关闭；**M5-S3 整体仍为 PARTIAL**；S3b–S3d 待另行授权 |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；六项裁决全部 ACCEPT 并附约束）。S3a 合并 `19c28c7` 并验收关闭；S3b 合并 `4050b4b` 并正式关闭（CLOSED）。S3c PR #183 IN PROGRESS，已本地实现无模型接线，待 Critic 修复复核、ThinkPad 复验与合并。真实模型调用、外部副作用及 S3d 未授权（见 ADR-0043）；**M5-S3 整体仍为 PARTIAL** |
 | 日期 | 2026-12-31 |
 | 基线 | `e01efbe`（`main`，M5-S2 合并后；分支 `work/m5-s3-runtime-enforcement`） |
 | 关联 | [ADR-0038](0038-phase2-entry-and-m5-slice.md)、[ADR-0039](0039-session-metadata-checkpoint.md)、[ADR-0040](0040-permission-evaluator-approval-store.md)、[ADR-0033](0033-m4-run-binding-minimal-slice.md)–[ADR-0037](0037-real-closure-verification.md)、[ADR-0023](0023-permissions-sandbox.md) |
@@ -165,7 +165,7 @@ External Execution Request（Miyu / OpenCode / Codex）
   - `S3a · Authorization Gate`；`S3b · Consumption & Isolation`；
   - `S3c · External Harness`；`S3d · Integrated Verification`。
 - **每片合并并建立新 main 基线后，再启动下一片，不积累依赖分支。**
-- **当前仅授权 S3a 的离线实现**；真实 Harness 派发及副作用操作仍需后续单独授权。
+- 初始授权仅覆盖 S3a 离线实现。后续授权见 ADR-0042 和 ADR-0043，S3c 限无模型接线。真实模型调用、外部副作用及 S3d 仍需另行授权。
 
 ### D7：非目标（明确不做）
 
@@ -197,7 +197,7 @@ External Execution Request（Miyu / OpenCode / Codex）
   “宁可损失一次执行机会，也不能因为恢复机制存在歧义而产生第二次未经授权的执行”。
 
 **验收状态**：M5-S3a 已合并 `19c28c7` 并验收关闭（独立 Critic 两轮 + 定向 Critic 修复；CI 12/12）；
-M5-S3 整体仍 **PARTIAL**；S3b 等待单独授权，不提前开放真实派发或外部副作用。
+M5-S3 整体仍 **PARTIAL**；S3b 已合并 `4050b4b` 并正式 CLOSE；S3c PR #183 IN PROGRESS（本地无模型接线实现 + ThinkPad 真实验收）；S3d 未授权；真实模型调用与外部副作用未授权，不提前开放真实派发。
 
 ## 非声明
 

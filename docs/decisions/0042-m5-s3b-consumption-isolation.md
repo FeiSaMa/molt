@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；Q1–Q6 全部裁决：Q1/Q2/Q4/Q6 接受，Q3/Q5 附条件接受；S3b 实现按本契约与约束推进） |
+| 状态 | Accepted（维护者 FeiSaMa，2026-12-31；Q1–Q6 全部裁决：Q1/Q2/Q4/Q6 接受，Q3/Q5 附条件接受）。**S3b 已合并 `4050b4b` 并正式 CLOSE（2026-12-31）**；两项已知限制（跨文件一致性限当前 Run；`intent_unconsumed` 保守拒绝/无续接）保留；M5-S3 仍 PARTIAL（S3c 设计/接线授权，S3d 未启动） |
 | 日期 | 2026-12-31 |
 | 基线 | `23aa150`（`main`，S3a 合并并验收关闭后；分支 `work/m5-s3b-consumption-isolation`） |
 | 关联 | [ADR-0041](0041-m5-s3-runtime-enforcement.md)（Accepted，含 S3b 前置不变量补充裁决）、[ADR-0040](0040-permission-evaluator-approval-store.md)、[ADR-0039](0039-session-metadata-checkpoint.md)、[ADR-0033](0033-m4-run-binding-minimal-slice.md)–[ADR-0037](0037-real-closure-verification.md) |

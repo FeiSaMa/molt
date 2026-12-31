@@ -1,7 +1,8 @@
-"""Synthetic JSON-lines transport and an opt-in version-only probe."""
+"""Synthetic transport, version probe and fixed standalone CLI requests."""
 
 import json
 import os
+import re
 import selectors
 import subprocess
 import time
@@ -12,6 +13,29 @@ from .errors import AdapterError
 
 class TransportError(AdapterError):
     pass
+
+
+OPENCODE = "/usr/bin/opencode"
+WRITE_BODY = "molt-s3c-synthetic"
+
+
+def no_model_argv(task: dict) -> list[str]:
+    """Build only local OpenCode 2.6.7 API requests. Never launch a process here."""
+    prefix = [OPENCODE, "--standalone", "--print-logs", "api"]
+    if task == {"type": "interrupt"}:
+        return [*prefix, "GET", "/api/event"]
+    if (type(task) is not dict or task.keys() != {"type", "path"}
+            or type(task["path"]) is not str
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.txt", task["path"])):
+        raise ValueError("invalid controlled task")
+    path = task["path"]
+    if task["type"] == "read_snapshot_digest":
+        return [*prefix, "GET", f"/api/fs/read/{path}?location[directory]=/snapshot"]
+    if task["type"] == "approved_write":
+        return [*prefix, "POST",
+                f"/api/experimental/fs/write?location[directory]=/workspace&path={path}",
+                "-H", "Content-Type:application/octet-stream", "-d", WRITE_BODY]
+    raise ValueError("unsupported controlled task")
 
 
 def _nonblank(value):
