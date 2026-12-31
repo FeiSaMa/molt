@@ -9,7 +9,7 @@
 
 ## 背景
 
-S3a（离线只读 Authorization Gate）已合并 `19c28c7` 并验收关闭；S3c/S3d 已合并，M5-S3 于 2026-12-31 **CLOSED**（[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。
+S3a（离线只读 Authorization Gate）已合并 `19c28c7` 并验收关闭；M5-S3 整体仍 **PARTIAL**（提交时状态）。后续 2026-12-31：S3c/S3d 已合并，M5-S3 **CLOSED**（[关闭记录](../recovery/m5-s3-closure-2026-12-31.md)）。
 S3b 要实现 ADR-0041 D3/D4：**一次性授权消费**、**消费与 Dispatch Intent 的崩溃恢复协调**、
 **symlink/路径替换/TOCTOU 防护**与**狭窄的隔离执行边界**（仅合成任务；真实 Harness 属 S3c）。
 

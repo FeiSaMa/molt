@@ -76,7 +76,7 @@
 - **Current / Normative（当前有效规范）**：根 README、CONTRIBUTING、AGENTS、architecture.md、已接受 ADR、当前 operations 契约与使用手册。它们仍需结合各文档内的状态日期、限制与授权口径阅读。
 - **Reference / As-of（参考快照）**：architecture/ 下带 as_of 基线的视图、decision-log 的索引与历史交付表、style.md、protocol.md（生成物）。“As-of”表示在该基线成立，不自动代表当前最新实现。
 - **Historical / Superseded（历史或被后续决定替代）**：roadmap §1–§3 与 R01–R04/I01–I07 旧基线叙述、[2026-12-31 进展归档](recovery/roadmap-progress-archive-2026-12-31.md)、docs/recovery/* 历史审计与 v7/v8 记录、旧 v1 兼容与迁移说明、v2-release-1.1.0、harness-adapters 的早期探针记录、C1-IA 诊断证据、F07/F08 早期设计记录、早期 Agent/TUI 规划。保留原事实与当时口径，不当作当前状态。
-- **Research / Proposed（研究或提案）**：docs/research/*、ADR-0046（Proposed）、未接受的 Draft ADR（如 0020–0025、0030 中的历史草案边界）、p1-agent-scope、tui-gate-plan、tree-lifecycle、kernel-ext、run-contract 等方案草案。均不构成实现、实验、部署或验收承诺。
+- **Research / Proposed（研究或提案）**：docs/research/*、ADR-0046（Proposed）、未接受的 Draft/Proposed ADR（如 0020–0023、0025、0030；0024 已 Archived）、p1-agent-scope、tui-gate-plan、tree-lifecycle、kernel-ext、run-contract 等方案草案。均不构成实现、实验、部署或验收承诺。
 - **Evidence / As-of（证据材料）**：recovery/* 验收证据、C1-IA 诊断矩阵与复跑套件、l3-observer-requirements、PROVIDER-WIRING-NOTES、F07/F08 记录等。只证明其对应环境、基线与范围的结论；合成/历史回放/实际执行口径按原文保留。
 
 ## 目录索引

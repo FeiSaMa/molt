@@ -13,7 +13,7 @@ Current status, blockers, NEXT and evidence index are maintained on this page. N
 | --- | --- | --- |
 | Current status | Phase 0 DONE · Phase 1 DONE (ADR-0031) · Phase 2 IN PROGRESS (ADR-0038) · M5-S3 CLOSED (`89388cd`) · P2-0 DONE / CLOSED · **P2-1 M4 正式验收重评 NEXT**（M4 尚未正式完成）· P2-2…P2-5 PLANNED/PENDING · Phase 3/4 not started · M6/M7 pre-research only (`pre-research` / `formal=false`) | 2026-12-31 |
 | Current route | Frozen Phase 2 route P2-0 → P2-1 → P2-2 → P2-3 → P2-4 → P2-5; explicit ordering and deferrals in [docs/roadmap.md §0](../docs/roadmap.md#0-当前路线与状态摘要2027-01-01); P2-0 scope ruling [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md); M5-S1/S2/S3a–S3d merged; M5 remaining P2-2 | 2026-12-31 |
-| Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5; Phase 2 gates remain in effect | 2026-12-29 |
+| Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5; Phase 2 gates remain in effect | 2027-01-01 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
 | Evidence | [Phase 1 closure](../docs/recovery/phase-1-closure-2026-12-29.md) · [M4 acceptance matrix](../docs/recovery/m4-acceptance-matrix.md) · [M5-S3 closure record](../docs/recovery/m5-s3-closure-2026-12-31.md) | 2026-12-31 |
 
