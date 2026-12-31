@@ -620,7 +620,8 @@ fn live_tree_without_a_workspace_hides_demo_nodes_and_blocks_mock_actions() {
     assert!(!application.tree.search_input);
     assert!(application
         .status_text()
-        .is_some_and(|status| status.contains("unavailable")));
+        .is_some_and(|status| status.contains("unavailable")
+            && status.contains("no real session-tree store is connected")));
 
     let text = render(&application, 120, 40).join("\n");
     assert!(text.contains("TREE · unavailable"), "{text}");
@@ -633,33 +634,387 @@ fn live_tree_without_a_workspace_hides_demo_nodes_and_blocks_mock_actions() {
     assert!(!text.contains("f fork"), "{text}");
 }
 
+fn temp_session_store(label: &str) -> (std::path::PathBuf, molt_tui::session::SessionStore) {
+    let directory = std::env::temp_dir().join(format!(
+        "molt-tui-live-tree-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&directory).expect("create temp session root");
+    let store = molt_tui::session::SessionStore::new(directory.join("sessions"));
+    (directory, store)
+}
+
+fn append_message(
+    store: &molt_tui::session::SessionStore,
+    session: &molt_tui::session::Session,
+    role: &str,
+    content: &str,
+) {
+    store
+        .append(
+            session,
+            &molt_tui::provider::ChatMessage {
+                role: role.to_owned(),
+                content: content.to_owned(),
+            },
+        )
+        .expect("append session message");
+}
+
+fn live_tree_app(store: molt_tui::session::SessionStore) -> App {
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Tree);
+    application.mode = DataMode::Live;
+    application.store = Some(store);
+    application.refresh_live_tree();
+    application
+}
+
 #[test]
-fn live_settings_hides_the_mock_dag_and_blocks_apply() {
-    let mut application = live(Screen::Settings);
-    assert_eq!(application.unavailable_panel(), Some(Screen::Settings));
-    let active = application.mock.active_config.clone();
-    let routing = application.settings.routing;
+fn live_tree_shows_real_jsonl_sessions_and_events_without_mock_content() {
+    let (directory, store) = temp_session_store("real");
+    let session_a = store.new_session().expect("session a");
+    append_message(&store, &session_a, "user", "alpha prompt");
+    append_message(&store, &session_a, "assistant", "alpha answer");
+    let session_b = store.new_session().expect("session b");
+    append_message(&store, &session_b, "user", "beta prompt");
 
-    for key in ['j', 'a', 'd', 'r'] {
-        press(&mut application, KeyCode::Char(key));
-    }
-    press(&mut application, KeyCode::Enter);
+    let summaries = store.list().expect("list sessions");
+    assert_eq!(summaries.len(), 2);
+    let newest_id = summaries[0].id.clone();
+    let newest_preview = summaries[0].preview.clone();
+    let newest_content = if newest_id == session_a.id {
+        "alpha prompt"
+    } else {
+        "beta prompt"
+    };
+    let newest_events = store.load_events(&newest_id).expect("load newest events");
+    let first_time = newest_events.events[0].created_at.clone();
+    let expected_rows = 2 + newest_events.events.len();
 
-    assert_eq!(application.mock.active_config, active);
-    assert_eq!(application.settings.routing, routing);
-    assert!(!application.settings.detail_open);
-    assert!(application
-        .status_text()
-        .is_some_and(|status| status.contains("settings unavailable")));
+    let mut application = live_tree_app(store.clone());
+    assert!(application.unavailable_panel().is_none());
+    assert_eq!(application.live_tree_rows().len(), expected_rows);
 
     let text = render(&application, 120, 40).join("\n");
-    assert!(text.contains("SETTINGS · unavailable"), "{text}");
+    assert!(text.contains("live · session tree read-only"), "{text}");
+    assert!(text.contains("LIVE JSONL · 2 sessions"), "{text}");
+    assert!(text.contains("TREE · live JSONL · 2 sessions"), "{text}");
+    assert!(text.contains(&session_a.id), "{text}");
+    assert!(text.contains(&session_b.id), "{text}");
+    assert!(text.contains(newest_preview.as_str()), "{text}");
+    assert!(text.contains(newest_content), "{text}");
+    for mock_marker in ["demo-6", "auto/config-B", "NODE n", "fork from"] {
+        assert!(!text.contains(mock_marker), "{text}");
+    }
+    let narrow = render(&application, 80, 24).join("\n");
+    assert!(narrow.contains("live · session tree read-only"), "{narrow}");
+    assert!(narrow.contains("LIVE JSONL · 2 sessions"), "{narrow}");
+
+    // j moves from the session header to its first real JSONL event.
+    press(&mut application, KeyCode::Char('j'));
+    let event_text = render(&application, 120, 40).join("\n");
+    assert!(event_text.contains("EVENT #1 · user"), "{event_text}");
+    assert!(event_text.contains(newest_content), "{event_text}");
+    assert!(event_text.contains(&first_time), "{event_text}");
     assert!(
-        text.contains("no real config backend is connected"),
+        event_text.contains("read-only · JSONL event"),
+        "{event_text}"
+    );
+
+    // Local view-only marks work on real events without touching mock state.
+    let mock_sessions = application.mock.sessions.len();
+    press(&mut application, KeyCode::Char('p'));
+    assert_eq!(application.tree.pinned.len(), 1);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("pinned")));
+    press(&mut application, KeyCode::Char(' '));
+    assert_eq!(application.tree.marks.len(), 1);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("marked")));
+    let marked = render(&application, 120, 40).join("\n");
+    assert!(marked.contains("*pin"), "{marked}");
+    assert!(marked.contains('✓'), "{marked}");
+
+    // Fork and rollback are real-backend gaps and must not mutate mock state.
+    press(&mut application, KeyCode::Char('r'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("rollback unavailable")));
+    press(&mut application, KeyCode::Char('f'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("fork unavailable")));
+    assert_eq!(application.mock.sessions.len(), mock_sessions);
+    assert!(application.tree.rollback.is_none());
+
+    // Search filters real sessions/events and Esc restores the full tree.
+    press(&mut application, KeyCode::Char('/'));
+    assert!(application.tree.live.search_input);
+    for character in "alpha answer".chars() {
+        press(&mut application, KeyCode::Char(character));
+    }
+    let filtered = application.live_tree_rows();
+    assert!(!filtered.is_empty(), "search should match a real event");
+    for row in &filtered {
+        let session = &application.tree.live.sessions[row.session];
+        assert_eq!(session.id, session_a.id);
+    }
+    let filtered_text = render(&application, 80, 24).join("\n");
+    assert!(
+        filtered_text.contains("search: alpha answer"),
+        "{filtered_text}"
+    );
+    press(&mut application, KeyCode::Esc);
+    assert!(!application.tree.live.search_input);
+    assert!(application.tree.live.query.is_empty());
+
+    // h/l folds preserve selection and reload real events on expand.
+    press(&mut application, KeyCode::Char('k'));
+    press(&mut application, KeyCode::Char('k'));
+    press(&mut application, KeyCode::Char('h'));
+    assert_eq!(application.live_tree_rows().len(), 2);
+    press(&mut application, KeyCode::Char('l'));
+    assert_eq!(application.live_tree_rows().len(), expected_rows);
+
+    // R re-reads disk rather than serving stale in-memory events.
+    let newest_session = if newest_id == session_a.id {
+        &session_a
+    } else {
+        &session_b
+    };
+    append_message(&store, newest_session, "assistant", "fresh disk answer");
+    press(&mut application, KeyCode::Char('R'));
+    let reloaded = render(&application, 120, 40).join("\n");
+    assert!(reloaded.contains("fresh disk answer"), "{reloaded}");
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("refreshed live JSONL")));
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn live_tree_reports_session_store_errors_without_showing_mock_data() {
+    let (directory, _store) = temp_session_store("error");
+    let bad_root = directory.join("not-a-directory");
+    std::fs::write(&bad_root, "file").expect("write file as store root");
+    let broken = molt_tui::session::SessionStore::new(&bad_root);
+
+    let application = live_tree_app(broken);
+    assert!(application.unavailable_panel().is_none());
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains("live · session tree read-only"), "{text}");
+    assert!(text.contains("SESSION STORE ERROR"), "{text}");
+    assert!(text.contains("read session directory"), "{text}");
+    assert!(!text.contains("demo-6"), "{text}");
+    assert!(!text.contains("NODE n"), "{text}");
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+fn live_settings_with_provider() -> App {
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Settings);
+    application.mode = DataMode::Live;
+    application.provider = Some(molt_tui::provider::ProviderConfig {
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        model: "deepseek-flash".to_string(),
+        api_key: "sk-test-provider-secret".to_string(),
+    });
+    application
+}
+
+#[test]
+fn live_settings_renders_provider_data_and_hides_the_mock_config_dag() {
+    let application = live_settings_with_provider();
+    assert_eq!(application.unavailable_panel(), None);
+
+    // Keep the sidebar out of the frame so this checks the Settings pane itself.
+    let text = render(&application, 60, 40).join("\n");
+    for marker in [
+        "SETTINGS · deepseek-flash",
+        "PROVIDER · read-only",
+        "status     configured",
+        "model      deepseek-flash",
+        "endpoint   api.deepseek.com",
+        "credential configured · value redacted",
+        "WORKSPACE",
+        "status     not connected",
+        "config DAG · unavailable",
+        "config diff · unavailable",
+        "routing · unavailable",
+        "apply · unavailable",
+    ] {
+        assert!(text.contains(marker), "missing `{marker}` in:\n{text}");
+    }
+    for absent in [
+        "CONFIG DAG",
+        "routing suggest",
+        "low/full",
+        "fast-edit",
+        "merge",
+        "a apply",
+        "sk-test-provider-secret",
+    ] {
+        assert!(!text.contains(absent), "unexpected `{absent}` in:\n{text}");
+    }
+
+    let wide = render(&application, 120, 40).join("\n");
+    assert!(wide.contains("live · settings read-only"), "{wide}");
+    assert!(wide.contains("SETTINGS · deepseek-flash"), "{wide}");
+    assert!(wide.contains("model      deepseek-flash"), "{wide}");
+    // The sidebar remains explicitly marked demo-only; it is not live config.
+    assert!(wide.contains("CONFIG · demo only"), "{wide}");
+}
+
+#[test]
+fn live_settings_shows_provider_unavailable_states_explicitly() {
+    let mut application = live(Screen::Settings);
+    application.provider_error = Some("set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER".to_string());
+    assert_eq!(application.unavailable_panel(), None);
+
+    let text = render(&application, 60, 40).join("\n");
+    assert!(text.contains("SETTINGS · provider unavailable"), "{text}");
+    assert!(text.contains("status     unavailable"), "{text}");
+    assert!(
+        text.contains("set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER"),
         "{text}"
     );
+    assert!(text.contains("model      unavailable"), "{text}");
+    assert!(text.contains("endpoint   unavailable"), "{text}");
+    assert!(text.contains("credential unavailable"), "{text}");
+    assert!(text.contains("WORKSPACE"), "{text}");
+    assert!(!text.contains("deepseek-flash"), "{text}");
+    assert!(!text.contains("api.deepseek.com"), "{text}");
     assert!(!text.contains("CONFIG DAG"), "{text}");
-    assert!(!text.contains("a apply"), "{text}");
+
+    let blank = live(Screen::Settings);
+    let text = render(&blank, 60, 40).join("\n");
+    assert!(text.contains("no provider configured"), "{text}");
+    assert!(text.contains("status     unavailable"), "{text}");
+}
+
+#[test]
+fn live_settings_redacts_credentialed_endpoints_and_api_keys() {
+    let secret = "sk-settings-provider-secret";
+    let mut application = live_settings_with_provider();
+    application.provider.as_mut().unwrap().api_key = secret.to_string();
+
+    for (base_url, expected_endpoint) in [
+        (
+            "https://user:password@api.example/v1",
+            "endpoint   <provider endpoint>",
+        ),
+        (
+            "https://api.example:8443/v1?token=query-secret",
+            "endpoint   api.example:8443",
+        ),
+        (
+            "https://api.example/v1/path-secret",
+            "endpoint   api.example",
+        ),
+        ("not a url", "endpoint   <provider endpoint>"),
+    ] {
+        application.provider.as_mut().unwrap().base_url = base_url.to_string();
+        let text = render(&application, 60, 40).join("\n");
+        assert!(text.contains(expected_endpoint), "{base_url}:\n{text}");
+        assert!(
+            text.contains("credential configured · value redacted"),
+            "{text}"
+        );
+        for forbidden in [secret, "password", "user:", "query-secret", "path-secret"] {
+            assert!(
+                !text.contains(forbidden),
+                "{base_url} leaked `{forbidden}`:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn live_settings_keyboard_flow_explains_unavailable_actions_and_navigates() {
+    let mut application = live_settings_with_provider();
+    let active = application.mock.active_config.clone();
+    let selected = application.settings.selected;
+    let routing = application.settings.routing;
+
+    press(&mut application, KeyCode::Char('j'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("config DAG unavailable in live Settings")));
+    press(&mut application, KeyCode::Char('a'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("apply unavailable in live Settings")));
+    press(&mut application, KeyCode::Char('d'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("config diff unavailable in live Settings")));
+    assert_eq!(application.screen, Screen::Settings);
+    press(&mut application, KeyCode::Char('r'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("routing unavailable in live Settings")));
+    press(&mut application, KeyCode::Enter);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("config detail unavailable in live Settings")));
+
+    assert_eq!(application.mock.active_config, active);
+    assert_eq!(application.settings.selected, selected);
+    assert_eq!(application.settings.routing, routing);
+    assert!(!application.settings.detail_open);
+    assert!(!application.modal());
+
+    // Tab still cycles Chat -> Tree -> Settings -> Diff -> Chat in Live mode.
+    let mut navigation = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    navigation.mode = DataMode::Live;
+    navigation.composer_focused = true;
+    navigation.provider = application.provider.clone();
+    press(&mut navigation, KeyCode::Tab);
+    assert_eq!(navigation.screen, Screen::Tree);
+    press(&mut navigation, KeyCode::Tab);
+    assert_eq!(navigation.screen, Screen::Settings);
+    assert_eq!(navigation.unavailable_panel(), None);
+    assert!(!navigation.composer_focused);
+    press(&mut navigation, KeyCode::Tab);
+    assert_eq!(navigation.screen, Screen::Diff);
+    press(&mut navigation, KeyCode::Tab);
+    assert_eq!(navigation.screen, Screen::Chat);
+    assert!(navigation.composer_focused);
+}
+
+#[test]
+fn live_settings_labels_connected_workspace_information_separately() {
+    let fake = FakeMolt::new("settings-workspace");
+    let mut application = live_settings_with_provider();
+    application.version_workspace = Some(fake.workspace(4, TO, TO, EVENT_2));
+
+    let text = render(&application, 60, 40).join("\n");
+    let provider = text.find("PROVIDER").expect("provider heading");
+    let workspace = text.find("WORKSPACE").expect("workspace heading");
+    assert!(provider < workspace, "{text}");
+    for marker in [
+        "model      deepseek-flash",
+        "WORKSPACE",
+        "WORKSPACE · local · read-only",
+        &format!("state      {STATE_ID} · generation 4"),
+        "active     ",
+    ] {
+        assert!(text.contains(marker), "missing `{marker}` in:\n{text}");
+    }
+    // Workspace details sit under their own heading, not in the provider block.
+    let provider_block = &text[provider..workspace];
+    assert!(!provider_block.contains(STATE_ID), "{text}");
+    assert!(!provider_block.contains(TO), "{text}");
+
+    let wide = render(&application, 120, 40).join("\n");
+    assert!(wide.contains(&format!("active     {TO}")), "{wide}");
 }
 
 #[test]
@@ -674,13 +1029,528 @@ fn live_diff_hides_mock_hunks_and_blocks_patch_actions() {
     assert_eq!(application.diff.current, 0);
     assert!(!application.diff.split);
     assert!(!application.diff.restore);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("no real diff backend is connected")));
 
     let text = render(&application, 120, 40).join("\n");
     assert!(text.contains("DIFF · unavailable"), "{text}");
     assert!(text.contains("no real diff backend is connected"), "{text}");
+    assert!(
+        text.contains("start with --version-workspace for the read-only snapshot Diff"),
+        "{text}"
+    );
     assert!(!text.contains("+++"), "{text}");
     assert!(!text.contains("@@"), "{text}");
     assert!(!text.contains("3 hunks"), "{text}");
+}
+
+#[test]
+fn live_diff_enters_from_tab_with_a_connected_workspace() {
+    let fake = FakeMolt::new("diff-tab");
+    simple_diff_fixture(&fake);
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Settings);
+    application.mode = DataMode::Live;
+    application.version_workspace = Some(fake.workspace(2, TO, TO, EVENT_2));
+
+    press(&mut application, KeyCode::Tab);
+
+    assert_eq!(application.screen, Screen::Diff);
+    assert_eq!(application.unavailable_panel(), None);
+    let outcome = application.diff.live.as_ref().expect("tab loads live diff");
+    assert!(
+        matches!(
+            &outcome.status,
+            molt_tui::version_workspace::LiveDiffStatus::Ready(_)
+        ),
+        "{:?}",
+        outcome.status
+    );
+}
+
+#[test]
+fn live_diff_reloads_after_versions_switch() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+    let fake = FakeMolt::new("diff-switch");
+    simple_diff_fixture(&fake);
+    let branches = |generation, active, event| {
+        status_json(generation, active, TO, event)
+            .replace(r#""main":"#, &format!(r#""side":"{FROM}","main":"#))
+    };
+    fake.respond("status", &branches(2, TO, EVENT_2));
+    fake.respond("switched", &branches(3, FROM, EVENT_3));
+    fake.respond("switch", &success_receipt(3, FROM, EVENT_3));
+    fake.respond(
+        &format!("show-{FROM}"),
+        &show_json_files(FROM, &[BEFORE], &[("config.json", &test_hash(1), 4)]),
+    );
+    fake.respond(
+        &format!("show-{BEFORE}"),
+        &show_json_files(BEFORE, &[], &[]),
+    );
+    let mut app = fake.diff_app(2, TO, TO, EVENT_2);
+    press(&mut app, KeyCode::Char('R'));
+    assert!(matches!(&app.diff.live.as_ref().unwrap().status,
+        LiveDiffStatus::Ready(diff) if diff.active == TO));
+    app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('y'));
+    assert!(fake
+        .argv()
+        .contains("switch side --expect-generation 2 --expect-head"));
+    assert_eq!(app.status_text(), Some("active snapshot updated"));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.version_panel_open);
+    assert_eq!(app.screen, Screen::Diff);
+    let ws = app.version_workspace.as_ref().unwrap();
+    assert_eq!(ws.generation, 3);
+    assert_eq!(ws.active_snapshot.as_deref(), Some(FROM));
+    let status = &app.diff.live.as_ref().unwrap().status;
+    let LiveDiffStatus::Ready(diff) = status else {
+        panic!("{status:?}")
+    };
+    assert_eq!(diff.state_id, STATE_ID);
+    assert_eq!(diff.generation, ws.generation);
+    assert_eq!(diff.active, FROM);
+    assert_eq!(diff.parent, BEFORE);
+    let frame = render(&app, 120, 30).join("\n");
+    assert!(frame.contains(&format!("active {FROM}")), "{frame}");
+    assert!(!frame.contains(&format!("active {TO}")));
+}
+
+#[test]
+fn live_diff_rejects_each_stale_key_and_discards_ready_on_failed_return() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+    let fake = FakeMolt::new("diff-stale");
+    simple_diff_fixture(&fake);
+    let mut app = fake.diff_app(2, TO, TO, EVENT_2);
+    app.refresh_live_diff();
+    let active = format!("active {TO}");
+    assert!(render(&app, 120, 30).join("\n").contains(&active));
+    for field in ["state", "generation", "active"] {
+        let mut ws = fake.workspace(2, TO, TO, EVENT_2);
+        match field {
+            "state" => ws.state_id.push_str("-replacement"),
+            "generation" => ws.generation += 1,
+            _ => ws.active_snapshot = Some(FROM.into()),
+        }
+        app.version_workspace = Some(ws);
+        assert!(
+            !render(&app, 120, 30).join("\n").contains(&active),
+            "{field}"
+        );
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    press(&mut app, KeyCode::Char('r'));
+    assert!(app.diff.live.is_none());
+    fake.exit("status", 2);
+    press(&mut app, KeyCode::Char('q'));
+    assert!(matches!(
+        app.diff.live.as_ref().expect("missing error").status,
+        LiveDiffStatus::Error(_)
+    ));
+}
+
+#[test]
+fn live_diff_reads_real_managed_snapshots_and_cleans_exports() {
+    use molt_tui::version_workspace::{DiffFileStatus, LiveDiffFileBody, LiveDiffStatus};
+
+    let fake = FakeMolt::new("diff-real");
+    let old_config = test_hash(1);
+    let new_config = test_hash(2);
+    let deleted_old = test_hash(3);
+    let added_new = test_hash(4);
+    let unchanged = test_hash(5);
+    let old_blob = test_hash(6);
+    let new_blob = test_hash(7);
+    let old_latin = test_hash(8);
+    let new_latin = test_hash(9);
+    let added_big = test_hash(10);
+    let big = "x".repeat(66 * 1024);
+
+    fake.respond("status", &status_json(2, TO, TO, EVENT_2));
+    fake.respond(
+        &format!("show-{TO}"),
+        &show_json_files(
+            TO,
+            &[FROM],
+            &[
+                ("config.json", &new_config, 14),
+                ("same.txt", &unchanged, 5),
+                ("new.txt", &added_new, 6),
+                ("blob.bin", &new_blob, 4),
+                ("latin.txt", &new_latin, 4),
+                ("big.txt", &added_big, big.len() as u64),
+            ],
+        ),
+    );
+    fake.respond(
+        &format!("show-{FROM}"),
+        &show_json_files(
+            FROM,
+            &[],
+            &[
+                ("config.json", &old_config, 14),
+                ("old.txt", &deleted_old, 5),
+                ("same.txt", &unchanged, 5),
+                ("blob.bin", &old_blob, 4),
+                ("latin.txt", &old_latin, 4),
+            ],
+        ),
+    );
+    fake.snapshot_file(FROM, "config.json", b"line1\nold\nend\n");
+    fake.snapshot_file(FROM, "old.txt", b"gone\n");
+    fake.snapshot_file(FROM, "same.txt", b"same\n");
+    fake.snapshot_file(FROM, "blob.bin", [0u8, 1, 2, 0xff]);
+    fake.snapshot_file(FROM, "latin.txt", [0xff, 0xfe, b'a', b'\n']);
+    fake.snapshot_file(TO, "config.json", b"line1\nnew\nend\n");
+    fake.snapshot_file(TO, "same.txt", b"same\n");
+    fake.snapshot_file(TO, "new.txt", b"added\n");
+    fake.snapshot_file(TO, "blob.bin", [0u8, 3, 4, 0xff]);
+    fake.snapshot_file(TO, "latin.txt", [0xff, 0xfe, b'b', b'\n']);
+    fake.snapshot_file(TO, "big.txt", big.as_bytes());
+
+    let mut application = fake.diff_app(2, TO, TO, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+
+    let outcome = application.diff.live.as_ref().expect("live diff outcome");
+    assert_eq!(outcome.cleanup.as_deref(), Some("private export removed"));
+    let diff = match &outcome.status {
+        LiveDiffStatus::Ready(diff) => diff,
+        other => panic!("expected ready diff, got {other:?}"),
+    };
+    assert_eq!(diff.parent, FROM);
+    assert_eq!(diff.active, TO);
+    assert_eq!(diff.unchanged_omitted, 1);
+    assert_eq!(diff.files.len(), 6);
+    assert_eq!(diff.hunk_count(), 3);
+    let by_path = diff
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(by_path["config.json"].status, DiffFileStatus::Modified);
+    assert_eq!(by_path["old.txt"].status, DiffFileStatus::Deleted);
+    assert_eq!(by_path["new.txt"].status, DiffFileStatus::Added);
+    assert_eq!(by_path["blob.bin"].status, DiffFileStatus::Modified);
+    assert_eq!(by_path["latin.txt"].status, DiffFileStatus::Modified);
+    assert_eq!(by_path["big.txt"].status, DiffFileStatus::Added);
+    assert!(!by_path.contains_key("same.txt"));
+
+    let config_body = &by_path["config.json"].body;
+    let LiveDiffFileBody::Hunks(config_hunks) = config_body else {
+        panic!("config should have text hunks: {config_body:?}");
+    };
+    let config_lines = &config_hunks[0].lines;
+    assert!(config_lines
+        .iter()
+        .any(|line| line.kind == molt_tui::mock::DiffKind::Del && line.text == "old"));
+    assert!(config_lines
+        .iter()
+        .any(|line| line.kind == molt_tui::mock::DiffKind::Add && line.text == "new"));
+    assert!(matches!(
+        by_path["blob.bin"].body,
+        LiveDiffFileBody::Binary { .. }
+    ));
+    assert!(matches!(
+        by_path["latin.txt"].body,
+        LiveDiffFileBody::NonText { .. }
+    ));
+    assert!(matches!(
+        &by_path["big.txt"].body,
+        LiveDiffFileBody::Oversized { detail, .. } if detail.contains("byte diff preview limit")
+    ));
+
+    let argv = fake.argv();
+    assert!(argv.contains("status"), "{argv}");
+    assert!(argv.contains(&format!("show {TO}")), "{argv}");
+    assert!(argv.contains(&format!("show {FROM}")), "{argv}");
+    assert_eq!(fake.export_parents().len(), 2, "{argv}");
+    for parent in fake.export_parents() {
+        assert!(
+            !parent.exists(),
+            "export parent {parent:?} was not cleaned up"
+        );
+        assert!(!parent.starts_with(&fake.workspace), "{parent:?}");
+    }
+    for forbidden in [
+        " commit",
+        " rollback",
+        " switch",
+        " merge",
+        " recover",
+        " branch",
+        " propose",
+        " digest",
+        " run",
+        " serve",
+    ] {
+        assert!(!argv.contains(forbidden), "unexpected {forbidden}: {argv}");
+    }
+
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains(&format!("parent {FROM}")), "{text}");
+    assert!(text.contains(&format!("active {TO}")), "{text}");
+    assert!(text.contains("cleanup private export removed"), "{text}");
+    assert!(text.contains("config.json · modified"), "{text}");
+    assert!(text.contains("old.txt · deleted"), "{text}");
+    assert!(text.contains("new.txt · added"), "{text}");
+    assert!(text.contains("-old"), "{text}");
+    assert!(text.contains("+new"), "{text}");
+    assert!(text.contains("-gone"), "{text}");
+    assert!(text.contains("+added"), "{text}");
+    assert!(text.contains("binary"), "{text}");
+    assert!(text.contains("non-text"), "{text}");
+    assert!(text.contains("oversized summary"), "{text}");
+    assert!(!text.contains("same.txt"), "{text}");
+    let narrow = render(&application, 80, 24).join("\n");
+    assert!(narrow.contains("DIFF ·"), "{narrow}");
+    assert!(narrow.contains("config.json"), "{narrow}");
+}
+
+#[test]
+fn live_diff_scrolls_through_a_single_long_hunk_at_80x24() {
+    use molt_tui::version_workspace::{LiveDiffFileBody, LiveDiffStatus};
+    let fake = FakeMolt::new("diff-long");
+    simple_diff_fixture(&fake);
+    let mut app = fake.diff_app(2, TO, TO, EVENT_2);
+    app.refresh_live_diff();
+    let LiveDiffStatus::Ready(diff) = &mut app.diff.live.as_mut().unwrap().status else {
+        panic!("expected ready fixture");
+    };
+    let LiveDiffFileBody::Hunks(hunks) = &mut diff.files[0].body else {
+        panic!("expected text");
+    };
+    assert_eq!(hunks.len(), 1);
+    let line = hunks[0].lines.last().unwrap().clone();
+    hunks[0].lines = (1..=55)
+        .map(|n| molt_tui::mock::DiffLine {
+            new: Some(n),
+            text: format!("row-{n:02}"),
+            ..line.clone()
+        })
+        .collect();
+    let frame = |app: &App| render(app, 80, 24).join("\n");
+    let first = frame(&app);
+    assert!(first.contains("row-01") && !first.contains("row-55"));
+    press(&mut app, KeyCode::Char('j'));
+    assert_ne!(frame(&app), first);
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(frame(&app), first);
+    let mut pages = first;
+    for _ in 0..8 {
+        press(&mut app, KeyCode::PageDown);
+        pages.push_str(&frame(&app));
+    }
+    for n in 1..=55 {
+        assert!(pages.contains(&format!("row-{n:02}")), "skipped row {n}");
+    }
+    assert!(frame(&app).contains("row-55"));
+    press(&mut app, KeyCode::Char('n'));
+    assert!(frame(&app).contains("row-01"));
+}
+
+#[test]
+fn live_diff_pages_binary_and_oversized_summaries_without_hunks_at_80x24() {
+    use molt_tui::version_workspace::{
+        DiffFileStatus, LiveDiffFile, LiveDiffFileBody, LiveDiffStatus,
+    };
+    let fake = FakeMolt::new("diff-summaries");
+    simple_diff_fixture(&fake);
+    let mut app = fake.diff_app(2, TO, TO, EVENT_2);
+    app.refresh_live_diff();
+    let LiveDiffStatus::Ready(diff) = &mut app.diff.live.as_mut().unwrap().status else {
+        panic!("expected ready fixture");
+    };
+    diff.files = (0..30)
+        .map(|i| LiveDiffFile {
+            path: format!("item-{i:02}.bin"),
+            status: DiffFileStatus::Added,
+            body: if i == 29 {
+                LiveDiffFileBody::Oversized {
+                    old_bytes: None,
+                    new_bytes: Some(3000000),
+                    detail: "limit".into(),
+                }
+            } else {
+                LiveDiffFileBody::Binary {
+                    old_bytes: None,
+                    new_bytes: Some(20),
+                }
+            },
+        })
+        .collect();
+    assert_eq!(diff.hunk_count(), 0);
+    let frame = |app: &App| render(app, 80, 24).join("\n");
+    let first = frame(&app);
+    assert!(first.contains("item-00.bin") && !first.contains("item-29.bin"));
+    let mut pages = first.clone();
+    for _ in 0..8 {
+        press(&mut app, KeyCode::PageDown);
+        pages.push_str(&frame(&app));
+    }
+    assert!(frame(&app).contains("oversized summary"));
+    for i in 0..30 {
+        assert!(
+            pages.contains(&format!("item-{i:02}.bin")),
+            "skipped file {i}"
+        );
+    }
+    for _ in 0..8 {
+        press(&mut app, KeyCode::PageUp);
+        frame(&app);
+    }
+    assert_eq!(frame(&app), first);
+}
+
+#[test]
+fn live_diff_blocks_apply_and_restore_without_claiming_success() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+
+    let fake = FakeMolt::new("diff-readonly-keys");
+    simple_diff_fixture(&fake);
+    let mut application = fake.diff_app(2, TO, TO, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+    assert!(matches!(
+        application
+            .diff
+            .live
+            .as_ref()
+            .map(|outcome| &outcome.status),
+        Some(LiveDiffStatus::Ready(_))
+    ));
+
+    press(&mut application, KeyCode::Char('a'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("apply unavailable in live Diff")));
+    press(&mut application, KeyCode::Char('r'));
+    assert!(!application.diff.restore);
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("restore unavailable in live Diff")));
+    press(&mut application, KeyCode::Char('o'));
+    assert!(application
+        .status_text()
+        .is_some_and(|status| status.contains("pager unavailable in live Diff")));
+
+    let text = render(&application, 120, 40).join("\n");
+    assert!(!text.contains("patch applied"), "{text}");
+    assert!(!text.contains("restored working tree"), "{text}");
+    assert!(!text.contains("RESTORE"), "{text}");
+    let argv = fake.argv();
+    for forbidden in [
+        "commit-files",
+        "rollback",
+        "switch",
+        "merge",
+        "recover",
+        "apply",
+    ] {
+        assert!(!argv.contains(forbidden), "unexpected {forbidden}: {argv}");
+    }
+    for parent in fake.export_parents() {
+        assert!(
+            !parent.exists(),
+            "export parent {parent:?} was not cleaned up"
+        );
+    }
+}
+
+#[test]
+fn live_diff_empty_workspace_is_explicit_and_read_only() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+
+    let fake = FakeMolt::new("diff-empty");
+    fake.respond("status", &initial_status_json());
+    let mut application = fake.diff_app(0, FROM, FROM, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+    let outcome = application.diff.live.as_ref().unwrap();
+    assert!(
+        matches!(outcome.status, LiveDiffStatus::Empty(_)),
+        "{:?}",
+        outcome.status
+    );
+    assert_eq!(outcome.cleanup, None);
+    assert!(!fake.argv().contains("export"), "{}", fake.argv());
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains("LIVE DIFF · EMPTY"), "{text}");
+    assert!(!text.contains("+++"), "{text}");
+}
+
+#[test]
+fn live_diff_rejects_multi_parent_merge_snapshots_as_unsupported() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+
+    let fake = FakeMolt::new("diff-merge");
+    let hash = test_hash(1);
+    fake.respond("status", &status_json(3, NEW, NEW, EVENT_3));
+    fake.respond(
+        &format!("show-{NEW}"),
+        &show_json_files(NEW, &[FROM, SIDE], &[("config.json", &hash, 4)]),
+    );
+    let mut application = fake.diff_app(3, NEW, NEW, EVENT_3);
+    press(&mut application, KeyCode::Char('R'));
+    let outcome = application.diff.live.as_ref().unwrap();
+    let LiveDiffStatus::Unsupported(detail) = &outcome.status else {
+        panic!("expected unsupported, got {:?}", outcome.status);
+    };
+    assert!(detail.contains("multi-parent"), "{detail}");
+    assert_eq!(outcome.cleanup, None);
+    assert!(!fake.argv().contains("export"), "{}", fake.argv());
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains("LIVE DIFF · UNSUPPORTED"), "{text}");
+    assert!(text.contains("multi-parent"), "{text}");
+}
+
+#[test]
+fn live_diff_reports_cli_errors_and_export_mismatch_without_partial_state() {
+    use molt_tui::version_workspace::LiveDiffStatus;
+
+    let failed = FakeMolt::new("diff-status-error");
+    failed.exit("status", 2);
+    failed.stderr("status", "error: workspace unavailable\n");
+    let mut application = failed.diff_app(2, TO, TO, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+    let outcome = application.diff.live.as_ref().unwrap();
+    assert!(
+        matches!(outcome.status, LiveDiffStatus::Error(_)),
+        "{:?}",
+        outcome.status
+    );
+    assert_eq!(outcome.cleanup, None);
+    assert!(!failed.argv().contains("export"), "{}", failed.argv());
+    let text = render(&application, 120, 40).join("\n");
+    assert!(text.contains("LIVE DIFF · ERROR"), "{text}");
+    assert!(!text.contains("+++"), "{text}");
+
+    let mismatched = FakeMolt::new("diff-export-mismatch");
+    simple_diff_fixture(&mismatched);
+    mismatched.respond(
+        "export",
+        &format!(r#"{{"snapshot":"{SIDE}","tree":"/tmp/wrong"}}"#),
+    );
+    let mut application = mismatched.diff_app(2, TO, TO, EVENT_2);
+    press(&mut application, KeyCode::Char('R'));
+    let outcome = application.diff.live.as_ref().unwrap();
+    let LiveDiffStatus::Error(detail) = &outcome.status else {
+        panic!("expected export mismatch error, got {:?}", outcome.status);
+    };
+    assert!(detail.contains("does not match requested"), "{detail}");
+    assert_eq!(outcome.cleanup.as_deref(), Some("private export removed"));
+    let parents = mismatched.export_parents();
+    assert_eq!(parents.len(), 1);
+    assert!(
+        !parents[0].exists(),
+        "mismatched export parent was not cleaned"
+    );
+    for forbidden in ["commit", "rollback", "switch", "merge", "recover"] {
+        assert!(
+            !mismatched.argv().contains(forbidden),
+            "{}",
+            mismatched.argv()
+        );
+    }
 }
 
 #[test]
@@ -697,7 +1567,8 @@ fn live_approval_hides_the_mock_request_and_blocks_decisions() {
     assert!(application.approvals.saved_rules.is_empty());
     assert!(application
         .status_text()
-        .is_some_and(|status| status.contains("approval unavailable")));
+        .is_some_and(|status| status.contains("approval unavailable")
+            && status.contains("no real permission engine is connected")));
 
     let text = render(&application, 120, 40).join("\n");
     assert!(text.contains("APPROVAL · unavailable"), "{text}");
@@ -745,6 +1616,102 @@ fn live_chat_keeps_the_composer_and_opens_only_the_unavailable_approval_screen()
 }
 
 #[test]
+fn mock_with_version_workspace_warns_before_activation_and_only_saves_on_confirmation() {
+    let fake = FakeMolt::new("mock-connected");
+    fake.respond("other", "{}");
+    fake.respond("status", &status_json(2, TO, TO, EVENT_2));
+    fake.respond("history", &two_commit_history());
+    fake.respond("commit", &success_receipt(3, NEW, EVENT_3));
+    let cli = molt_tui::Cli::parse(
+        [
+            "--mock",
+            "--version-workspace",
+            fake.workspace.to_str().unwrap(),
+            "--molt-bin",
+            fake.binary.to_str().unwrap(),
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    assert!(cli.mock);
+    let mut app = App::with_screen(cli.color, Screen::Chat);
+    app.version_workspace =
+        Some(VersionWorkspace::connect(cli.molt_bin, cli.version_workspace.unwrap()).unwrap());
+    assert_eq!(app.mode, DataMode::Mock);
+    app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    assert!(fake.argv().contains("recover"));
+    for (key, action) in [('z', "rollback"), ('s', "save")] {
+        press(&mut app, KeyCode::Char(key));
+        let frame = render(&app, 80, 24).join("\n");
+        assert!(frame.contains(&format!("Confirm {action}")), "{frame}");
+        assert!(frame.contains("将修改真实本地版本工作区"), "{frame}");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.version_panel_open);
+    }
+    assert!(!fake.argv().contains("rollback"));
+    press(&mut app, KeyCode::Char('s'));
+    assert!(commit_invocations(&fake).is_empty());
+    press(&mut app, KeyCode::Char('y'));
+    let writes = commit_invocations(&fake);
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].contains("--activate"));
+    assert!(writes[0].contains(fake.workspace.to_str().unwrap()));
+    assert_eq!(
+        app.version_workspace
+            .unwrap()
+            .last_save_receipt
+            .as_ref()
+            .unwrap()
+            .generation,
+        3
+    );
+}
+
+#[test]
+fn mixed_mode_help_shows_read_only_tree_and_real_versions_writes() {
+    let fake = FakeMolt::new("help-mixed");
+    fake.respond("other", "{}");
+    fake.respond("status", &status_json(2, TO, TO, EVENT_2));
+    fake.respond("history", &two_commit_history());
+    let cli = molt_tui::Cli::parse(
+        [
+            "--mock",
+            "--version-workspace",
+            fake.workspace.to_str().unwrap(),
+            "--molt-bin",
+            fake.binary.to_str().unwrap(),
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    let mut app = App::with_screen(cli.color, Screen::Chat);
+    app.version_workspace =
+        Some(VersionWorkspace::connect(cli.molt_bin, cli.version_workspace.unwrap()).unwrap());
+    app.show_help = true;
+    let text = render(&app, 120, 40).join("\n");
+    assert!(text.contains("HELP"), "{text}");
+    assert!(
+        text.contains("Versions writes: s/x/z confirm; b/u direct"),
+        "{text}"
+    );
+    assert!(text.contains("read-only fixed snapshot"), "{text}");
+    assert!(
+        !text.contains("Tree     j/k · h/l · f · r · p · Space · /"),
+        "{text}"
+    );
+
+    let mut demo = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    demo.show_help = true;
+    let demo_text = render(&demo, 120, 40).join("\n");
+    assert!(
+        demo_text.contains("Tree     j/k · h/l · f · r · p · Space · /"),
+        "{demo_text}"
+    );
+}
+
+#[test]
 fn mock_mode_still_runs_the_demo_actions() {
     let mut tree = App::with_screen(ColorMode::Ansi256, Screen::Tree);
     assert!(tree.unavailable_panel().is_none());
@@ -756,6 +1723,16 @@ fn mock_mode_still_runs_the_demo_actions() {
     settings.select_config(1);
     press(&mut settings, KeyCode::Char('a'));
     assert_eq!(settings.mock.active_config, "low/full");
+    let text = render(&settings, 120, 40).join("\n");
+    assert!(text.contains("CONFIG DAG"), "{text}");
+    assert!(text.contains("routing suggest"), "{text}");
+    assert!(text.contains("applied low/full (mock)"), "{text}");
+    // Mock keeps the detail overlay and routing cycle unaffected.
+    press(&mut settings, KeyCode::Char('r'));
+    assert_eq!(settings.settings.routing.label(), "auto");
+    press(&mut settings, KeyCode::Enter);
+    assert!(settings.settings.detail_open);
+    assert!(settings.modal());
 
     let mut approval = App::with_screen(ColorMode::Ansi256, Screen::Approval);
     press(&mut approval, KeyCode::Char('y'));
@@ -778,7 +1755,6 @@ use molt_tui::version_workspace::{
 };
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 const STATE_ID: &str = "state-1";
 const FROM: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -793,19 +1769,36 @@ const EVENT_3: &str = "sha256:66666666666666666666666666666666666666666666666666
 const EVENT_4: &str = "sha256:7777777777777777777777777777777777777777777777777777777777777777";
 const REQUEST_ID: &str = "synthetic-recovery-1234";
 
-/// Linux hands every open descriptor to a `vfork` child, so rewriting an
-/// executable while another thread forks can make a concurrent `execve` fail
-/// with ETXTBSY. Script writes and the `b` spawn sequence take one lock.
-static EXEC_LOCK: Mutex<()> = Mutex::new(());
+/// Linux duplicates every open descriptor into a forked child. If the test
+/// process itself opens a fake CLI script for writing, a concurrent test's
+/// fork can inherit that write descriptor, and an `execve` of the script while
+/// the child is still between fork and exec fails with ETXTBSY. Writing the
+/// script from a short-lived helper process keeps the test process free of
+/// writable descriptors to executable files, so concurrent spawns need no
+/// global lock and tests keep running in parallel.
+fn write_executable_script(path: &std::path::Path, script: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
 
-fn exec_lock() -> std::sync::MutexGuard<'static, ()> {
-    EXEC_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    let mut writer = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("umask 077 && cat > \"$1\" && chmod 755 \"$1\"")
+        .arg("molt-tui-fake-writer")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start fake molt script writer");
+    writer
+        .stdin
+        .take()
+        .expect("fake molt script writer stdin")
+        .write_all(script.as_bytes())
+        .expect("write fake molt script");
+    let status = writer.wait().expect("wait for fake molt script writer");
+    assert!(status.success(), "fake molt script writer failed: {status}");
 }
 
 fn press_b(application: &mut App) {
-    let _guard = exec_lock();
     application.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
 }
 
@@ -828,7 +1821,6 @@ impl FakeMolt {
         let workspace = directory.join("workspace");
         fs::create_dir_all(&workspace).unwrap();
         fs::create_dir_all(directory.join("tree")).unwrap();
-        let _guard = exec_lock();
         let binary = directory.join("molt");
         let script = format!(
             r#"#!/bin/sh
@@ -858,25 +1850,37 @@ case "$cmd" in
     if [ ! -f "$resp" ]; then resp="$DIR/show.json"; fi
     ;;
   export)
+    into=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--into" ]; then into="$a"; fi
+      prev="$a"
+    done
+    printf '%s\n' "$into" >> "$DIR/export-parents.log"
     if [ -f "$DIR/export.json" ]; then
       resp="$DIR/export.json"; codefile="$DIR/export.exit"; errfile="$DIR/export.err"
     else
-      into=""
-      prev=""
-      for a in "$@"; do
-        if [ "$prev" = "--into" ]; then into="$a"; fi
-        prev="$a"
-      done
-      tree="$into/molt-tree-fixture/project"
-      mkdir -p "$tree"
-      chmod 700 "$into/molt-tree-fixture"
-      cp -R "$DIR/tree/." "$tree/"
+      if [ -d "$DIR/trees/$5" ]; then
+        slot="$into/molt-tree-$5"
+        tree="$slot/project"
+        mkdir -p "$tree"
+        chmod 700 "$slot"
+        cp -R "$DIR/trees/$5/." "$tree/"
+      else
+        tree="$into/molt-tree-fixture/project"
+        mkdir -p "$tree"
+        chmod 700 "$into/molt-tree-fixture"
+        cp -R "$DIR/tree/." "$tree/"
+      fi
       find "$tree" -type d -exec chmod 500 {{}} +
       find "$tree" -type f -exec chmod 400 {{}} +
       printf '{{"snapshot":"%s","tree":"%s"}}\n' "$5" "$tree"
       exit 0
     fi
     ;;
+  switch)
+    cp "$DIR/switched.json" "$DIR/status.json"
+    resp="$DIR/switch.json"; codefile="$DIR/switch.exit"; errfile="$DIR/switch.err" ;;
   commit-files)
     resp="$DIR/commit.json"; codefile="$DIR/commit.exit"; errfile="$DIR/commit.err"
     prev=""
@@ -897,20 +1901,7 @@ exit 0
 "#,
             dir = directory.display()
         );
-        let staging = directory.join("molt.staging");
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o755)
-                .open(&staging)
-                .unwrap();
-            file.write_all(script.as_bytes()).unwrap();
-            file.sync_all().unwrap();
-        }
-        fs::rename(&staging, &binary).unwrap();
+        write_executable_script(&binary, &script);
         Self {
             directory,
             binary,
@@ -946,6 +1937,22 @@ exit 0
         fs::write(path, contents).unwrap();
     }
 
+    fn snapshot_file(&self, snapshot: &str, path: &str, contents: impl AsRef<[u8]>) {
+        let path = self.directory.join("trees").join(snapshot).join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    fn export_parents(&self) -> Vec<PathBuf> {
+        fs::read_to_string(self.directory.join("export-parents.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(PathBuf::from)
+            .collect()
+    }
+
     fn argv(&self) -> String {
         fs::read_to_string(self.directory.join("argv.log")).unwrap_or_default()
     }
@@ -961,10 +1968,14 @@ exit 0
         )
     }
 
-    fn app(&self, generation: u64, active: &str, main_head: &str, last_event: &str) -> App {
-        let mut application = App::with_screen(ColorMode::Ansi256, Screen::Tree);
-        application.mode = DataMode::Live;
-        application.version_workspace = Some(VersionWorkspace {
+    fn workspace(
+        &self,
+        generation: u64,
+        active: &str,
+        main_head: &str,
+        last_event: &str,
+    ) -> VersionWorkspace {
+        VersionWorkspace {
             binary: self.binary.clone(),
             workspace: self.workspace.clone(),
             state_id: STATE_ID.to_owned(),
@@ -987,8 +1998,23 @@ exit 0
             reader_selected: 0,
             reader_preview: String::new(),
             retired_reader_parents: Vec::new(),
-        });
+        }
+    }
+
+    fn app(&self, generation: u64, active: &str, main_head: &str, last_event: &str) -> App {
+        let mut application = App::with_screen(ColorMode::Ansi256, Screen::Tree);
+        application.mode = DataMode::Live;
+        application.version_workspace =
+            Some(self.workspace(generation, active, main_head, last_event));
         application.version_panel_open = true;
+        application
+    }
+
+    fn diff_app(&self, generation: u64, active: &str, main_head: &str, last_event: &str) -> App {
+        let mut application = App::with_screen(ColorMode::Ansi256, Screen::Diff);
+        application.mode = DataMode::Live;
+        application.version_workspace =
+            Some(self.workspace(generation, active, main_head, last_event));
         application
     }
 }
@@ -1079,6 +2105,42 @@ fn show_json(snapshot: &str, parents: &[&str], files: &[(&str, u64)]) -> String 
     format!(
         r#"{{"snapshot":"{snapshot}","descriptor":{{"parents":[{parents}]}},"files":{{{files}}}}}"#
     )
+}
+
+fn test_hash(seed: u8) -> String {
+    format!("sha256:{}", format!("{seed:02x}").repeat(32))
+}
+
+fn show_json_files(snapshot: &str, parents: &[&str], files: &[(&str, &str, u64)]) -> String {
+    let parents = parents
+        .iter()
+        .map(|parent| format!("\"{parent}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let files = files
+        .iter()
+        .map(|(path, sha256, size)| format!(r#""{path}":{{"sha256":"{sha256}","size":{size}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"snapshot":"{snapshot}","descriptor":{{"parents":[{parents}]}},"files":{{{files}}}}}"#
+    )
+}
+
+fn simple_diff_fixture(fake: &FakeMolt) {
+    let old_hash = test_hash(1);
+    let new_hash = test_hash(2);
+    fake.respond("status", &status_json(2, TO, TO, EVENT_2));
+    fake.respond(
+        &format!("show-{TO}"),
+        &show_json_files(TO, &[FROM], &[("config.json", &new_hash, 4)]),
+    );
+    fake.respond(
+        &format!("show-{FROM}"),
+        &show_json_files(FROM, &[], &[("config.json", &old_hash, 4)]),
+    );
+    fake.snapshot_file(FROM, "config.json", b"old\n");
+    fake.snapshot_file(TO, "config.json", b"new\n");
 }
 
 fn success_receipt(generation: u64, snapshot: &str, event: &str) -> String {
@@ -1855,4 +2917,40 @@ fn file_recovery_reports_exit_2_as_an_input_rejection() {
     assert!(report(&application).lines[0].contains("input or workspace refused"));
     assert_eq!(commit_invocations(&fake).len(), 1);
     assert!(!fake.argv().contains("rollback"), "{}", fake.argv());
+}
+
+/// Multiple worker threads create fresh fake CLI fixtures while other workers
+/// spawn the fake CLI. Before the fixture stopped opening executable scripts
+/// from the test process, a fork in one worker could inherit another worker's
+/// write descriptor and make `execve` fail with ETXTBSY.
+#[test]
+fn parallel_fake_molt_fixtures_and_spawns_do_not_hit_text_file_busy() {
+    use std::sync::{Arc, Barrier};
+
+    const WORKERS: usize = 8;
+    const ITERATIONS: usize = 16;
+    const SPAWNS_PER_FIXTURE: usize = 2;
+
+    let barrier = Arc::new(Barrier::new(WORKERS));
+    let handles = (0..WORKERS)
+        .map(|worker| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                for round in 0..ITERATIONS {
+                    let fake = FakeMolt::new(&format!("stress-{worker}-{round}"));
+                    fake.respond("status", &initial_status_json());
+                    let mut workspace = fake.workspace(0, "", "", "");
+                    for attempt in 0..SPAWNS_PER_FIXTURE {
+                        workspace.refresh().unwrap_or_else(|error| {
+                            panic!("worker {worker} round {round} spawn {attempt}: {error:#}")
+                        });
+                    }
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    for handle in handles {
+        handle.join().expect("fake molt stress worker panicked");
+    }
 }

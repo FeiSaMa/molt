@@ -12,7 +12,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::{styled_line, wrap_text, App, StatusLevel};
+use crate::app::{display_endpoint, styled_line, wrap_text, App, StatusLevel};
 use crate::mock::Config;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +155,9 @@ impl App {
     }
 
     pub(crate) fn handle_settings_key(&mut self, key: KeyEvent) -> bool {
+        if self.mode == crate::DataMode::Live {
+            return self.handle_live_settings_key(key);
+        }
         if self.settings.detail_open {
             if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                 self.settings.detail_open = false;
@@ -215,7 +218,47 @@ impl App {
         self.set_status(StatusLevel::Success, format!("applied {id} (mock)"));
     }
 
+    fn handle_live_settings_key(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::Char('g') {
+            if let Some(workspace) = self.version_workspace.as_mut() {
+                self.config_preview = Some(workspace.config_preview().unwrap_or_else(|_| {
+                    "preview unavailable · check active managed file and pending status".into()
+                }));
+            } else {
+                self.set_status(
+                    StatusLevel::Warning,
+                    "config preview unavailable · no workspace",
+                );
+            }
+            return true;
+        }
+        let message = match key.code {
+            KeyCode::Char('a') => {
+                "apply unavailable in live Settings · read-only provider settings"
+            }
+            KeyCode::Char('d') => {
+                "config diff unavailable in live Settings · no config backend connected"
+            }
+            KeyCode::Char('r') => {
+                "routing unavailable in live Settings · read-only provider settings"
+            }
+            KeyCode::Enter => {
+                "config detail unavailable in live Settings · read-only provider settings"
+            }
+            KeyCode::Char('j') | KeyCode::Char('k') | KeyCode::Down | KeyCode::Up => {
+                "config DAG unavailable in live Settings · read-only provider settings"
+            }
+            _ => return false,
+        };
+        self.set_status(StatusLevel::Warning, message);
+        true
+    }
+
     pub(crate) fn render_settings(&self, frame: &mut Frame, area: Rect) {
+        if self.mode == crate::DataMode::Live {
+            self.render_live_settings(frame, area);
+            return;
+        }
         if area.width < 44 {
             self.render_settings_list(frame, area);
             return;
@@ -231,6 +274,135 @@ impl App {
         let inner = block.inner(columns[1]);
         frame.render_widget(block, columns[1]);
         self.render_settings_detail(frame, inner);
+    }
+
+    fn render_live_settings(&self, frame: &mut Frame, area: Rect) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let width = area.width;
+        let mut lines = vec![styled_line(
+            "PROVIDER · read-only",
+            width,
+            self.theme.title(),
+        )];
+        match &self.provider {
+            Some(provider) => {
+                lines.push(styled_line(
+                    "status     configured",
+                    width,
+                    self.theme.success(),
+                ));
+                lines.push(styled_line(
+                    format!("model      {}", provider.model),
+                    width,
+                    self.theme.text(),
+                ));
+                let endpoint = display_endpoint(&provider.base_url)
+                    .unwrap_or_else(|| "<provider endpoint>".to_owned());
+                lines.push(styled_line(
+                    format!("endpoint   {endpoint}"),
+                    width,
+                    self.theme.text(),
+                ));
+                lines.push(styled_line(
+                    "credential configured · value redacted",
+                    width,
+                    self.theme.muted(),
+                ));
+            }
+            None => {
+                let reason = self
+                    .provider_error
+                    .as_deref()
+                    .unwrap_or("no provider configured");
+                lines.push(styled_line(
+                    "status     unavailable",
+                    width,
+                    self.theme.danger(),
+                ));
+                for line in wrap_text(&format!("reason     {reason}"), width) {
+                    lines.push(styled_line(line, width, self.theme.text()));
+                }
+                lines.push(styled_line(
+                    "model      unavailable",
+                    width,
+                    self.theme.muted(),
+                ));
+                lines.push(styled_line(
+                    "endpoint   unavailable",
+                    width,
+                    self.theme.muted(),
+                ));
+                lines.push(styled_line(
+                    "credential unavailable",
+                    width,
+                    self.theme.muted(),
+                ));
+            }
+        }
+        match &self.version_workspace {
+            Some(workspace) => {
+                lines.push(styled_line(
+                    "g preview active config.json · read-only",
+                    width,
+                    self.theme.title(),
+                ));
+                if let Some(summary) = &self.config_preview {
+                    for line in wrap_text(summary, width) {
+                        lines.push(styled_line(line, width, self.theme.text()));
+                    }
+                }
+                lines.push(styled_line(
+                    "WORKSPACE · local · read-only · cached status",
+                    width,
+                    self.theme.title(),
+                ));
+                for line in wrap_text(
+                    &format!(
+                        "state      {} · generation {}",
+                        workspace.state_id, workspace.generation
+                    ),
+                    width,
+                ) {
+                    lines.push(styled_line(line, width, self.theme.text()));
+                }
+                for line in wrap_text(
+                    &format!(
+                        "active     {}",
+                        workspace.active_snapshot.as_deref().unwrap_or("none")
+                    ),
+                    width,
+                ) {
+                    lines.push(styled_line(line, width, self.theme.text()));
+                }
+            }
+            None => {
+                lines.push(styled_line("WORKSPACE", width, self.theme.title()));
+                for line in wrap_text(
+                    "status     not connected · --version-workspace to connect",
+                    width,
+                ) {
+                    lines.push(styled_line(line, width, self.theme.muted()));
+                }
+            }
+        }
+        lines.push(styled_line(
+            "UNAVAILABLE IN LIVE",
+            width,
+            self.theme.warning(),
+        ));
+        for text in [
+            "config DAG · unavailable · no config backend connected",
+            "config diff · unavailable · no config backend connected",
+            "routing · unavailable · no config backend connected",
+            "apply · unavailable · read-only provider settings",
+        ] {
+            for line in wrap_text(text, width) {
+                lines.push(styled_line(line, width, self.theme.muted()));
+            }
+        }
+        frame.render_widget(Paragraph::new(lines).style(self.theme.base()), area);
     }
 
     fn settings_row_lines(&self, config: &Config, width: u16) -> Vec<Line<'static>> {
@@ -424,6 +596,9 @@ impl App {
     }
 
     pub(crate) fn render_settings_detail_overlay(&self, frame: &mut Frame, area: Rect) {
+        if self.mode == crate::DataMode::Live {
+            return;
+        }
         let Some(config) = self.mock.configs.get(self.settings.selected) else {
             return;
         };

@@ -3,8 +3,9 @@
 //! The interactive loop, layout, theme, and selftest are real. The default
 //! Chat is a live DeepSeek stream backed by JSONL sessions ([`provider`] and
 //! [`session`]); `--mock` keeps the deterministic embedded demo, and
-//! `--selftest` always renders against mock data. W-21 still leaves tools,
-//! approvals, MCP and tree rollback on mock data.
+//! `--selftest` always renders against mock data. Live Tree reads the local
+//! JSONL session store read-only; tools, approvals, MCP and tree rollback/fork
+//! still remain on mock data or explicit unavailable states.
 
 pub mod app;
 pub mod approval;
@@ -174,15 +175,20 @@ pub const fn usage() -> &'static str {
     "molt-tui · terminal shell (v3, live DeepSeek)
 
 Usage:
-  molt-tui [--version-workspace <path>] [--molt-bin <path>] [--color 16|256|truecolor]
+  molt-tui [--version-workspace <path>] [--molt-bin <path>]
+           [--color 16|256|truecolor] [--transparent]
   molt-tui --mock [--color 16|256|truecolor] [--transparent]
   molt-tui --selftest [--width <u16> --height <u16>]
 
   Live mode is the default: Chat streams from DeepSeek and persists the
-  conversation as JSONL under ~/.local/share/molt/sessions.
-  --mock         run entirely on deterministic mock data (no network, no key)
+  conversation as JSONL under ~/.local/share/molt/sessions. Live panels without
+  a real backend (Approval, config DAG/routing/apply, live fork/rollback and
+  Diff apply/restore/pager) show unavailable and refuse their actions.
+  --mock         use demo data (no provider network or key); does not sandbox Versions
   --version-workspace <path>
-                 connect the Versions panel to an initialized local molt workspace
+                 connect a real local workspace, even with --mock; Versions
+                 can write (save, switch, rollback, restore, recover).
+                 Tree reads pinned files; snapshot Diff is live mode only.
   --molt-bin <path>  molt CLI executable (default: molt)
   --model <id>   DeepSeek model id (default deepseek-flash)
   --base-url <url>
@@ -211,7 +217,7 @@ Background:
 Keys:
   Ctrl+Q   quit
   Tab      Chat -> Tree -> Settings -> Diff
-  a        approval modal (normal mode)
+  a        approval modal (--mock; live opens an unavailable Approval panel)
   ? / Esc  toggle help
   Enter    send the Chat composer (live unless --mock)
   Ctrl+C   cancel the live stream; outside a stream, press twice to quit
@@ -222,13 +228,22 @@ Keys:
   y        copy the last answer via OSC 52 (Chat, normal mode)
 
 Screen keys:
-  Chat     type to compose · Ctrl+N new · Ctrl+O sessions · a approval
-           (--mock: t streams a 1.5s mock turn)
-  Tree     j/k move · h/l fold · f fork · r rollback · p pin
+  Chat     type to compose · Ctrl+N new · Ctrl+O sessions · y copy
+           live: a opens an unavailable Approval panel (no permission engine)
+           --mock: a approval modal · t streams a 1.5s mock turn
+  Tree     live JSONL sessions: j/k · h/l · / · R refresh · p/Space pin/mark
+           live --version-workspace: fixed snapshot tree read-only · j/k browse
+           --mock without workspace: j/k move · h/l fold · f fork · r rollback · p pin
            Space mark · / search
-  Settings j/k select · a apply · d diff · r routing · Enter detail
-  Diff     n/N hunk · s split (>=120) · a apply · r restore · o $PAGER
-  Approval y once · A always · x reject · Esc later
+  Settings live: read-only provider/workspace view · j/k, a, d, r, Enter are
+           refused (no config backend)
+           --mock: j/k select · a apply · d diff · r routing · Enter detail
+  Diff     live: read-only snapshot diff with --version-workspace
+           j/k scroll lines · PgUp/PgDn page · n/N hunk
+           s split (>=120) · R reload · a apply/r restore/o pager refused
+           --mock: n/N hunk · s split · a apply · r restore · o $PAGER
+  Approval live: unavailable (no permission engine) · Esc back to Chat
+           --mock: y once · A always · x reject · Esc later
 "
 }
 

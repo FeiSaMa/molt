@@ -30,9 +30,9 @@ export MOLT_KERNEL_SOCKET="$HOME/.local/share/molt/kernel/kernel.sock"
 
 ## 离线终端试用
 
-先在归档所在目录用同名 `.sha256` 文件校验（例如 `sha256sum -c molt-*-linux-x86_64.tar.gz.sha256`），再解包。`1.2.0rc9` 归档仅作上一版可移植归档，不是当前安装入口。在用户安装后，`"$HOME/.local/bin/molt" tui --mock` 可直接启动。裸 `molt` 在交互终端发现可用 TUI 时进入默认 live Chat；自动查找缺失、关闭 TUI 或非交互输入时显示 CLI 帮助。显式 `MOLT_TUI_BIN` 可覆盖同前缀的二进制。Ctrl+Q 退出。
+先在归档所在目录用同名 `.sha256` 文件校验（例如 `sha256sum -c molt-*-linux-x86_64.tar.gz.sha256`），再解包。`1.2.0rc9` 归档仅作上一版可移植归档，不是当前安装入口。在用户安装后，`"$HOME/.local/bin/molt" tui --mock` 可直接启动。在 Linux x86_64 上，裸 `molt` 在 stdin 和 stdout 都是 TTY 且未设置 `MOLT_NO_TUI=1` 时进入默认 Live Chat，缺少 `molt-tui` 则向 stderr 输出诊断并退出 2。任一端非 TTY 或设置了 `MOLT_NO_TUI=1` 时，裸 `molt` 显示 CLI 帮助并退出 0。显式 `molt tui` 在二进制缺失或被禁用时退出 2。显式 `MOLT_TUI_BIN` 可覆盖同前缀的二进制。Ctrl+Q 退出。
 
-要使用真实 Versions 与固定 Tree，按[工作区手册](../../docs/operations/version-cli.md#安装与首次运行)从归档顶层建立新的 synthetic 工作区，并在同一 Bash 中运行该手册的「终端界面」示例。保存需要本包的 `commit-files --include-request-id`。Chat 用 `--mock` 离线运行，Settings、Diff、Approval 显示模拟数据。
+要使用真实 Versions 与固定 Tree，按[工作区手册](../../docs/operations/version-cli.md#安装与首次运行)从归档顶层建立新的 synthetic 工作区，并在同一 Bash 中运行该手册的「终端界面」示例。保存需要本包的 `commit-files --include-request-id`。`--mock` 下 Chat/Settings/Diff/Approval 使用模拟数据；Live 下 Settings 只读显示真实 provider/workspace，Tree 读取本地 JSONL 或固定快照，Diff 需 `--version-workspace`，Approval 与 config DAG/routing/apply 明确不可用。完整键位、不可用原因、恢复入口与已知缺口见 [TUI 快速开始](../../docs/operations/tui-quickstart.md)。
 
 ### 试用记录
 

@@ -75,11 +75,6 @@ fn live_mode_marks_demo_panels_unavailable_and_hides_their_mock_content() {
             "no real session-tree store is connected",
             "demo-6",
         ),
-        (
-            Screen::Settings,
-            "no real config backend is connected",
-            "CONFIG DAG",
-        ),
         (Screen::Diff, "no real diff backend is connected", "+++"),
         (
             Screen::Approval,
@@ -149,6 +144,61 @@ fn app_with_version_workspace() -> App {
         retired_reader_parents: Vec::new(),
     });
     application
+}
+
+#[test]
+fn live_diff_with_a_workspace_uses_the_read_only_diff_header() {
+    let mut application = app_with_version_workspace();
+    application.screen = Screen::Diff;
+    let text = render_app(&application, 120, 40).join("\n");
+    assert!(
+        text.contains("molt · v3 · live · snapshot diff read-only"),
+        "{text}"
+    );
+    assert!(!text.contains("live · demo panels unavailable"), "{text}");
+    assert!(text.contains("LIVE DIFF · UNAVAILABLE"), "{text}");
+    assert!(!text.contains("+++"), "{text}");
+}
+
+#[test]
+fn live_managed_tree_empty_state_explains_how_to_load_a_snapshot() {
+    let application = app_with_version_workspace();
+    assert!(application.version_workspace.is_some());
+    let text = render_app(&application, 80, 24).join("\n");
+    assert!(text.contains("TREE · snapshot none loaded"), "{text}");
+    assert!(text.contains("no snapshot loaded"), "{text}");
+    assert!(text.contains("Ctrl+V"), "{text}");
+    assert!(text.contains("p, l"), "{text}");
+}
+
+#[test]
+fn live_help_states_the_reason_for_each_unavailable_panel() {
+    let mut workspace_help = app_with_version_workspace();
+    workspace_help.show_help = true;
+    let text = render_app(&workspace_help, 80, 24).join("\n");
+    assert!(
+        text.contains("Approval unavailable in live (no permission engine)"),
+        "{text}"
+    );
+
+    let mut session_tree = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    session_tree.mode = DataMode::Live;
+    session_tree.store = Some(molt_tui::session::SessionStore::new("/tmp/molt-tui-unused"));
+    session_tree.show_help = true;
+    let text = render_app(&session_tree, 80, 24).join("\n");
+    assert!(
+        text.contains("Diff/Approval unavailable in live (no backend)"),
+        "{text}"
+    );
+
+    let mut no_store = App::with_screen(ColorMode::Ansi256, Screen::Chat);
+    no_store.mode = DataMode::Live;
+    no_store.show_help = true;
+    let text = render_app(&no_store, 80, 24).join("\n");
+    assert!(
+        text.contains("Settings provider read-only; Tree/Diff/Approval unavailable"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -330,6 +380,60 @@ fn every_screen_at_80x24_stays_within_80_columns() {
 }
 
 #[test]
+fn live_settings_renders_read_only_provider_state_without_mock_dag() {
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Settings);
+    application.mode = DataMode::Live;
+    application.provider = Some(ProviderConfig {
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        model: "deepseek-flash".to_string(),
+        api_key: "sk-render-secret".to_string(),
+    });
+
+    for (width, height) in [(120, 40), (80, 24)] {
+        let lines = render_app(&application, width, height);
+        let text = lines.join("\n");
+        assert!(text.contains("SETTINGS · deepseek-flash"), "{text}");
+        assert!(text.contains("PROVIDER · read-only"), "{text}");
+        assert!(text.contains("status     configured"), "{text}");
+        assert!(text.contains("model      deepseek-flash"), "{text}");
+        assert!(text.contains("endpoint   api.deepseek.com"), "{text}");
+        assert!(text.contains("WORKSPACE"), "{text}");
+        assert!(text.contains("config DAG · unavailable"), "{text}");
+        assert!(text.contains("config diff · unavailable"), "{text}");
+        assert!(text.contains("routing · unavailable"), "{text}");
+        assert!(text.contains("apply · unavailable"), "{text}");
+        assert!(!text.contains("CONFIG DAG"), "{text}");
+        assert!(!text.contains("sk-render-secret"), "{text}");
+    }
+    let narrow = render_app(&application, 60, 20).join("\n");
+    assert!(narrow.contains("model      deepseek-flash"), "{narrow}");
+    assert!(narrow.contains("WORKSPACE"), "{narrow}");
+    assert!(!narrow.contains("CONFIG DAG"), "{narrow}");
+    assert!(!narrow.contains("sk-render-secret"), "{narrow}");
+    let header = render_app(&application, 120, 40)[0].clone();
+    assert!(header.contains("live · settings read-only"), "{header}");
+
+    application.provider = None;
+    application.provider_error = Some("set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER".to_string());
+    for (width, height) in [(80, 24), (60, 20)] {
+        let text = render_app(&application, width, height).join("\n");
+        assert!(text.contains("SETTINGS · provider unavailable"), "{text}");
+        assert!(text.contains("status     unavailable"), "{text}");
+        assert!(
+            text.contains("set DEEPSEEK_API_KEY or MOLT_API_KEY_HELPER"),
+            "{text}"
+        );
+        assert!(!text.contains("deepseek-flash"), "{text}");
+        assert!(!text.contains("api.deepseek.com"), "{text}");
+        assert!(!text.contains("CONFIG DAG"), "{text}");
+    }
+
+    for (width, height) in [(40, 10), (20, 5), (10, 3)] {
+        let _ = render_app(&application, width, height);
+    }
+}
+
+#[test]
 fn each_main_screen_renders_its_title_and_mock_content() {
     for screen in [
         Screen::Tree,
@@ -383,6 +487,82 @@ fn narrow_startup_falls_back_to_plain_text() {
             "startup {width}x{height} still draws blocks:\n{text}"
         );
     }
+}
+
+#[test]
+fn startup_text_is_horizontally_centered() {
+    for (width, height) in [(120, 40), (80, 24)] {
+        let lines = render(Screen::Startup, width, height);
+        for needle in ["v3 · mock", "MOLT · press any key · Ctrl+Q quits · ? keys"] {
+            let row = lines
+                .iter()
+                .find(|line| line.trim() == needle)
+                .unwrap_or_else(|| panic!("startup {width}x{height} missing {needle:?}"));
+            assert_centered(row, width, needle);
+        }
+    }
+}
+
+#[test]
+fn live_startup_does_not_claim_to_be_mock() {
+    let mut application = App::with_screen(ColorMode::Ansi256, Screen::Startup);
+    application.mode = DataMode::Live;
+    let text = render_app(&application, 120, 40).join("\n");
+    assert!(text.contains("v3 · live"), "{text}");
+    assert!(!text.contains("v3 · mock"), "{text}");
+}
+
+#[test]
+fn narrow_startup_fallback_text_is_horizontally_centered() {
+    let lines = render(Screen::Startup, 40, 10);
+    for needle in ["MOLT", "v3 · mock"] {
+        let row = lines
+            .iter()
+            .find(|line| line.trim() == needle)
+            .unwrap_or_else(|| panic!("fallback startup missing {needle:?}"));
+        assert_centered(row, 40, needle);
+    }
+}
+
+fn assert_centered(row: &str, width: u16, needle: &str) {
+    let left = row
+        .chars()
+        .take_while(|character| *character == ' ')
+        .count();
+    let content_width = UnicodeWidthStr::width(needle);
+    let right = usize::from(width)
+        .checked_sub(left)
+        .and_then(|rest| rest.checked_sub(content_width))
+        .unwrap_or_else(|| panic!("{needle:?} overflows width {width}: {row:?}"));
+    assert!(
+        left.abs_diff(right) <= 1,
+        "{needle:?} is not centered at {width}: left={left} right={right} row={row:?}"
+    );
+}
+
+#[test]
+fn shell_sidebar_width_follows_the_spacing_breakpoints() {
+    use molt_tui::app::ShellLayout;
+    use ratatui::layout::Rect;
+
+    let narrow = ShellLayout::new(Rect::new(0, 0, 71, 24));
+    assert!(narrow.sidebar.is_none(), "sidebar must hide below 72");
+    assert_eq!(narrow.main.width, 71);
+
+    let standard = ShellLayout::new(Rect::new(0, 0, 80, 24));
+    let sidebar = standard.sidebar.expect("80x24 keeps the sidebar");
+    assert_eq!(sidebar.width, 20);
+    assert_eq!(standard.main.x, sidebar.right());
+
+    let wide = ShellLayout::new(Rect::new(0, 0, 120, 40));
+    let sidebar = wide.sidebar.expect("120x40 keeps the sidebar");
+    assert!(
+        (28..=34).contains(&sidebar.width),
+        "120-column sidebar width {} is outside 28-34",
+        sidebar.width
+    );
+    assert_eq!(wide.main.x, sidebar.right());
+    assert_eq!(wide.main.width, 120 - sidebar.width);
 }
 
 #[test]
@@ -635,6 +815,24 @@ fn help_overlay_renders_over_chat() {
     let text = lines.join("\n");
     for marker in ["HELP", "quit", "approval screen"] {
         assert!(text.contains(marker), "missing `{marker}` in:\n{text}");
+    }
+}
+
+#[test]
+fn live_workspace_help_does_not_truncate_workspace_hint() {
+    let mut application = app_with_version_workspace();
+    application.show_help = true;
+    for (width, height) in [(80, 24), (120, 40)] {
+        let text = render_app(&application, width, height).join("\n");
+        assert!(text.contains("HELP"), "{width}x{height}:\n{text}");
+        assert!(
+            text.contains("Tree/Diff read-only"),
+            "{width}x{height}:\n{text}"
+        );
+        assert!(
+            text.contains("Settings provider read-only") && text.contains("Approval unavailable"),
+            "{width}x{height}:\n{text}"
+        );
     }
 }
 

@@ -86,6 +86,9 @@ impl Fixture {
         self.child = Some(command.spawn().unwrap());
     }
 
+    // Only used by the fault-injection crash matrix below; keep the helper
+    // available without warning when that feature is disabled.
+    #[cfg_attr(not(feature = "fault-injection"), allow(dead_code))]
     fn wait_for_marker(&mut self, marker: &std::path::Path) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !marker.exists() {

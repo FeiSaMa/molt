@@ -32,7 +32,9 @@ use crate::session::{self, Session, SessionStore, SessionSummary};
 use crate::settings::SettingsState;
 use crate::theme::{ColorMode, Theme};
 use crate::tree::TreeState;
-use crate::version_workspace::{FileRecoveryOutcome, VersionWorkspace};
+use crate::version_workspace::{
+    FileRecoveryOutcome, LiveDiffOutcome, LiveDiffStatus, VersionWorkspace,
+};
 use crate::{clipboard, logo, wordmark};
 
 /// Status messages disappear after three seconds of wall clock time.
@@ -148,6 +150,9 @@ pub struct App {
     session_picker: Option<SessionPickerState>,
     pub version_workspace: Option<VersionWorkspace>,
     pub version_panel_open: bool,
+    confirm_mock_save: bool,
+    active_choice: Option<crate::version_workspace::ActiveChoice>,
+    pub(crate) config_preview: Option<String>,
     version_receipt_scroll: Option<usize>,
     pub scroll: u16,
     pub quit: bool,
@@ -244,6 +249,9 @@ impl App {
             session_picker: None,
             version_workspace: None,
             version_panel_open: false,
+            confirm_mock_save: false,
+            active_choice: None,
+            config_preview: None,
             version_receipt_scroll: None,
             scroll: 0,
             quit: false,
@@ -345,7 +353,7 @@ impl App {
             || self.version_panel_open
             || self.screen == Screen::Approval
             || self.tree.rollback.is_some()
-            || self.settings.detail_open
+            || (self.mode == DataMode::Mock && self.settings.detail_open)
             || self.diff.restore
     }
 
@@ -530,6 +538,7 @@ impl App {
                 self.usage = None;
                 self.scroll = 0;
                 self.set_status(StatusLevel::Success, "new session");
+                self.refresh_live_tree();
             }
             Err(error) => {
                 self.set_status(StatusLevel::Danger, format!("new session failed: {error}"));
@@ -601,6 +610,7 @@ impl App {
                         self.usage = None;
                         self.session_picker = None;
                         self.scroll_chat_to_bottom();
+                        self.refresh_live_tree();
                         if skipped_lines == 0 {
                             self.set_status(StatusLevel::Success, format!("loaded session {id}"));
                         } else {
@@ -628,6 +638,7 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return;
         }
+        self.config_preview = None;
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('Q'))
         {
@@ -671,6 +682,9 @@ impl App {
             && matches!(key.code, KeyCode::Char('v') | KeyCode::Char('V'))
         {
             if self.version_workspace.is_some() {
+                // Versions owns the workspace until close, including writes
+                // with unknown outcomes. Never keep a Ready pair behind it.
+                self.diff.live = None;
                 self.version_panel_open = true;
                 self.refresh_version_status();
             } else {
@@ -714,6 +728,15 @@ impl App {
             self.composer_focused = self.screen == Screen::Chat;
             self.scroll = 0;
             self.show_help = false;
+            if self.screen == Screen::Diff
+                && self.mode == DataMode::Live
+                && self.version_workspace.is_some()
+            {
+                self.refresh_live_diff();
+            }
+            if self.screen == Screen::Tree && self.uses_live_session_tree() {
+                self.refresh_live_tree();
+            }
             return;
         }
         if key.code == KeyCode::Char('?') {
@@ -724,9 +747,15 @@ impl App {
             self.handle_composer_key(key);
             return;
         }
-        if self.screen == Screen::Tree && self.uses_managed_tree() {
-            self.handle_version_tree_key(key);
-            return;
+        if self.screen == Screen::Tree {
+            if self.uses_managed_tree() {
+                self.handle_version_tree_key(key);
+                return;
+            }
+            if self.uses_live_session_tree() {
+                self.handle_live_tree_key(key);
+                return;
+            }
         }
         // Live mode has no real backend for the demo-only panels. Reject the
         // action at dispatch time so a visual label alone cannot be bypassed.
@@ -760,21 +789,46 @@ impl App {
     }
 
     fn handle_version_tree_key(&mut self, key: KeyEvent) {
-        let Some(workspace) = self.version_workspace.as_mut() else {
-            return;
-        };
         match key.code {
-            KeyCode::Char('j') | KeyCode::Down => workspace.move_reader_selection(1),
-            KeyCode::Char('k') | KeyCode::Up => workspace.move_reader_selection(-1),
-            KeyCode::PageDown => {
-                for _ in 0..8 {
+            KeyCode::Char('j') | KeyCode::Down => {
+                if let Some(workspace) = self.version_workspace.as_mut() {
                     workspace.move_reader_selection(1);
                 }
             }
-            KeyCode::PageUp => {
-                for _ in 0..8 {
+            KeyCode::Char('k') | KeyCode::Up => {
+                if let Some(workspace) = self.version_workspace.as_mut() {
                     workspace.move_reader_selection(-1);
                 }
+            }
+            KeyCode::PageDown => {
+                if let Some(workspace) = self.version_workspace.as_mut() {
+                    for _ in 0..8 {
+                        workspace.move_reader_selection(1);
+                    }
+                }
+            }
+            KeyCode::PageUp => {
+                if let Some(workspace) = self.version_workspace.as_mut() {
+                    for _ in 0..8 {
+                        workspace.move_reader_selection(-1);
+                    }
+                }
+            }
+            KeyCode::Char('f') | KeyCode::Char('r') => {
+                self.set_status(
+                    StatusLevel::Warning,
+                    "fork/rollback unavailable in live version tree · read-only snapshot",
+                );
+            }
+            KeyCode::Char('p')
+            | KeyCode::Char(' ')
+            | KeyCode::Char('/')
+            | KeyCode::Char('h')
+            | KeyCode::Char('l') => {
+                self.set_status(
+                    StatusLevel::Warning,
+                    "unavailable in live version tree · read-only snapshot · Ctrl+V Versions",
+                );
             }
             _ => {}
         }
@@ -784,16 +838,26 @@ impl App {
         self.version_workspace.is_some()
     }
 
+    /// Live mode without a Versions workspace reads the existing local JSONL
+    /// session store as a real, read-only tree source.
+    pub(crate) fn uses_live_session_tree(&self) -> bool {
+        self.mode == DataMode::Live && !self.uses_managed_tree() && self.store.is_some()
+    }
+
     /// The current screen when Live mode has no real backend for it. `None`
     /// means the screen is Mock (where the demo is explicit) or has a real
-    /// backend (Chat, or Tree with a connected Versions workspace).
+    /// backend (Chat, Settings provider view, Tree with a connected Versions
+    /// workspace or live JSONL session store).
     pub fn unavailable_panel(&self) -> Option<Screen> {
         if self.mode != DataMode::Live {
             return None;
         }
         match self.screen {
-            Screen::Tree if !self.uses_managed_tree() => Some(Screen::Tree),
-            Screen::Settings | Screen::Diff | Screen::Approval => Some(self.screen),
+            Screen::Tree if !self.uses_managed_tree() && !self.uses_live_session_tree() => {
+                Some(Screen::Tree)
+            }
+            Screen::Diff if self.version_workspace.is_none() => Some(Screen::Diff),
+            Screen::Approval => Some(Screen::Approval),
             _ => None,
         }
     }
@@ -802,7 +866,6 @@ impl App {
     fn unavailable_detail(screen: Screen) -> &'static str {
         match screen {
             Screen::Tree => "no real session-tree store is connected",
-            Screen::Settings => "no real config backend is connected",
             Screen::Diff => "no real diff backend is connected",
             Screen::Approval => "no real permission engine is connected",
             _ => "no real backend is connected",
@@ -818,9 +881,10 @@ impl App {
             return;
         }
         let panel = self.screen.title().to_ascii_lowercase();
+        let detail = Self::unavailable_detail(self.screen);
         self.set_status(
             StatusLevel::Warning,
-            format!("{panel} unavailable in live · no real data source connected"),
+            format!("{panel} unavailable in live · {detail}"),
         );
     }
 
@@ -830,6 +894,36 @@ impl App {
             self.version_receipt_scroll = None;
             return;
         };
+        if self.confirm_mock_save {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('n' | 'q') => {
+                    self.confirm_mock_save = false;
+                    return;
+                }
+                KeyCode::Char('y') if key.modifiers.is_empty() => {}
+                _ => return,
+            }
+        }
+        if let Some(choice) = self.active_choice.as_mut() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => self.active_choice = None,
+                KeyCode::Char('j') | KeyCode::Down => choice.step(1),
+                KeyCode::Char('k') | KeyCode::Up => choice.step(-1),
+                KeyCode::Char('y') if key.modifiers.is_empty() => {
+                    let choice = self.active_choice.take().unwrap();
+                    if let Err(error) = workspace.activate(choice) {
+                        workspace
+                            .detail
+                            .insert(0, format!("activation failed: {error}"));
+                        self.set_status(StatusLevel::Danger, error.to_string());
+                    } else {
+                        self.set_status(StatusLevel::Success, "active snapshot updated");
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some(scroll) = self.version_receipt_scroll {
             let (width, height) = self.viewport.get();
             let panel = Self::version_panel_rect(Rect::new(0, 0, width, height));
@@ -876,9 +970,30 @@ impl App {
         let result = match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.version_panel_open = false;
+                if self.mode == DataMode::Live && self.screen == Screen::Diff {
+                    self.refresh_live_diff();
+                }
+                return;
+            }
+            KeyCode::Char(action @ ('x' | 'z')) if key.modifiers.is_empty() => {
+                match workspace.active_choice(action == 'x') {
+                    Ok(choice) => self.active_choice = Some(choice),
+                    Err(error) => {
+                        workspace.detail.insert(0, error.to_string());
+                        self.set_status(StatusLevel::Warning, error.to_string());
+                    }
+                }
                 return;
             }
             KeyCode::Char('r') => workspace.refresh(),
+            KeyCode::Char('s') if self.mode == DataMode::Mock => {
+                self.confirm_mock_save = true;
+                return;
+            }
+            KeyCode::Char('y') if self.confirm_mock_save => {
+                self.confirm_mock_save = false;
+                workspace.commit_synthetic()
+            }
             KeyCode::Char('s') => workspace.commit_synthetic(),
             KeyCode::Char('v') if key.modifiers.is_empty() => {
                 self.version_receipt_scroll = Some(0);
@@ -921,7 +1036,7 @@ impl App {
         };
         if let Err(error) = result {
             let message = format!("operation failed: {error}");
-            if key.code == KeyCode::Char('s') {
+            if matches!(key.code, KeyCode::Char('s' | 'y')) {
                 workspace.detail = vec![
                     message,
                     format!("draft bytes {}", workspace.draft.len()),
@@ -941,6 +1056,63 @@ impl App {
             if let Err(error) = workspace.refresh() {
                 self.set_status(StatusLevel::Danger, format!("molt workspace: {error}"));
             }
+        }
+    }
+
+    /// Load the read-only live Diff between the active managed snapshot and its
+    /// descriptor parent. Errors replace any previous diff so stale or partial
+    /// state is never shown as real.
+    pub fn refresh_live_diff(&mut self) {
+        let Some(workspace) = self.version_workspace.as_mut() else {
+            self.diff.live = Some(LiveDiffOutcome::unavailable(
+                "no version workspace is connected",
+            ));
+            self.diff.current = 0;
+            self.diff.restore = false;
+            self.set_status(
+                StatusLevel::Warning,
+                "diff unavailable · start with --version-workspace",
+            );
+            return;
+        };
+        let outcome = workspace.load_diff();
+        let (level, message) = match &outcome.status {
+            LiveDiffStatus::Ready(diff) => (
+                StatusLevel::Success,
+                format!(
+                    "snapshot diff loaded (read-only) · {} changed · {} hunks",
+                    diff.files.len(),
+                    diff.hunk_count()
+                ),
+            ),
+            LiveDiffStatus::Empty(detail) => (StatusLevel::Info, format!("diff empty · {detail}")),
+            LiveDiffStatus::Unsupported(detail) => {
+                (StatusLevel::Warning, format!("diff unsupported · {detail}"))
+            }
+            LiveDiffStatus::Error(detail) => {
+                (StatusLevel::Danger, format!("diff error · {detail}"))
+            }
+            LiveDiffStatus::Unavailable(detail) => {
+                (StatusLevel::Warning, format!("diff unavailable · {detail}"))
+            }
+        };
+        self.diff.current = 0;
+        self.diff.live_top.set(Some(0));
+        self.diff.restore = false;
+        self.diff.live = Some(outcome);
+        self.set_status(level, message);
+    }
+
+    fn live_diff_context(&self) -> String {
+        match self.current_live_outcome().map(|outcome| &outcome.status) {
+            Some(LiveDiffStatus::Ready(diff)) => {
+                format!("{} changed · {} hunks", diff.files.len(), diff.hunk_count())
+            }
+            Some(LiveDiffStatus::Empty(_)) => "empty".to_owned(),
+            Some(LiveDiffStatus::Unsupported(_)) => "unsupported".to_owned(),
+            Some(LiveDiffStatus::Error(_)) => "error".to_owned(),
+            Some(LiveDiffStatus::Unavailable(_)) => "unavailable".to_owned(),
+            None => "not loaded".to_owned(),
         }
     }
 
@@ -1135,7 +1307,16 @@ impl App {
             Screen::Tree if self.uses_managed_tree() => {
                 "j/k browse · PgUp/PgDn · Ctrl+V Versions · read-only"
             }
-            Screen::Tree | Screen::Settings | Screen::Diff if self.mode == DataMode::Live => {
+            Screen::Tree if self.uses_live_session_tree() => {
+                "j/k · h/l fold · / search · p/Space · R refresh · read-only"
+            }
+            Screen::Diff if self.mode == DataMode::Live && self.version_workspace.is_some() => {
+                "j/k scroll · PgUp/PgDn · n/N hunk · s split · R reload · read-only"
+            }
+            Screen::Settings if self.mode == DataMode::Live => {
+                "read-only provider settings · Tab next · ? help"
+            }
+            Screen::Tree | Screen::Diff if self.mode == DataMode::Live => {
                 "unavailable in live · Tab next · ? help"
             }
             Screen::Approval if self.mode == DataMode::Live => {
@@ -1173,10 +1354,10 @@ impl App {
         if self.tree.rollback.is_some() {
             self.render_rollback(frame, area);
         }
-        if self.settings.detail_open {
+        if self.mode == DataMode::Mock && self.settings.detail_open {
             self.render_settings_detail_overlay(frame, area);
         }
-        if self.diff.restore {
+        if self.diff.restore && self.mode == DataMode::Mock {
             self.render_restore(frame, area);
         }
         if self.show_help {
@@ -1234,6 +1415,34 @@ impl App {
             .border_style(self.theme.border())
             .style(self.theme.base());
         frame.render_widget(Clear, panel);
+        let title = if self.mode == DataMode::Mock && workspace.is_some() {
+            Line::styled(
+                " VERSIONS · 将修改真实本地版本工作区 ",
+                self.theme.warning(),
+            )
+        } else {
+            Line::from(" VERSIONS ")
+        };
+        if self.confirm_mock_save {
+            frame.render_widget(
+                Paragraph::new(
+                    "Confirm save · commit draft and activate snapshot\ny confirm · Esc/n cancel",
+                )
+                .wrap(Wrap { trim: true })
+                .block(block.title(title)),
+                panel,
+            );
+            return;
+        }
+        if let Some(choice) = &self.active_choice {
+            frame.render_widget(
+                Paragraph::new(choice.lines().join("\n"))
+                    .wrap(Wrap { trim: true })
+                    .block(block.title(title)),
+                panel,
+            );
+            return;
+        }
         if let (Some(scroll), Some(workspace)) = (self.version_receipt_scroll, workspace) {
             let inner = block.inner(panel);
             let lines = Self::save_receipt_lines(workspace, inner.width);
@@ -1249,6 +1458,7 @@ impl App {
                 "e edit · s save · p pin reader · l read pinned · t tree · b restore previous files",
             ),
             Line::from("u recover · h history · j/k move · PgUp/PgDn · a audit · Esc close"),
+            Line::from("x switch · z rollback · r refresh"),
         ];
         if let Some(workspace) = workspace {
             if let Some(draft) = workspace.history_filter_draft() {
@@ -1270,7 +1480,7 @@ impl App {
         }
         let widget = Paragraph::new(lines)
             .wrap(Wrap { trim: true })
-            .block(block.title(" VERSIONS "));
+            .block(block.title(title));
         frame.render_widget(widget, panel);
     }
 
@@ -1283,6 +1493,12 @@ impl App {
         let mode = match (self.mode, self.screen, self.version_workspace.is_some()) {
             (DataMode::Live, Screen::Chat, true) => "live chat · molt connected",
             (DataMode::Live, Screen::Chat, false) => "live chat · demo panels unavailable",
+            (DataMode::Live, Screen::Settings, _) => "live · settings read-only",
+            (DataMode::Live, Screen::Tree, true) => "live · version tree read-only",
+            (DataMode::Live, Screen::Tree, false) if self.uses_live_session_tree() => {
+                "live · session tree read-only"
+            }
+            (DataMode::Live, Screen::Diff, true) => "live · snapshot diff read-only",
             (DataMode::Live, _, _) => "live · demo panels unavailable",
             (DataMode::Mock, _, true) => "molt connected · mock panels",
             (DataMode::Mock, _, false) => "mock",
@@ -1327,7 +1543,11 @@ impl App {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        let tagline = "v3 · mock";
+        let tagline = if self.mode == DataMode::Live {
+            "v3 · live"
+        } else {
+            "v3 · mock"
+        };
         let hint = "MOLT · press any key · Ctrl+Q quits · ? keys";
         let (art_width, art_height) = wordmark::large_size();
         if area.width < art_width || area.height < art_height {
@@ -1349,16 +1569,22 @@ impl App {
         let tag_y = top.saturating_add(art_height).saturating_add(1);
         if tag_y < bottom {
             frame.render_widget(
-                Paragraph::new(Span::styled(fit(tagline, area.width), self.theme.muted()))
-                    .alignment(Alignment::Center),
+                Paragraph::new(Span::styled(
+                    centered_text(tagline, area.width),
+                    self.theme.muted(),
+                ))
+                .alignment(Alignment::Center),
                 Rect::new(area.x, tag_y, area.width, 1),
             );
         }
         let hint_y = tag_y.saturating_add(1);
         if hint_y < bottom {
             frame.render_widget(
-                Paragraph::new(Span::styled(fit(hint, area.width), self.theme.text()))
-                    .alignment(Alignment::Center),
+                Paragraph::new(Span::styled(
+                    centered_text(hint, area.width),
+                    self.theme.text(),
+                ))
+                .alignment(Alignment::Center),
                 Rect::new(area.x, hint_y, area.width, 1),
             );
         }
@@ -1374,7 +1600,7 @@ impl App {
         let top = area.y + (area.height - height) / 2;
         for (offset, (text, style)) in lines.iter().take(usize::from(height)).enumerate() {
             frame.render_widget(
-                Paragraph::new(Span::styled(fit(text, area.width), *style))
+                Paragraph::new(Span::styled(centered_text(text, area.width), *style))
                     .alignment(Alignment::Center),
                 Rect::new(area.x, top.saturating_add(offset as u16), area.width, 1),
             );
@@ -1552,8 +1778,17 @@ impl App {
                     .as_ref()
                     .and_then(|workspace| workspace.reader_snapshot.clone())
                     .unwrap_or_else(|| "no tree".to_owned()),
+                Screen::Tree if self.uses_live_session_tree() => {
+                    format!("live JSONL · {} sessions", self.tree.live.sessions.len())
+                }
                 Screen::Tree => self.tree_context_id(),
+                Screen::Settings if self.mode == DataMode::Live => self
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.clone())
+                    .unwrap_or_else(|| "provider unavailable".to_owned()),
                 Screen::Settings => self.mock.active_config.clone(),
+                Screen::Diff if self.mode == DataMode::Live => self.live_diff_context(),
                 Screen::Diff => format!("{} hunks", self.mock.hunk_count()),
                 Screen::Approval => format!("{} pending", self.mock.pending_approvals().count()),
                 Screen::Chat | Screen::Startup => {
@@ -1603,6 +1838,8 @@ impl App {
             Screen::Tree => {
                 if self.uses_managed_tree() {
                     self.render_managed_tree(frame, body);
+                } else if self.uses_live_session_tree() {
+                    self.render_live_session_tree(frame, body);
                 } else {
                     self.render_tree(frame, body);
                 }
@@ -1637,7 +1874,7 @@ impl App {
         }
         lines.push(Line::default());
         for text in [
-            "demo data is hidden · demo actions are disabled",
+            "demo data hidden on this screen · demo actions disabled",
             "Chat, sessions and Versions stay available · --mock keeps the demo",
         ] {
             for line in wrap_text(text, width) {
@@ -1646,7 +1883,15 @@ impl App {
         }
         if screen == Screen::Tree {
             for line in wrap_text(
-                "start with --version-workspace for the read-only Versions tree",
+                "session store unavailable · start with --version-workspace for the read-only Versions tree",
+                width,
+            ) {
+                lines.push(styled_line(line, width, self.theme.muted()));
+            }
+        }
+        if screen == Screen::Diff {
+            for line in wrap_text(
+                "start with --version-workspace for the read-only snapshot Diff",
                 width,
             ) {
                 lines.push(styled_line(line, width, self.theme.muted()));
@@ -2028,8 +2273,48 @@ impl App {
                 inner.width,
                 self.theme.text(),
             ));
+            if self.version_workspace.is_some() {
+                lines.push(styled_line(
+                    "Tree/Diff read-only; Settings provider read-only",
+                    inner.width,
+                    self.theme.text(),
+                ));
+                lines.push(styled_line(
+                    "Approval unavailable in live (no permission engine)",
+                    inner.width,
+                    self.theme.text(),
+                ));
+            } else if self.uses_live_session_tree() {
+                lines.push(styled_line(
+                    "Tree JSONL sessions read-only; Settings provider read-only",
+                    inner.width,
+                    self.theme.text(),
+                ));
+                lines.push(styled_line(
+                    "Diff/Approval unavailable in live (no backend)",
+                    inner.width,
+                    self.theme.text(),
+                ));
+            } else {
+                lines.push(styled_line(
+                    "Settings provider read-only; Tree/Diff/Approval unavailable",
+                    inner.width,
+                    self.theme.text(),
+                ));
+            }
+        } else if self.version_workspace.is_some() {
             lines.push(styled_line(
-                "Tree/Settings/Diff/Approval unavailable in live",
+                "Ctrl+V   Versions writes: s/x/z confirm; b/u direct",
+                inner.width,
+                self.theme.text(),
+            ));
+            lines.push(styled_line(
+                "Tree     read-only fixed snapshot; Diff/Settings mock",
+                inner.width,
+                self.theme.text(),
+            ));
+            lines.push(styled_line(
+                "Mock Tree f/r/p/Space/search unavailable with workspace",
                 inner.width,
                 self.theme.text(),
             ));
@@ -2150,7 +2435,13 @@ impl ShellLayout {
             .split(area);
 
         let (sidebar, main) = if area.width >= 72 {
-            let sidebar_width = if area.width >= 100 { 24 } else { 20 };
+            let sidebar_width = if area.width >= 120 {
+                28
+            } else if area.width >= 100 {
+                24
+            } else {
+                20
+            };
             let columns = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Length(sidebar_width), Constraint::Min(1)])
@@ -2170,7 +2461,7 @@ impl ShellLayout {
     }
 }
 
-fn display_endpoint(base_url: &str) -> Option<String> {
+pub(crate) fn display_endpoint(base_url: &str) -> Option<String> {
     let uri = base_url.parse::<ureq::http::Uri>().ok()?;
     let authority = uri.authority()?;
     if !matches!(uri.scheme_str(), Some("http" | "https")) || authority.as_str().contains('@') {
@@ -2208,6 +2499,12 @@ pub fn fit(text: &str, width: u16) -> String {
     }
     output.push_str(&" ".repeat(width.saturating_sub(used)));
     output
+}
+
+/// Fit text to width and drop the right padding so a centered `Paragraph`
+/// aligns the visible text instead of a full-width blank line.
+fn centered_text(text: &str, width: u16) -> String {
+    fit(text, width).trim_end_matches(' ').to_string()
 }
 
 /// Wrap by display width. Character-based wrapping keeps CJK text inside the
@@ -2325,7 +2622,6 @@ pub fn run_with_workspace(
     molt_bin: &str,
 ) -> Result<()> {
     if !terminal_available() {
-        eprintln!("molt-tui requires a TTY; use --selftest");
         return Ok(());
     }
     let mut app = App::with_options_theme(mode, logo_candidate, transparent);
@@ -2347,7 +2643,6 @@ pub fn run_live(
     molt_bin: &str,
 ) -> Result<()> {
     if !terminal_available() {
-        eprintln!("molt-tui requires a TTY; use --selftest");
         return Ok(());
     }
     let provider_result = provider::resolve_api_key().map(|api_key| ProviderConfig {
@@ -2368,8 +2663,27 @@ pub fn run_live(
 
 fn terminal_available() -> bool {
     use std::io::IsTerminal;
-    let dumb_terminal = std::env::var("TERM").is_ok_and(|term| term == "dumb");
-    std::io::stdout().is_terminal() && !dumb_terminal
+    let term = std::env::var("TERM").ok();
+    match terminal_support(std::io::stdout().is_terminal(), term.as_deref()) {
+        Ok(()) => true,
+        Err(message) => {
+            eprintln!("{message}");
+            false
+        }
+    }
+}
+
+/// Reject non-TTY output and `TERM=dumb` before raw mode or the alternate
+/// screen is touched. The message distinguishes the two cases so a dumb
+/// terminal is not told that it is not a TTY.
+fn terminal_support(is_tty: bool, term: Option<&str>) -> std::result::Result<(), &'static str> {
+    if !is_tty {
+        return Err("molt-tui requires a TTY; use --selftest");
+    }
+    if term.is_some_and(|value| value.eq_ignore_ascii_case("dumb")) {
+        return Err("molt-tui cannot run with TERM=dumb; use a real terminal or --selftest");
+    }
+    Ok(())
 }
 
 fn run_terminal(mut app: App) -> Result<()> {
@@ -2507,6 +2821,24 @@ mod tests {
     }
 
     #[test]
+    fn terminal_support_distinguishes_non_tty_and_dumb() {
+        assert_eq!(terminal_support(true, Some("xterm-256color")), Ok(()));
+        assert_eq!(terminal_support(true, None), Ok(()));
+        assert_eq!(
+            terminal_support(true, Some("DUMB")),
+            Err("molt-tui cannot run with TERM=dumb; use a real terminal or --selftest")
+        );
+        assert_eq!(
+            terminal_support(false, Some("xterm-256color")),
+            Err("molt-tui requires a TTY; use --selftest")
+        );
+        assert_eq!(
+            terminal_support(false, Some("dumb")),
+            Err("molt-tui requires a TTY; use --selftest")
+        );
+    }
+
+    #[test]
     fn version_panel_page_keys_select_older_history() {
         use crate::version_workspace::{HistoryEvent, VersionHistory};
 
@@ -2585,7 +2917,6 @@ mod tests {
     #[test]
     fn version_panel_b_runs_recovery_and_never_sends_commit_files_on_rejection() {
         use crate::version_workspace::{FileRecoveryOutcome, VersionHistory};
-        use std::os::unix::fs::PermissionsExt;
 
         let directory = std::env::temp_dir().join(format!(
             "molt-tui-b-recovery-{}-{}",
@@ -2600,17 +2931,31 @@ mod tests {
         std::fs::create_dir(&workspace_directory).unwrap();
         let binary = directory.join("molt");
         let argv_log = directory.join("argv.log");
-        std::fs::write(
-            &binary,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'error: status unavailable\\n' >&2\nexit 1\n",
-                argv_log.display()
-            ),
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&binary, permissions).unwrap();
+        // Write the fake CLI from a helper process so the test process never
+        // holds a writable descriptor to an executable file; a fork in a
+        // concurrent test would otherwise inherit it and trigger ETXTBSY.
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'error: status unavailable\\n' >&2\nexit 1\n",
+            argv_log.display()
+        );
+        let mut writer = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("umask 077 && cat > \"$1\" && chmod 755 \"$1\"")
+            .arg("molt-tui-test-writer")
+            .arg(&binary)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            writer
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(script.as_bytes())
+                .unwrap();
+        }
+        assert!(writer.wait().unwrap().success());
 
         let mut app = App::with_screen(ColorMode::Ansi256, Screen::Tree);
         app.mode = DataMode::Live;
@@ -2710,9 +3055,21 @@ mod tests {
 
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Char('f'));
+        assert!(app.status_text().is_some_and(
+            |status| status.contains("fork/rollback unavailable in live version tree")
+        ));
         press(&mut app, KeyCode::Char('r'));
+        assert!(app.status_text().is_some_and(
+            |status| status.contains("fork/rollback unavailable in live version tree")
+        ));
         press(&mut app, KeyCode::Char('p'));
+        assert!(app
+            .status_text()
+            .is_some_and(|status| status.contains("unavailable in live version tree")));
         press(&mut app, KeyCode::Char(' '));
+        assert!(app
+            .status_text()
+            .is_some_and(|status| status.contains("unavailable in live version tree")));
 
         let workspace = app.version_workspace.as_ref().unwrap();
         assert_eq!(workspace.reader_selected, 1);
@@ -2778,16 +3135,15 @@ mod tests {
 
     #[test]
     fn live_demo_only_panels_report_unavailable() {
-        for screen in [
-            Screen::Tree,
-            Screen::Settings,
-            Screen::Diff,
-            Screen::Approval,
-        ] {
+        for screen in [Screen::Tree, Screen::Diff, Screen::Approval] {
             let mut app = App::with_screen(ColorMode::Ansi256, screen);
             app.mode = DataMode::Live;
             assert_eq!(app.unavailable_panel(), Some(screen));
         }
+
+        let mut settings = App::with_screen(ColorMode::Ansi256, Screen::Settings);
+        settings.mode = DataMode::Live;
+        assert_eq!(settings.unavailable_panel(), None);
 
         let mut chat = App::with_screen(ColorMode::Ansi256, Screen::Chat);
         chat.mode = DataMode::Live;

@@ -64,16 +64,20 @@ ADR-0019 将 v1 语义审计与迁移留在对应的历史发行归档。kernel 
 
 `crates/molt-tui` 是当前已交付的终端界面（P0 原型 + 部分现行路径）。现行路径与 v3 目标分层不同，不能把目标态当作现状：
 
-| 路径 | 现行（2026-11-28） |
+| 路径 | 现行（2026-12-29） |
 | --- | --- |
 | 入口 | `molt` 无参且 stdin/stdout 均为 TTY → `execv molt-tui`；`molt tui` 为显式子命令 |
-| 缺 `molt-tui` binary（现行行为） | 裸 `molt` + 双 TTY → help + `exit 0`（`molt/cli.py:282-288`）；显式 `molt tui` → `_run_tui(_tui_bin(), ...)`（`cli.py:299`）→ `exit 2`（`cli.py:50-56`）；非法 `MOLT_TUI_BIN` → `exit 2`（`cli.py:50-56`）。Q11/X2 的「双 TTY 缺失 → `exit 2`」是待收口的未来决策，不是当前行为 |
+| 缺 `molt-tui` binary（现行行为） | 裸 `molt` + 双 TTY → stderr 诊断 + `exit 2`；非 TTY / `MOLT_NO_TUI=1` → help + `exit 0`；显式 `molt tui` 缺 binary → `exit 2`；非法 `MOLT_TUI_BIN` → `exit 2`（Q11/X2 已于 2026-12-29 确认并收口） |
 | Chat | TUI 进程内直连 DeepSeek 流式 API，读取 `DEEPSEEK_API_KEY` 或 `MOLT_API_KEY_HELPER`；不经过 agent 中间层 |
 | 会话存储 | 本地 JSONL（`$HOME/.local/share/molt/sessions/<id>.jsonl`）；不是后端服务，也不是 SQLite |
 | Versions | `--version-workspace` → 子进程 `molt version` → Python broker → kernel；TUI 不直接接触 kernel socket；文件恢复（`b`）= 导出 `main` 直接前任文件树 + 前向提交，2026-11-28 独立 PTY / 真实 CLI 验收通过 |
-| Tree / Settings / Diff / Approval | 四个面板显示 MockData；Live 模式也不代表真实状态，不得当作真实操作（C4 / B1 待修） |
+| Tree / Settings / Diff / Approval | Mock 模式仍显示 MockData；Live 下 Tree 在未连接版本工作区时只读展示本地 JSONL 会话与事件，在 `--version-workspace` 下展示固定 snapshot 的只读导出文件树（不显示 Mock 节点，fork/rollback 明确不可用）；Live Diff 对比活动受管快照与其 descriptor 单父（显式 empty/unsupported/error/unavailable，不提供 apply/restore）；Live Settings 为只读 provider 视图（model、脱敏 endpoint、配置状态、单独标注的本地 workspace 信息），config DAG/diff/routing/apply 显式不可用并拒绝；Approval 仍为 MockData，Live 无真实源时显式 unavailable（C4 / B1 其余部分待修） |
 
 C1 凭据边界：现行 Chat 直连把 provider key 放在 TUI 进程内存，相对目标态扩大了暴露面（进程转储、同 UID 进程、日志 / 错误串误带）。spec INV-6 的脱敏要求仍强制：key 只从 env / `MOLT_API_KEY_HELPER` 读，不进入 argv / 日志 / 错误串，`ProviderConfig` 的 `Debug` 打码。spec INV-2 原约束保持：TUI 不直接接触 kernel socket。目标 v3 分层是 TUI `--HTTP/SSE-->` TS agent `-->` TS broker `--UDS-->` kernel；目标态 TUI 不持 provider key。该目标层尚未交付（根目录无 `agent/`，无 `.ts`、无 `package.json`）。
+
+Live Diff（G0/G2 首切片）同样只经现有 `molt version` 只读路径读取活动受管快照与其 descriptor 单父：`status` / `show` / `export`，不调用任何写命令；导出在独立 0700 私有目录校验后清理，失败 fail closed 且不显示部分 diff；`--mock` 与 `--selftest` 的 Diff 使用演示数据。交互模式下 `--mock --version-workspace PATH` 仍连接真实本地工作区，Versions 可写入，Tree 只读显示固定快照。多父（merge）、根快照、非受管快照、无工作区、空工作区与读取/校验错误均显式显示对应状态。详见[集成契约](operations/tui-integration.md#live-diff只读快照对比)。
+
+Live Tree（G2 垂直切片）在未连接版本工作区时读取现有本地 JSONL 会话存储：列出真实会话与预览，按需展开真实事件（角色、时间戳、内容），显式区分 malformed line 跳过计数与读取错误，并支持只读刷新；JSONL 只是本地聊天记录，不是 kernel 事务历史，也不是外部事实证据。`f` fork 与 `r` rollback 在该视图明确拒绝，不修改 Mock 状态；连接 `--version-workspace` 时仍显示 Versions 面板固定 snapshot 的只读导出文件树。详见[集成契约](operations/tui-integration.md#live-tree只读-jsonl-会话与版本树)。
 
 显式传入 `--version-workspace` 后，Versions 调用配套 CLI，由 broker 通过 Unix socket 提交 kernel 事务。保存带预期 generation 和 head，冲突保留草稿；成功回执里的 generation、snapshot、event 和 request ID 来自同一次响应。版本工作区可读取显式固定的 snapshot 导出（这是只读导出路径，不是会话 Tree 面板的真实数据源）。C5 前向恢复（2026-11-28）已实现：TUI `b` 只恢复当前 `main` 的直接前任文件树——导出该只读树、写本地清单，并以面板缓存基线的 generation 与 main 头发一次 `commit-files --activate`；switch（含切回 main）、rollback、旁支 active 写入并激活 main、非激活推进 main 均显式拒绝，不调用 kernel `rollback`。结果区分成功、无效果、拒绝与未知，未知禁止换新 request ID 盲重试；2026-11-28 通过独立 PTY / 真实 CLI 验收（自然态、两版恢复、真实 stale、同树 merge 后按 `b` 无变化、空树恢复五场景）。可用 `--molt-bin` 指定配套 CLI 的绝对路径，`--mock` 只影响此模式下的 Chat 等演示数据，Versions 的保存仍会写入所选工作区。[运行示例](operations/version-cli.md#终端界面)
 
