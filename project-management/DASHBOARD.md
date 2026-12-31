@@ -14,7 +14,7 @@ Phase and status are read from [docs/roadmap.md §0](../docs/roadmap.md); phase 
 | Status source | [docs/roadmap.md](../docs/roadmap.md) — **Phase 1 DONE (ADR-0031)** | 2026-12-29 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5 | 2026-12-29 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
-| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 merged (`e01efbe`); M5-S3 S3a merged (`19c28c7`) and accepted/closed; M5-S3 overall PARTIAL; S3b–S3d not authorized; M4 remaining tracked in parallel | 2026-12-31 |
+| Current route | [ADR-0038](../docs/decisions/0038-phase2-entry-and-m5-slice.md) — Phase 2 IN PROGRESS; M5-S1 accepted design; M5-S2 merged (`e01efbe`); M5-S3 S3a merged (`19c28c7`) and accepted/closed; M5-S3 overall PARTIAL; S3b local synthetic implementation IN PROGRESS, S3c/S3d unauthorized. M4 remaining tracked in parallel | 2026-12-31 |
 
 ## Top blockers
 
@@ -65,6 +65,10 @@ verified_at: 2026-12-29
 2026-12-31 — M5-S3 S3a Runtime Authorization Gate local offline implementation is IN PROGRESS on `work/m5-s3a-authorization-gate`: read-only `molt/authorization_gate.py`, contract doc `docs/operations/authorization-gate.md`, and tests; no execution, dispatch, consumption write or real Harness call. Uncommitted, unmerged, not verified or accepted, and not declaring S3a/M5/Phase 2 completion; S3b–S3d remain unauthorized. Phase 1 remains DONE; Phase 2 remains IN PROGRESS.
 
 2026-12-31 — M5-S3 S3a Runtime Authorization Gate merged as `19c28c7` (PR #180, CI 12/12) and accepted/closed after two DSH Critic rounds plus a targeted critic on the final fix; M5-S3 overall remains **PARTIAL**. S3b preconditions recorded in [ADR-0041](../docs/decisions/0041-m5-s3-runtime-enforcement.md): explicit Session–Run identity binding; approval bound to concrete Run, Execution Descriptor and actual inputs; consumption ledger must distinguish first-time absence from lost history; independent `permission-state/consumptions.jsonl` ledger accepted with consistency/persistence-order/crash-recovery semantics. S3b–S3d remain unauthorized; no execution or dispatch authorization is opened.
+
+2026-12-31 — [ADR-0042](../docs/decisions/0042-m5-s3b-consumption-isolation.md) (M5-S3b detailed design: Session–Run identity binding, approval↔execution-object binding, consumption ledger writer + completeness anchor, crash-recovery order, fd-constrained synthetic isolation) filed as Proposed on `work/m5-s3b-consumption-isolation`; design only, Q1–Q6 pending ruling, S3b implementation not authorized.
+
+2026-12-31 — Maintainer FeiSaMa ruled Q1–Q6 on [ADR-0042](../docs/decisions/0042-m5-s3b-consumption-isolation.md) → Accepted: Session–Run binding sidecar; `molt.approval/2` mandatory `execution_object_digest` (v1 readable, not execution-eligible, no auto-upgrade); anchor with ledger identity/known seq/tail digest against full-tail truncation, inconsistent ledger/anchor fail-closed, no auto-rebuild, threat-model boundary; consumption ledger `molt.approval-consumption/2` with `execution_object_digest`; fd-constrained fixed synthetic task handler only (not a general sandbox); pure read-only `recover_authorization(run_id)`. S3b local implementation is **IN PROGRESS** on `work/m5-s3b-consumption-isolation` (synthetic tasks only, unmerged, pending independent review). See [consumption and recovery](../docs/operations/consumption.md) and [isolation limits](../docs/operations/isolated-executor.md). M5-S3 remains PARTIAL. S3c/S3d remain unauthorized.
 
 ## Evidence index
 

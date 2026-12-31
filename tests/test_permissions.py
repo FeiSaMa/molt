@@ -17,6 +17,8 @@ from molt import permissions
 from molt.core.hash import canonical_json_bytes, sha256_bytes
 from molt.permissions import (
     APPROVAL_FORMAT,
+    APPROVAL_FORMAT_V1,
+    APPROVAL_FORMAT_V2,
     APPROVALS_NAME,
     DEFAULT_TTL_SECONDS,
     STATE_NAME,
@@ -29,6 +31,7 @@ from molt.permissions import (
     PermissionLimit,
     PermissionNotFound,
     PermissionPolicyMismatch,
+    compute_execution_object_digest,
     evaluate,
     normalize_resource,
     policy_digest,
@@ -46,6 +49,8 @@ SUBJECT = "agent-1"
 SESSION = "sess-1"
 DIGEST = "sha256:" + "ab" * 32
 DIGEST2 = "sha256:" + "cd" * 32
+EXECUTION_OBJECT = "sha256:" + "ef" * 32
+EXECUTION_OBJECT2 = "sha256:" + "12" * 32
 T0 = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
 
 
@@ -123,6 +128,7 @@ def _request_kwargs(**overrides):
         "action": "fs.read",
         "resources": ["workspace:a.txt"],
         "policy_digest": DIGEST,
+        "execution_object_digest": EXECUTION_OBJECT,
         "run_ref": None,
         "ttl_seconds": 60,
         "now": T0,
@@ -487,8 +493,11 @@ def test_approval_store_format_permissions_and_idempotent_request(tmp_path):
         ApprovalStore("relative-workspace")
 
     created = store.request(APR, **_request_kwargs())
-    assert created["format"] == APPROVAL_FORMAT
+    assert created["format"] == APPROVAL_FORMAT == APPROVAL_FORMAT_V2
     assert created["event"] == "requested"
+    assert created["execution_object_digest"] == EXECUTION_OBJECT
+    assert created["record_version"] == "2"
+    assert created["execution_eligible"] is True
     assert created["approval_id"] == APR
     assert created["subject_id"] == SUBJECT
     assert created["session_id"] == SESSION
@@ -547,6 +556,7 @@ def test_approval_store_format_permissions_and_idempotent_request(tmp_path):
         {"resources": ["workspace:b.txt"]},
         {"run_ref": "run-1"},
         {"policy_digest": DIGEST2},
+        {"execution_object_digest": EXECUTION_OBJECT2},
     ):
         with pytest.raises(PermissionConflict):
             store.request(APR, **_request_kwargs(**overrides))
@@ -923,7 +933,7 @@ def test_corrupt_chain_record_and_filesystem_entries_fail_closed(tmp_path, monke
         "partial_line": base_raw + b'{"format":',
         "bad_json": b"{not json}\n",
         "noncanonical": base_raw.replace(
-            b'"format":"molt.approval/1"', b'"format": "molt.approval/1"', 1,
+            b'"format":"molt.approval/2"', b'"format": "molt.approval/2"', 1,
         ),
         "empty_line": base_raw + b"\n",
         "seq_gap": base_raw.replace(b'"seq":2', b'"seq":3', 1),
@@ -951,7 +961,7 @@ def test_corrupt_chain_record_and_filesystem_entries_fail_closed(tmp_path, monke
         records[index].update(changes)
         return records
 
-    add_case("wrong_format", mutated(0, format="molt.approval/2"))
+    add_case("wrong_format", mutated(0, format="molt.approval/3"))
     add_case("wrong_event", mutated(0, event="other"))
     add_case("request_status_approved", mutated(0, status="approved"))
     add_case("request_deny_reason", mutated(0, deny_reason="reject"))
@@ -1410,3 +1420,142 @@ def test_request_rejects_subject_id_outer_whitespace(tmp_path):
         with pytest.raises(PermissionInvalid):
             store.request(APR, **_request_kwargs(subject_id=bad))
     assert store.get(APR) is None
+
+
+def _v1_pair(records):
+    pair = copy.deepcopy(records)
+    for record in pair:
+        del record["execution_object_digest"]
+        record["format"] = APPROVAL_FORMAT_V1
+    return pair
+
+
+def test_request_requires_execution_object_digest_and_refuses_v1_reuse(tmp_path):
+    store = _store(tmp_path)
+    for bad in (None, "", "sha256:abc", DIGEST.replace("sha256:", ""), 123):
+        with pytest.raises(PermissionInvalid):
+            store.request(APR, **_request_kwargs(execution_object_digest=bad))
+    missing = _request_kwargs()
+    del missing["execution_object_digest"]
+    with pytest.raises(TypeError):
+        store.request(APR, **missing)
+
+    v1src = tmp_path / "v1src"
+    v1src.mkdir(mode=0o700)
+    pair_records = _pair_records(v1src)
+    workspace = tmp_path / "v1ws"
+    workspace.mkdir(mode=0o700)
+    _make_sidecar(workspace, _encode_records(_v1_pair(pair_records)))
+    v1_store = _store(workspace)
+    view = v1_store.get(APR)
+    assert view["format"] == APPROVAL_FORMAT_V1
+    assert view["record_version"] == "1"
+    assert view["execution_eligible"] is False
+    assert v1_store.check_approval(
+        APR, policy_digest=DIGEST, now=T0 + timedelta(seconds=20),
+    ) == {"usable": True, "reason": "approved"}
+    raw = v1_store.approvals_path.read_bytes()
+    with pytest.raises(PermissionConflict):
+        v1_store.request(APR, **_request_kwargs())
+    assert v1_store.approvals_path.read_bytes() == raw
+
+    # v1 pending approvals can still be decided/cancelled/expired.
+    pending_ws = tmp_path / "v1pending"
+    pending_ws.mkdir(mode=0o700)
+    pending_records = [copy.deepcopy(pair_records[0])]
+    del pending_records[0]["execution_object_digest"]
+    pending_records[0]["format"] = APPROVAL_FORMAT_V1
+    _make_sidecar(pending_ws, _encode_records(pending_records))
+    pending_store = _store(pending_ws)
+    pending_view = pending_store.get(APR)
+    assert pending_view["record_version"] == "1"
+    assert pending_view["execution_eligible"] is False
+    assert [item["approval_id"] for item in pending_store.list_pending()] == [APR]
+    decided = pending_store.decide(
+        APR, approver_id="human-reviewer", decision="approve",
+        policy_digest=DIGEST, now=T0 + timedelta(seconds=5),
+    )
+    assert decided["format"] == APPROVAL_FORMAT_V1
+    assert decided["status"] == "approved"
+    assert "execution_object_digest" not in decided
+
+    # v2 exact key set: missing or extra execution_object_digest is corrupt.
+    v2_ws = tmp_path / "v2keys"
+    v2_ws.mkdir(mode=0o700)
+    mutated_missing = copy.deepcopy(pair_records)
+    mutated_missing[0]["format"] = APPROVAL_FORMAT_V1
+    del mutated_missing[0]["execution_object_digest"]
+    mutated_missing[1].pop("execution_object_digest")
+    # mixing v1 request with v2 decision is also rejected by chain validation
+    _make_sidecar(v2_ws, _encode_records(mutated_missing))
+    with pytest.raises(PermissionCorrupt):
+        _store(v2_ws).get(APR)
+
+
+def test_compute_execution_object_digest_is_canonical_and_field_sensitive():
+    base = {
+        "scope": "sha256:" + "aa" * 32,
+        "subject_id": SUBJECT,
+        "session_id": SESSION,
+        "checkpoint_id": "chk-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "run_id": "run-1",
+        "snapshot": "sha256:" + "11" * 32,
+        "content_digest": "sha256:" + "22" * 32,
+        "binding_record_digest": "sha256:" + "33" * 32,
+        "descriptor_record_digest": "sha256:" + "44" * 32,
+        "action": "fs.read",
+        "resources": ["workspace:b.txt", "workspace:a.txt"],
+        "run_ref": "ref-1",
+        "request_digest": "sha256:" + "55" * 32,
+        "policy_digest": DIGEST,
+    }
+    digest = compute_execution_object_digest(**base)
+    assert digest.startswith("sha256:") and len(digest) == 71
+    sorted_equivalent = dict(base)
+    sorted_equivalent["resources"] = ["./a.txt", "workspace:a.txt", "workspace:b.txt"][1:]
+    sorted_equivalent["resources"] = ["workspace:a.txt", "workspace:b.txt"]
+    assert compute_execution_object_digest(**sorted_equivalent) == digest
+    normalized_equiv = dict(base)
+    normalized_equiv["resources"] = ["workspace:a.txt", "workspace:./b.txt"]
+    assert compute_execution_object_digest(**normalized_equiv) == digest
+    changes = {
+        "scope": "sha256:" + "ab" * 32,
+        "subject_id": "agent-2",
+        "session_id": "sess-2",
+        "checkpoint_id": "chk-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "run_id": "run-2",
+        "snapshot": "sha256:" + "12" * 32,
+        "content_digest": "sha256:" + "23" * 32,
+        "binding_record_digest": "sha256:" + "34" * 32,
+        "descriptor_record_digest": "sha256:" + "45" * 32,
+        "action": "fs.write",
+        "resources": ["workspace:a.txt"],
+        "run_ref": None,
+        "request_digest": "sha256:" + "56" * 32,
+        "policy_digest": DIGEST2,
+    }
+    for field, value in changes.items():
+        changed = dict(base)
+        changed[field] = value
+        assert compute_execution_object_digest(**changed) != digest, field
+    for field in (
+        "scope", "snapshot", "content_digest", "binding_record_digest",
+        "descriptor_record_digest", "request_digest", "policy_digest",
+    ):
+        bad = dict(base)
+        bad[field] = "sha256:abc"
+        with pytest.raises(PermissionInvalid):
+            compute_execution_object_digest(**bad)
+    for field, value in (
+        ("subject_id", " agent-1"),
+        ("subject_id", ""),
+        ("action", "proc.exec"),
+        ("resources", []),
+        ("resources", ["workspace:a.txt", "workspace:a.txt"]),
+        ("resources", ["workspace:../x"]),
+        ("run_ref", "bad\nref"),
+    ):
+        bad = dict(base)
+        bad[field] = value
+        with pytest.raises(PermissionInvalid):
+            compute_execution_object_digest(**bad)
