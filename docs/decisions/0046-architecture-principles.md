@@ -1,8 +1,8 @@
-# ADR-0046：长期架构原则——基础优先、确定性记录、拓扑独立与开放演化（Proposed）
+# ADR-0046：长期架构原则——基础优先、确定性记录、拓扑独立与开放演化（Accepted）
 
 | 项 | 值 |
 |---|---|
-| 状态 | Proposed（2027-01-01 文档澄清提案，待维护者裁决；不得按 Accepted 引用，不构成实现、实验、部署或外部操作授权） |
+| 状态 | Accepted（维护者 FeiSaMa，2027-01-01；七条长期架构原则全部 ACCEPT）。不构成实现、实验、部署或外部操作授权 |
 | 日期 | 2027-01-01 |
 | 基线 | `main@ddf9ecc`（分支 `docs/governance-20270101`；ADR-0045 Accepted 之后） |
 | 关联 | [长期架构](../roadmap/long-term-architecture.md)、[ADR-0045](0045-molt-responsibility-boundary-and-agent-facing-interface.md)、[ADR-0020](0020-v3-layering.md)、[ADR-0029](0029-run-snapshot-binding.md)、[ADR-0032](0032-m4-first-m6m7-preresearch.md)、[ADR-0038](0038-phase2-entry-and-m5-slice.md)、[ADR-0041](0041-m5-s3-runtime-enforcement.md)、[ADR-0044](0044-m5-s3d-acceptance.md)、[完成与反思预研](../research/completion-reflection.md)、[协作演化预研](../research/collaborative-evolution.md)、[M6 派发评估预研](../research/m6-dispatch-evaluation.md)、[语义组织与搜索预研](../research/semantic-organization-and-search.md) |
@@ -59,14 +59,23 @@ Molt 是面向状态、版本、证据、实验与演化的基础设施。上层
 - 不修改 kernel、schema、protocol、Snapshot/Branch 语义或现有冻结契约；不引入图数据库、向量数据库或新 Kernel 数据模型。
 - 不冻结数学模型、接口、存储结构或实现计划；不新增里程碑。
 - 不授权真实模型实验、生产副作用、自治权限提升或外围设施部署；文档不产生授权。
-- 在维护者裁决前，本文保持 Proposed；不得把提案中的方向写成已接受规范或当前交付承诺。
+- 维护者 2027-01-01 裁决前，本文保持 Proposed；裁决后七条原则为 Accepted 长期架构原则，但仍不构成当前阶段交付承诺、实现或授权。
 
 ## 为什么不只写在长期架构
 
 长期架构负责愿景、边界与阶段门槛，适合保留精炼摘要与链接。把具有规范含义、需要明确 Proposed/Accepted 状态与修订来源的七条原则集中在本 ADR，可以避免原则文本在多个文档间分叉，同时保留长期架构作为可读入口。若后续维护者认为这些原则应仅作为长期架构说明，可直接以裁决记录处理本文，不需要实现改动。
+
+## 维护者裁决（2027-01-01）
+
+维护者 FeiSaMa 裁决：**ADR-0046 七条长期架构原则全部 ACCEPT，状态由 Proposed 升为 Accepted**（2027-01-01）。
+
+- 保留初始提案历史（初版 Proposed 正文与修订记录保留）。
+- 全部研究方向的 `pre-research` / `formal=false` 属性不因原则获批而升级为实现承诺。
+- 不追加新功能，不改变 Phase 2 范围；P2-1 仍为 NEXT。
 
 ## 修订记录
 
 | 日期 | 基线 | 修订内容 | 来源 |
 |---|---|---|---|
 | 2027-01-01 | `ddf9ecc` | 初版 Proposed：集中表达七条长期架构原则；复用 ADR-0045 已接受职责边界与 D2b；不改变现有范围与授权 | 文档与架构澄清任务 |
+| 2027-01-01 | `7719fb6` | 维护者裁决：七条原则全部 ACCEPT；状态 Proposed → Accepted；保留初始提案历史；不升级研究承诺或 Phase 2 范围 | 维护者 FeiSaMa 裁决 |

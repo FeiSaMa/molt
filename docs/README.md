@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 当前状态、阻塞、NEXT、证据索引 | [project-management/DASHBOARD.md](../project-management/DASHBOARD.md) | 一屏运营视图；状态变化优先更新这里，并链接证据。 |
 | 近期执行顺序、当前路线、明确延期项 | [docs/roadmap.md](roadmap.md) | §0 为当前路线与状态摘要；历史进展归档到 recovery。 |
-| 长期愿景、架构边界、阶段门槛与里程碑关系 | [long-term-architecture.md](roadmap/long-term-architecture.md) | 规定“往哪里走、什么算走到”，不回答当前做到哪一步；[ADR-0046（Proposed）](decisions/0046-architecture-principles.md) 集中表达七条长期原则提案。 |
+| 长期愿景、架构边界、阶段门槛与里程碑关系 | [long-term-architecture.md](roadmap/long-term-architecture.md) | 规定“往哪里走、什么算走到”，不回答当前做到哪一步；[ADR-0046（Accepted）](decisions/0046-architecture-principles.md) 集中表达七条长期原则提案。 |
 | 当前系统概览与主要组件职责 | [architecture.md](architecture.md) | 稳定的架构总览；详细视图与不变量见 architecture/。 |
 | 架构视图、依赖、不变量与数据流 | [docs/architecture/](architecture/) | [architecture-map](architecture/architecture-map.md)、[data-flow](architecture/data-flow.md)、[state-model](architecture/state-model.md)、[invariant-map](architecture/invariant-map.md)、[module-dependency-map](architecture/module-dependency-map.md)。除 decision-log 外均带 as_of 基线，属参考性架构快照。 |
 | 正式决策及后续修订 | [docs/decisions/](decisions/) | ADR 正文；已接受 ADR 保留历史结论，后续修订以修订记录或新 ADR 表达。 |
@@ -41,7 +41,7 @@
 
 1. [架构概览](architecture.md) → [架构地图](architecture/architecture-map.md)、[数据流](architecture/data-flow.md)、[状态模型](architecture/state-model.md)、[不变量图](architecture/invariant-map.md)、[模块依赖图](architecture/module-dependency-map.md)。
 2. [决策记录索引](architecture/decision-log.md) → 与当前改动相关的已接受 ADR；不要默认加载全部 ADR 与历史证据。
-3. 当前系统边界与长期方向：[长期架构](roadmap/long-term-architecture.md)、[ADR-0045](decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)、[ADR-0046（Proposed）](decisions/0046-architecture-principles.md)。
+3. 当前系统边界与长期方向：[长期架构](roadmap/long-term-architecture.md)、[ADR-0045](decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)、[ADR-0046（Accepted）](decisions/0046-architecture-principles.md)。
 4. 验证与契约生成：[CONTRIBUTING.md](../CONTRIBUTING.md)、[文档风格](style.md)、[CI 测试模块覆盖](operations/ci-test-module-coverage.md)；协议参考 [protocol.md](protocol.md) 由 schema 生成，禁止手改。
 
 ### Agent 协作者最小上下文
@@ -59,8 +59,8 @@
 
 ### 研究与长期架构参与者
 
-1. [长期架构方向与阶段门槛](roadmap/long-term-architecture.md)，特别是“四层能力结构”“职责边界”“长期架构哲学与原则（七条，ADR-0046 Proposed）”。
-2. [ADR-0045](decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)（已接受职责边界与 D2b）与 [ADR-0046（Proposed）](decisions/0046-architecture-principles.md)（七条原则提案，未 Accepted）。
+1. [长期架构方向与阶段门槛](roadmap/long-term-architecture.md)，特别是“四层能力结构”“职责边界”“长期架构哲学与原则（七条，ADR-0046 Accepted）”。
+2. [ADR-0045](decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)（已接受职责边界与 D2b）与 [ADR-0046（Accepted）](decisions/0046-architecture-principles.md)（七条长期架构原则，2027-01-01 Accepted）。
 3. 研究入口：[Completion & Reflection](research/completion-reflection.md)、[Collaborative Evolution](research/collaborative-evolution.md)、[语义组织与搜索](research/semantic-organization-and-search.md)、[M6 派发评估](research/m6-dispatch-evaluation.md)。
 4. 历史研究/预研材料按 [research 索引](#research) 查阅；默认视为 pre-research / formal=false，不构成实现、实验或部署授权。
 
@@ -76,7 +76,7 @@
 - **Current / Normative（当前有效规范）**：根 README、CONTRIBUTING、AGENTS、architecture.md、已接受 ADR、当前 operations 契约与使用手册。它们仍需结合各文档内的状态日期、限制与授权口径阅读。
 - **Reference / As-of（参考快照）**：architecture/ 下带 as_of 基线的视图、decision-log 的索引与历史交付表、style.md、protocol.md（生成物）。“As-of”表示在该基线成立，不自动代表当前最新实现。
 - **Historical / Superseded（历史或被后续决定替代）**：roadmap §1–§3 与 R01–R04/I01–I07 旧基线叙述、[2026-12-31 进展归档](recovery/roadmap-progress-archive-2026-12-31.md)、docs/recovery/* 历史审计与 v7/v8 记录、旧 v1 兼容与迁移说明、v2-release-1.1.0、harness-adapters 的早期探针记录、C1-IA 诊断证据、F07/F08 早期设计记录、早期 Agent/TUI 规划。保留原事实与当时口径，不当作当前状态。
-- **Research / Proposed（研究或提案）**：docs/research/*、ADR-0046（Proposed）、未接受的 Draft/Proposed ADR（如 0020–0023、0025、0030；0024 已 Archived）、p1-agent-scope、tui-gate-plan、tree-lifecycle、kernel-ext、run-contract 等方案草案。均不构成实现、实验、部署或验收承诺。
+- **Research / Proposed（研究或提案）**：docs/research/*（全部保持 pre-research / formal=false）、未接受的 Draft/Proposed ADR（如 0020–0023、0025、0030；0024 已 Archived）、p1-agent-scope、tui-gate-plan、tree-lifecycle、kernel-ext、run-contract 等方案草案。均不构成实现、实验、部署或验收承诺。
 - **Evidence / As-of（证据材料）**：recovery/* 验收证据、C1-IA 诊断矩阵与复跑套件、l3-observer-requirements、PROVIDER-WIRING-NOTES、F07/F08 记录等。只证明其对应环境、基线与范围的结论；合成/历史回放/实际执行口径按原文保留。
 
 ## 目录索引
@@ -92,11 +92,11 @@
 
 ### architecture
 
-[architecture-map.md](architecture/architecture-map.md)（as_of 2026-12-13 架构快照）、[data-flow.md](architecture/data-flow.md)、[state-model.md](architecture/state-model.md)、[invariant-map.md](architecture/invariant-map.md)、[module-dependency-map.md](architecture/module-dependency-map.md)、[decision-log.md](architecture/decision-log.md)（ADR 索引与状态；当前覆盖至 ADR-0046 Proposed）。
+[architecture-map.md](architecture/architecture-map.md)（as_of 2026-12-13 架构快照）、[data-flow.md](architecture/data-flow.md)、[state-model.md](architecture/state-model.md)、[invariant-map.md](architecture/invariant-map.md)、[module-dependency-map.md](architecture/module-dependency-map.md)、[decision-log.md](architecture/decision-log.md)（ADR 索引与状态；当前覆盖至 ADR-0046 Accepted）。
 
 ### decisions
 
-正式 ADR 按编号存放于 docs/decisions/。请从 [decision-log.md](architecture/decision-log.md) 的 ADR 索引进入，按需打开具体文件；编号空缺与 0016/0017 退役保留历史原因，不重排。新提案 [ADR-0046](decisions/0046-architecture-principles.md) 当前状态为 Proposed。
+正式 ADR 按编号存放于 docs/decisions/。请从 [decision-log.md](architecture/decision-log.md) 的 ADR 索引进入，按需打开具体文件；编号空缺与 0016/0017 退役保留历史原因，不重排。新近接受的 [ADR-0046](decisions/0046-architecture-principles.md) 当前状态为 Accepted（2027-01-01 维护者裁决）。
 
 ### operations
 

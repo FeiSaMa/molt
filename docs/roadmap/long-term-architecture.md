@@ -64,9 +64,9 @@ Molt 负责**版本化状态、执行契约、证据、权限治理、实验评�
 6. **Fail Closed** — 权限不明、完整性失败、结果未知时拒绝继续，不静默降级到旧入口、旧状态或未经授权的执行路径。
 7. **Human Agency / Governability** — 自动化只减少操作成本，不替使用者承担对关键状态、决策和后果的认知。状态读取、变化检测和确定性建议可以自动；低风险快照可配置自动；重要状态变更、Promote/Rollback 和策略修改保留明确人工授权。自动化等级由使用者选择，系统不得为提高效率自行扩大权限。
 
-### 长期架构哲学与原则（七条，ADR-0046 Proposed）
+### 长期架构哲学与原则（七条，ADR-0046 Accepted）
 
-以下七条概括长期架构哲学；完整规范性提案与状态见 [ADR-0046（Proposed，尚未 Accepted）](../decisions/0046-architecture-principles.md)，已接受的职责边界与 E1–E5 见 [ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)。
+以下七条概括长期架构哲学；完整规范性决定见 [ADR-0046（Accepted，2027-01-01）](../decisions/0046-architecture-principles.md)，已接受的职责边界与 E1–E5 见 [ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)。
 
 1. **Foundation First。** Molt 是面向状态、版本、证据、实验与演化的基础设施；上层智能行为可扩展、替换与演化，底层核心保持稳定、有限、可验证并尽量少作业务假设。Molt 不以具体 Agent、LLM、Provider、模型架构、Harness 或场景作为核心长期存在前提；新需求必须明确实际所属层级以及进入该层的必要性。
 2. **Deterministic Records, Open Interpretation。** 底层保存具有明确身份与确定性契约的记录（Object、Snapshot、Version/Branch、Run、Evidence、Experiment、Decision 等，其中应用层记录保持在应用层），保持现有分层，不把全部对象下沉 Kernel。允许不同局部环境、模型、Agent、人类与外部程序对相同记录产生不同解释、关联与组织视图；区分事实、观察、推断、假设、评价与决策。概率性解释不得覆盖原始事实，模型自报不得自动升级为独立证明。

@@ -1,6 +1,6 @@
 # 预研占位：语义组织与搜索（Semantic Organization and Search）
 
-> **状态：** research-only / `pre-research` / `formal=false`。本文只记录长期研究问题与假设占位，不是 ADR，不宣称任何假设成立，不冻结数学模型、接口、存储结构或实现计划，不新增里程碑，不扩大 Phase 2 范围，也不构成实验、数据采集或部署授权。关联：[Completion & Reflection 预研](completion-reflection.md)、[Collaborative Evolution 预研](collaborative-evolution.md)、[M6 派发评估预研](m6-dispatch-evaluation.md)、[ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)、[ADR-0046（Proposed）](../decisions/0046-architecture-principles.md)。
+> **状态：** research-only / `pre-research` / `formal=false`。本文只记录长期研究问题与假设占位，不是 ADR，不宣称任何假设成立，不冻结数学模型、接口、存储结构或实现计划，不新增里程碑，不扩大 Phase 2 范围，也不构成实验、数据采集或部署授权。关联：[Completion & Reflection 预研](completion-reflection.md)、[Collaborative Evolution 预研](collaborative-evolution.md)、[M6 派发评估预研](m6-dispatch-evaluation.md)、[ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md)、[ADR-0046（Accepted）](../decisions/0046-architecture-principles.md)。
 
 ## 背景
 

@@ -6,7 +6,7 @@ kernel 持久化不透明状态，Python 应用层管理文件工作流与证据
 
 接入现有程序可以从[项目级 CLI](operations/version-cli.md#项目级-cli) 开始。直接提交状态的
 应用见[外部集成契约](operations/external-integration.md)，维护 kernel 状态见 [kernel CLI](operations/kernel-cli.md)。
-第三方接入、回归与公开分发的建议见[发展路线](roadmap.md)。文档总导航见 [docs/README.md](README.md)；长期架构原则见[长期架构](roadmap/long-term-architecture.md)与 [ADR-0046（Proposed）](decisions/0046-architecture-principles.md)。
+第三方接入、回归与公开分发的建议见[发展路线](roadmap.md)。文档总导航见 [docs/README.md](README.md)；长期架构原则见[长期架构](roadmap/long-term-architecture.md)与 [ADR-0046（Accepted）](decisions/0046-architecture-principles.md)。
 
 | 路径 | 职责 |
 | --- | --- |
