@@ -48,7 +48,7 @@ def files_under(directory):
 def record(path, *, line=False):
     raw = path.read_bytes()
     if not raw:
-        raise FileNotFoundError(f"empty evidence: {path}")
+        raise ValueError(f"empty evidence: {path}")
     value = json.loads(raw)
     require(isinstance(value, dict) and raw == canonical(value) + (b"\n" if line else b""),
             f"expected one canonical record: {path}")
@@ -154,7 +154,10 @@ def check_snapshot(root, current, request):
 def verify(root, run_id):
     # Reject links and special files before following any evidence paths in the offline copy.
     list(files_under(root))
-    binding = record(root / "run-state/bindings.jsonl", line=True)
+    binding_path = root / "run-state/bindings.jsonl"
+    if binding_path.exists() and binding_path.stat().st_size == 0:
+        raise FileNotFoundError("empty first-binding evidence")
+    binding = record(binding_path, line=True)
     scope, current, request = check_commit(root, run_id, binding["created_at"])
     snapshot, content = check_snapshot(root, current, request)
     facts = {"scope": scope, "run_id": run_id, "snapshot": snapshot,

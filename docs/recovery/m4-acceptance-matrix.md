@@ -1,7 +1,7 @@
 ```yaml
 as_of: 2027-01-01
-baseline: fbf5589
-branch: work/p2-1-m4-reacceptance
+baseline: fbf5589 (initial re-evaluation); 2bae735 (R1/R10 evidence follow-up)
+branch: work/p2-1-m4-reacceptance (initial); work/r1-r10-first-binding-evidence (follow-up)
 scope: P2-1 M4 re-evaluation of R1–R16, ADR-0035 invariants and ADR-0036/0037 limits against S3b–S3d evidence, with remaining gaps for follow-up
 ruling: 2027-01-01 maintainer FeiSaMa accepted the re-evaluation conclusion; M4 remains open (not CLOSED)
 does_not_own: Gate definitions — long-term-architecture.md; phase/status tokens — docs/roadmap.md; acceptance ledger — maintainer-held outside the repository; ADR decisions — docs/decisions/
@@ -114,6 +114,7 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
+export MOLT_KERNEL_BIN=/absolute/path/to/molt-kernel  # 复核方自行构建的当前源码二进制
 work=$(mktemp -d)
 D="$work/sample"
 MOLT_FIRST_BINDING_OUT="$D" uv run --python 3.12.13 pytest -q -s -rs tests/test_first_binding_evidence.py
@@ -125,7 +126,7 @@ uv run --python 3.12.13 python -I -S -B scripts/verify_first_binding.py "$D" --r
 
 [采集测试](../../tests/test_first_binding_evidence.py) 在全新 `synthetic` 工作区用 `commit_file_contents` 保存 A，取回执、`show` 和指定版本的导出树。停服后导出 checkpoint、审计同一 state，再首次 `bind`。仅此样本用 `synthetic-` 加 checkpoint 原始字节的 SHA-256 十六进制摘要作为 Run ID，关联绑定前已确认的日志前缀。保留原始 sidecar 和离线 state，kernel audit 只覆盖 kernel 侧。
 
-[标准库复算器](../../scripts/verify_first_binding.py) 限一次提交、一个 Run。核对唯一原始行、`state_id`、Run、提交日志与 HEAD、checkpoint、audit、回执及 manifest 中的索引和事件。从导出字节重算文件清单、Snapshot 描述符身份和 `molt.snapshot-content/1`，对照已提交对象、`show` 与绑定。缺件为 `INDETERMINATE`（2），损坏或矛盾为 `FAIL`（1）。`PASS`（0）仅支持上述受控首条事实。跳过不算通过。无法确认采集来源或顺序时仍未决，本地时间与 checkpoint 不能独立见证历史。此项不证明执行、实际消费、真实模型或外部副作用，亦不授权执行。
+[标准库复算器](../../scripts/verify_first_binding.py) 限一次提交、一个 Run，只校验证据包中被引用的对象；完整 CAS/日志清洁性同时依赖上方 `molt-kernel audit` 命令。同仓库定向 Critic 只读复核为 PASS-WITH-FINDINGS（空文件归因与文档前提已修），仍待非实现方复核。核对唯一原始行、`state_id`、Run、提交日志与 HEAD、checkpoint、audit、回执及 manifest 中的索引和事件。从导出字节重算文件清单、Snapshot 描述符身份和 `molt.snapshot-content/1`，对照已提交对象、`show` 与绑定。缺件为 `INDETERMINATE`（2），损坏或矛盾为 `FAIL`（1）。`PASS`（0）仅支持上述受控首条事实。跳过不算通过。无法确认采集来源或顺序时仍未决，本地时间与 checkpoint 不能独立见证历史。此项不证明执行、实际消费、真实模型或外部副作用，亦不授权执行。
 
 ### B. 后续 P2 切片覆盖
 

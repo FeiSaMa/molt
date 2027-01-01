@@ -148,7 +148,7 @@ def test_contradiction(sample, tmp_path, filename, keys, value):
     _verify(root, run_id, "FAIL")
 
 
-@pytest.mark.parametrize("case", ["duplicate", "truncated", "extra", "link", "bytes", "object", "run"])
+@pytest.mark.parametrize("case", ["duplicate", "truncated", "empty-binding", "empty-receipt", "extra", "link", "bytes", "object", "run"])
 def test_bad_sample(sample, tmp_path, case):
     original, run_id = sample
     root = shutil.copytree(original, tmp_path / "copy")
@@ -157,6 +157,10 @@ def test_bad_sample(sample, tmp_path, case):
         binding.write_bytes(binding.read_bytes() * 2)
     elif case == "truncated":
         binding.write_bytes(binding.read_bytes()[:-1])
+    elif case == "empty-binding":
+        binding.write_bytes(b"")
+    elif case == "empty-receipt":
+        (root / "receipt.json").write_bytes(b"")
     elif case == "extra":
         (root / "tree/extra").touch()
     elif case == "link":
@@ -168,7 +172,8 @@ def test_bad_sample(sample, tmp_path, case):
         next((root / "state/objects").rglob(event)).write_bytes(b"{}")
     elif case == "run":
         run_id = "synthetic-" + "0" * 64
-    _verify(root, run_id, "FAIL")
+    expected = "INDETERMINATE" if case == "empty-binding" else "FAIL"
+    _verify(root, run_id, expected)
 
 
 def test_consistent_replacement_is_not_the_committed_snapshot(sample, tmp_path):
