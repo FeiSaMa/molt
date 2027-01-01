@@ -11,8 +11,8 @@
 - **Phase 0 / Phase 1：** Phase 0 DONE；Phase 1 DONE（2026-12-29，[ADR-0031](decisions/0031-phase1-closure-2026-12-29.md)）。独立参与者条件 C-2 已移除；C-1/C-3/C-4/C-5 按该 ADR 收口，诊断与合成口径保留，C1–C10 原生能力行不因此升级。证据见 [Phase 1 收口记录](recovery/phase-1-closure-2026-12-29.md)。
 - **Phase 2（Agent Platform）：IN PROGRESS**（[ADR-0038](decisions/0038-phase2-entry-and-m5-slice.md)）。冻结路线为 **P2-0 → P2-1 → P2-2 → P2-3 → P2-4 → P2-5**：
   - **P2-0 DONE / CLOSED — M5-S3 CLOSED**（`89388cd`，2026-12-31，[关闭记录](recovery/m5-s3-closure-2026-12-31.md)）：S3a–S3d 已合并，V1–V8 验收与独立复算有记录；真实模型调用、外部业务副作用、生产故障注入仍未授权，Router 沙箱不可用与未验证恢复能力 `unavailable` 等限制保留。[ADR-0045](decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) 为 P2-0 范围裁决依据。
-  - **P2-1 — M4 重评结论已获维护者接受（2027-01-01），M4 暂不关闭**。下一步优先补齐 R1/R10 共用首条绑定提交证据（沿用 ADR-0029 D3，不扩大架构范围），见 [M4 验收矩阵](recovery/m4-acceptance-matrix.md)。
-  - **P2-2 PLANNED** Session 最小 fork/restore（设计方案可并行准备，未裁决）；**P2-3 PLANNED** `proc.exec` + 受控 `model.invoke`；**P2-4 PLANNED** 有界真实 Run（需另行授权）；**P2-5 PENDING** Phase 2 CLOSE。
+  - **P2-1 — M4 重评结论已获维护者接受（2027-01-01），M4 暂不关闭**。R1/R10 首条绑定证据已补，待独立复核，见 [M4 验收矩阵](recovery/m4-acceptance-matrix.md)。
+  - **P2-2 IN PROGRESS** [Session 最小 fork/restore](decisions/0047-session-fork-restore.md)（切片已授权，待验收）；**P2-3 PLANNED** `proc.exec` + 受控 `model.invoke`；**P2-4 PLANNED** 有界真实 Run（需另行授权）；**P2-5 PENDING** Phase 2 CLOSE。
   - M5-S1/S2/S3a–S3d 已合并；Phase 2 完成条件尚未全部满足。
 - **并行研究：** M6/M7 仅做 `pre-research` / `formal=false` 预研（[M6 派发评估预研](research/m6-dispatch-evaluation.md)、[Completion & Reflection 预研](research/completion-reflection.md)、[Collaborative Evolution 预研](research/collaborative-evolution.md)），不构成正式 M6/M7 验收、Phase 3 进入或实现承诺。
 - **授权口径：** 早期 Adapter v0、L3 无模型探针、M3 独立试用材料与历次切片授权的原始记录见归档和各专门文档，仅作历史/可选产品记录，不自动延续为当前授权。Phase 5 及任何自治权限提升仍须逐项审批；真实模型调用、生产副作用、外围设施部署均未授权。

@@ -868,6 +868,29 @@ class SessionStore:
             "applied": False,
         }
 
+    def fork_session(
+        self,
+        origin_session_id: str,
+        origin_checkpoint_id: str,
+        new_session_id: str,
+    ) -> dict:
+        """Publish a child with empty history. Retain new_session_id across unknown outcomes."""
+        from molt.session_fork import fork_session
+
+        return fork_session(self, origin_session_id, origin_checkpoint_id, new_session_id)
+
+    def get_fork(self, session_id: str) -> dict:
+        """Verify the recorded origin under shared locks."""
+        from molt.session_fork import get_fork
+
+        return get_fork(self, session_id)
+
+    def plan_restore(self, session_id: str, checkpoint_id: str) -> dict:
+        """Reconstruct metadata for an explicit target without applying it."""
+        from molt.session_fork import plan_restore
+
+        return plan_restore(self, session_id, checkpoint_id)
+
 
 __all__ = [
     "CHECKPOINTS_NAME",
