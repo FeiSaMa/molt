@@ -1,5 +1,6 @@
 import errno
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -187,6 +188,30 @@ def test_crash(setup, monkeypatch, stage):
     assert len(sends) == sent
 
 
+def test_concurrent_budget_different_runs(setup):
+    second = another_run(setup)
+    keys = (approve(setup), approve(second))
+    start = Barrier(2)
+
+    def send(item):
+        case, key = item
+        start.wait(timeout=5)
+        try:
+            return a.dispatch(*case, key, policy=POLICY)
+        except (ValueError, BlockingIOError):
+            return None
+
+    items = [(setup, keys[0]), (second, keys[1])]
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(send, items))
+    assert any(x is not None for x in results)
+    for item, result in zip(items, results, strict=True):
+        if result is None:
+            result = a.dispatch(*item[0], item[1], policy=POLICY)
+        assert result["result"]["finish"] == "stop"
+    assert len(a.consumption.inspect_ledger(setup[0])["records"]) == 2
+
+
 def test_concurrent_budget(setup):
     key = approve(setup)
     start = Barrier(2)
@@ -230,6 +255,22 @@ def test_unverified(monkeypatch):
         a.manifest(a.PROC)
     with pytest.raises(ValueError):
         a._answer(b"x" * 1025)
+
+
+def test_proc_execute_negatives(monkeypatch):
+    monkeypatch.setattr(a, "_probe", lambda: {"backend": "contract-only", "version": "stub"})
+    profile = a.json.loads(a.manifest(a.PROC))
+    empty = a._hash(b"")
+    for result in (
+        {"timed_out": True, "exit_code": 0, "stdout_digest": empty, "stderr_digest": empty},
+        {"timed_out": False, "exit_code": 1, "stdout_digest": empty, "stderr_digest": empty},
+        {"timed_out": False, "exit_code": 0, "stdout_digest": a._hash(b"x"), "stderr_digest": empty},
+    ):
+        monkeypatch.setattr(a.os_sandbox, "_run", lambda *_args, _r=result, **_kw: _r)
+        with pytest.raises(ValueError):
+            a._execute(profile)
+    with pytest.raises(ValueError):
+        a._fixed_binary(Path(__file__), a._hash(b"not-this-file"))
 
 
 def test_proc_contract(tmp_path, monkeypatch):
@@ -332,6 +373,20 @@ def test_unknown_freezes_same_action_across_runs(setup, monkeypatch):
     assert a.recover(*second, second_key)["reserved"] == 0
     assert a.recover(*setup, first_key)["reserved"] == 1280
     assert old._tree_snapshot(setup[0]) == before
+
+
+def test_cross_action_and_old_approval_rejected(setup, monkeypatch):
+    ws, scope, gate, _raw_model = setup
+    key = approve(setup)
+    monkeypatch.setattr(a, "_probe", lambda: {"backend": "contract-only", "version": "stub"})
+    proc_raw, _ = a.prepare(ws, a.PROC)
+    policy = POLICY | {(a.PROC, "proc:true-v1"): "ask"}
+    before = old._tree_snapshot(ws)
+    with pytest.raises(ValueError):
+        a.dispatch(ws, scope, gate, proc_raw, key, policy=policy)
+    with pytest.raises(ValueError):
+        a.dispatch(*setup, old.APR, policy=POLICY)
+    assert old._tree_snapshot(ws) == before
 
 
 def test_independent_runs_and_file_approval_source(setup):

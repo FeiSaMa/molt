@@ -52,6 +52,7 @@ def initialize(workspace):
     _require(info.st_uid == os.getuid() and info.st_mode & 0o077 == 0)
     _require(not any(workspace.iterdir()))
     (workspace / DIRECTORY).mkdir(mode=0o700)
+    os.chmod(workspace / DIRECTORY, 0o700)
     _sync_directory(workspace)
 
 
@@ -295,6 +296,7 @@ def _append(file, record):
 
 def _create(path, row):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "wb", buffering=0) as file:
         _append(file, row)
     _sync_directory(path.parent)
