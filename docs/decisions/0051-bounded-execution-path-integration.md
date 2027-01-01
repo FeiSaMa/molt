@@ -1,6 +1,8 @@
 # ADR-0051：有界调用离线执行路径整合
 
-状态：Accepted for offline integration / real call separately authorized（2027-01-01，真实入口关闭；独立 Critic 已完成并修复 findings；ThinkPad 实机 14 模式实跑通过，详见操作手册与 `thinkpad-evidence/bounded-execution-*`）。
+状态：**Accepted / merged**（PR #195，main `09342b9`；2027-01-01，真实入口关闭；独立 Critic 已完成并修复 findings；ThinkPad 实机 14 模式实跑通过）。真实 Run 须另行单次授权。
+
+维护者有限风险裁决（2027-01-01）：仅首次 `integer-sort/v1` 实验接受 `deepseek-flash` 别名漂移单次例外，记录实际 model、system_fingerprint、时间及来源，底层版本仍 unknown，不形成长期/默认例外；维持人民币 ¥1 最大费用暴露要求，须 Provider 可核验硬限额或独立预付账户证明余额 ≤100 分且无透支/自动充值/共享扣款，否则保持关闭。真实上游连接默认关闭。
 
 ## 裁决与信任边界
 
