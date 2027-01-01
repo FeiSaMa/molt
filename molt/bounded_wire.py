@@ -48,8 +48,8 @@ def _unique(items):
     return obj
 
 
-def decode(raw):
-    _require(type(raw) is bytes and len(raw) <= 8192)
+def decode(raw, *, limit=8192):
+    _require(type(raw) is bytes and type(limit) is int and 0 < len(raw) <= limit <= 4 * 1024 * 1024)
     try:
         return json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
     except RecursionError:

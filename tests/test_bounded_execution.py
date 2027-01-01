@@ -46,7 +46,9 @@ def test_loopback(tmp_path, monkeypatch, mode):
 
     root = tmp_path / "run"
     root.mkdir(mode=0o700)
-    out = harness.run(mode, root, exercise)
+    vault = tmp_path / "vault"
+    vault.mkdir(mode=0o700)
+    out = harness.run(mode, root, exercise, custody=vault / "manifest")
     assert out["passed"], {
         k: v for k, v in out.items() if k not in ("proposal", "recovery", "observed_wire")
     }
@@ -54,11 +56,15 @@ def test_loopback(tmp_path, monkeypatch, mode):
 
     exported = json.loads(json.dumps(out))
     assert harness.review_export(exported)
+    from scripts.bounded_review import review_bundle
+
+    assert out["revoked_replay_denied"]
+    review_bundle(vault / "manifest", out["manifest_sha256"], exported)
     exported["budget"]["retained_fen"] = 0
     with pytest.raises(ValueError):
         harness.review_export(exported)
     assert len(addresses) == out["requests"] + len(out["upstream"])
-    assert set(tmp_path.iterdir()) == {root, work}
+    assert set(tmp_path.iterdir()) == {root, work, vault}
 
 
 def prepared(root):
@@ -199,9 +205,17 @@ def test_expiry_and_old_store_untouched(tmp_path, monkeypatch):
 def test_credential_free_gateway():
     import ast
 
-    from molt import bounded_mock, bounded_run
+    from molt import bounded_custody, bounded_mock, bounded_run, bounded_transport
+    from scripts import bounded_approve
 
-    for module in (harness, bounded_mock, harness.gate):
+    for module in (
+        harness,
+        bounded_mock,
+        harness.gate,
+        bounded_transport,
+        bounded_custody,
+        bounded_approve,
+    ):
         source = harness.Path(module.__file__).read_text()
         names = {
             node.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Attribute)
@@ -209,3 +223,97 @@ def test_credential_free_gateway():
         assert not names.intersection({"environ", "getenv", "urlopen", "create_connection"})
     with pytest.raises(PermissionError):
         bounded_run.real_run()
+
+
+def test_controls(tmp_path, monkeypatch):
+    from molt.bounded_run import TARGET
+    from molt.bounded_transport import ControlledEgress, TransportDisabled
+    from scripts.bounded_approve import confirm, preview
+
+    gate = harness.gate
+    tmp_path.chmod(0o700)
+    day = harness.date.today()
+    raw = harness.expected(day)
+    (tmp_path / "snapshot").mkdir()
+    (tmp_path / "snapshot/input.json").write_bytes(harness.INPUT)
+    key = "1" * 32
+    with pytest.raises(ValueError):
+        preview(tmp_path, day, key, "harness")
+    view = preview(tmp_path, day, key, "reviewer")
+    for digest in [None, "approve", ""]:
+        with pytest.raises(ValueError):
+            confirm(tmp_path, day, key, "reviewer", digest)
+    assert not (tmp_path / gate.SLOT).exists()
+    confirm(tmp_path, day, key, "reviewer", view["confirm"])
+    fixture = (harness.FIX / "completion.json").read_bytes()
+    assert gate._object(tmp_path, view["decision"])["dispatch"] == view["dispatch"]
+    monkeypatch.setattr(socket.socket, "connect", lambda *_: pytest.fail("network"))
+    with pytest.raises(TransportDisabled):
+        ControlledEgress()
+    secret = "synthetic-private-canary"
+    peer = harness.LocalProvider(harness.normalize(raw, day)[0], fixture, "normal")
+    try:
+        for bad in [
+            ("http://127.0.0.1", *TARGET[1:]),
+            (TARGET[0], "GET", TARGET[2]),
+            (*TARGET[:2], "/"),
+            ("https://example.org:443", *TARGET[1:]),
+        ]:
+            with pytest.raises(ValueError):
+                ControlledEgress(peer=peer, target=bad)
+        with pytest.raises(ValueError) as exc:
+            ControlledEgress(peer=peer, credential=secret)
+        assert secret not in str(exc.value)
+        gate.revoke(tmp_path, raw, day, key, actor="reviewer", reason="stop")
+        with pytest.raises(ValueError):
+            gate.dispatch(tmp_path, raw, day, key, fixture, mock=peer)
+        assert not peer.observed
+    finally:
+        peer.close()
+    with pytest.raises(ValueError):
+        gate.revoke(tmp_path, raw, day, key, actor="operator", reason="stop")
+    assert gate.recover(tmp_path, raw, day, key, fixture)["status"] == "revoked"
+    assert all(secret.encode() not in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize(
+    "crash", [None, "reserved", "after_intent", "after_consumed", "after_send_started"]
+)
+def test_custody(tmp_path, crash):
+    from molt.bounded_custody import export, verify_copy
+
+    root = tmp_path / "run"
+    root.mkdir()
+    args = prepared(root)
+    gate = harness.gate
+    if crash:
+        with pytest.raises(InterruptedError):
+            gate.dispatch(*args, crash=crash)
+    else:
+        gate.dispatch(*args)
+    revoked = gate.revoke(*args[:-1], actor="operator", reason="incident")
+    assert revoked["body"]["claimed"]
+    with pytest.raises(ValueError):
+        gate.dispatch(*args)
+    vault = tmp_path / "vault"
+    vault.mkdir(mode=0o700)
+    path = vault / "manifest"
+    # In-memory fixture has no loopback witness. Export only observed runs.
+    if not crash:
+        with pytest.raises(ValueError):
+            export(*args, [], path)
+        return
+    digest = export(*args, [], path)
+    data = path.read_bytes()
+    assert harness.INPUT not in data
+    with pytest.raises(FileExistsError):
+        export(*args, [], path)
+    before = path.stat().st_mtime_ns
+    assert verify_copy(path, digest)["revocation"]
+    assert path.stat().st_mtime_ns == before
+    with pytest.raises(FileNotFoundError):
+        verify_copy(vault / "missing", digest)
+    for corrupt in (data[:-1], data.replace(b"unknown", b"success")):
+        path.write_bytes(corrupt)
+        with pytest.raises(ValueError):
+            verify_copy(path, digest)

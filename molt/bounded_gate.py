@@ -6,7 +6,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from molt import authorization_gate, consumption, permissions
-from molt.bounded_run import INPUT, _encode, _file, _private, _require, _sync_directory, snapshot
+from molt.bounded_run import (
+    INPUT,
+    REFERENCE,
+    TARGET,
+    _encode,
+    _file,
+    _private,
+    _require,
+    _sync_directory,
+    snapshot,
+)
+from molt.bounded_transport import ControlledEgress
 from molt.bounded_wire import MODEL, TASK, completion, decode, from_sse, normalize, to_sse
 from molt.core.hash import sha256_bytes, tree_hash_from_files
 from molt.offline_actions import (
@@ -56,6 +67,9 @@ def prepare(root: Path, raw, day):
         task_hash=sha256_bytes(TASK.encode()),
         snapshot_hash=tree_hash_from_files({"input.json": sha256_bytes(INPUT)}),
         provider="deepseek",
+        target=list(TARGET),
+        credential_ref=REFERENCE,
+        transport="synthetic-only",
         model=MODEL,
         wire=wire,
         fen=100,
@@ -88,7 +102,11 @@ RULES = [
 
 
 def _binding(root, approval):
-    workspace = root / SLOT / "state"
+    scope, request = _identifiers(approval)
+    return root / SLOT / "state", scope, request
+
+
+def _identifiers(approval):
     material = _encode(approval)
     scope = "sha256:" + sha256_bytes(material)
     snapshot_id = "sha256:" + approval["proposal"]["snapshot_hash"]
@@ -108,7 +126,7 @@ def _binding(root, approval):
             snapshot=snapshot_id, content_digest=snapshot_id, snapshot_committed=True
         ),
     )
-    return workspace, scope, request
+    return scope, request
 
 
 def _initialize(root, approval):
@@ -229,6 +247,8 @@ def _journal(approval, response, receipt=None):
             row["reserved_fen"] = 100
         if stage == "after_provider_attempt":
             row["attempt_limit"] = 1
+            scope, request = _identifiers(approval)
+            row["grant"] = derive_dispatch_request_id(scope, request["run_id"])
         if stage == "after_response":
             row["synthetic_attempts"] = 1
             row["response_hash"] = sha256_bytes(response)
@@ -247,9 +267,7 @@ def _read(slot, stage):
     return _file(slot / stage, 16384, private=True)
 
 
-def _approval(root, raw, day, key):
-    slot = root / SLOT
-    _private(slot)
+def _decision(root, raw, day, key):
     _require(type(key) is str and uuid.UUID(key).hex == key)
     return dict(
         proposal=prepare(root, raw, day),
@@ -259,19 +277,23 @@ def _approval(root, raw, day, key):
     )
 
 
-def approve(root, raw, day, *, reviewer, decision, reviewed, crash=None):
+def approve(root, raw, day, *, reviewer, decision, reviewed, crash=None, key=None):
     _require(crash in (None, "approved"))
-    obj = prepare(root, raw, day)
+    if key is None:
+        key = uuid.uuid4().hex
+    approval = _decision(root, raw, day, key)
     _require(
-        reviewer == "reviewer" and not _same_actor(reviewer, obj["actor"]) and decision == "approve"
+        reviewer == "reviewer"
+        and not _same_actor(reviewer, approval["proposal"]["actor"])
+        and decision == "approve"
     )
-    _require(_encode(reviewed) == _encode(obj))
+    _require(_encode(approval["proposal"]) == _encode(reviewed))
     with _locked_directory(root):
         slot = root / SLOT
+        _require(not os.path.lexists(root / "revoked"))
         slot.mkdir(mode=0o700)
         _sync_directory(root)
-        key = uuid.uuid4().hex
-        approval = _approval(root, raw, day, key)
+        _require(_approval(root, raw, day, key) == approval)
         _create(slot / "approved", next(_journal(approval, None))[1])
         _initialize(root, approval)
         _create(slot / "state" / "ready", approval["proposal"])
@@ -339,8 +361,12 @@ def _finish(ws, obj, approval, response):
     )
 
 
-def dispatch(root, raw, day, key, response, *, crash=None, mock=None):
+def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=None):
     """Use the pinned response in memory or fetch it once from the local mock."""
+    _require(mock is None or transport is None)
+    if mock is not None:
+        transport = ControlledEgress(peer=mock)
+    _require(transport is None or type(transport) is ControlledEgress)
     _private(root)
     with _locked_directory(root):
         approval = _approval(root, raw, day, key)
@@ -394,11 +420,11 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None):
                 )
                 if crash == "before_provider_attempt":
                     raise InterruptedError
-                if mock is not None:
-                    from molt.bounded_mock import LocalProvider
-
-                    _require(type(mock) is LocalProvider)
-                    response = LocalProvider.send(mock, normalize(raw, day)[0])
+                if transport is not None:
+                    grant = rows["after_provider_attempt"]
+                    response = transport._send(
+                        raw, day, approval["proposal"], grant, obj["dispatch"]
+                    )
                 if crash == "after_provider_attempt":
                     raise InterruptedError
             if stage == "after_verify":
@@ -421,6 +447,10 @@ def recover(root, raw, day, key, response):
     try:
         _private(root)
         with _locked_directory(root, shared=True):
+            if os.path.lexists(root / "revoked"):
+                return dict(
+                    status="revoked", frozen_fen=100, revocation=_revocation(root, raw, day, key)
+                )
             approval = _approval(root, raw, day, key)
             _require(type(response) is bytes and sha256_bytes(response) == FIXTURE)
             ws, _, _ = _binding(root, approval)
@@ -497,6 +527,7 @@ def verify(root, raw, day, response, rows):
         rows["reserved"]["reserved_fen"] == final["retained_fen"] == 100 and final["retries"] == 0
     )
     _require(rows["after_provider_attempt"]["attempt_limit"] == 1)
+    _require(rows["after_provider_attempt"]["grant"] == final["receipt"]["dispatch"])
     _require(digest(response) == FIXTURE == rows["after_response"]["response_hash"])
     result = final["receipt"]["result"]
     parsed = decode(response)
@@ -536,3 +567,50 @@ def verify(root, raw, day, response, rows):
         final["receipt"]["approval"] == identity and final["receipt"]["provenance"] == "synthetic"
     )
     return True
+
+
+def _approval(root, raw, day, key):
+    _private(root / SLOT)
+    _require(not os.path.lexists(root / "revoked"))
+    return _decision(root, raw, day, key)
+
+
+def _revocation(root, raw, day, key):
+    approval = _decision(root, raw, day, key)
+    _require(_read(root / SLOT, "approved") == _encode(next(_journal(approval, None))[1]) + b"\n")
+    data = _file(root / "revoked", 2048, private=True)
+    record = decode(data)
+    body = record["body"]
+    _require(set(body) == {"actor", "reason", "utc", "approval", "claimed"})
+    _require(body["claimed"] is os.path.lexists(root / SLOT / "state" / "claimed"))
+    _require(
+        body["actor"] in ("reviewer", "operator")
+        and body["reason"] in ("stop", "expired", "incident")
+    )
+    _require(body["approval"] == sha256_bytes(_encode(approval)))
+    _require(datetime.fromisoformat(body["utc"]).tzinfo == UTC)
+    _require(
+        record == dict(body=body, digest=sha256_bytes(_encode(body)))
+        and data == _encode(record) + b"\n"
+    )
+    return record
+
+
+def revoke(root, raw, day, key, *, actor, reason):
+    _private(root)
+    _require(actor in ("reviewer", "operator") and reason in ("stop", "expired", "incident"))
+    with _locked_directory(root):
+        approval = _approval(root, raw, day, key)
+        identity = sha256_bytes(_encode(approval))
+        _require(
+            _read(root / SLOT, "approved") == _encode(next(_journal(approval, None))[1]) + b"\n"
+        )
+        body = dict(
+            actor=actor,
+            reason=reason,
+            utc=datetime.now(UTC).isoformat(),
+            approval=identity,
+            claimed=os.path.lexists(root / SLOT / "state" / "claimed"),
+        )
+        _create(root / "revoked", dict(body=body, digest=sha256_bytes(_encode(body))))
+        return _revocation(root, raw, day, key)

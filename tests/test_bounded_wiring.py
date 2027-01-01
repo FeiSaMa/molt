@@ -51,6 +51,15 @@ def test_wire_reject(raw):
         wire.normalize(raw, DAY)
 
 
+def test_decode_bounded_limit():
+    raw = b'{"x":"' + b"a" * 9000 + b'"}'
+    with pytest.raises(ValueError):
+        wire.decode(raw)
+    assert wire.decode(raw, limit=65536) == {"x": "a" * 9000}
+    with pytest.raises(ValueError):
+        wire.decode(raw, limit=4 * 1024 * 1024 + 1)
+
+
 def test_fixture():
     content, meta = wire.completion(RESPONSE)
     assert content == b"[-1,0,2,4,4]" and meta["cost"] == "unknown"
