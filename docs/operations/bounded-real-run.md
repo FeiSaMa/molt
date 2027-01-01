@@ -179,3 +179,13 @@ python3 -m scripts.bounded_approve revoke "$root" "$day" "$key" --reviewer opera
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.bounded_review "$vault/$mode.manifest" "$anchor" --report "$evidence/$mode.json"
 ```
+
+2027-01-01 在 ThinkPad（OpenCode v2.6.7、bwrap 0.13.1、`--unshare-net` 仅 `lo`、空 `workspace`、
+清空环境、只读源码/依赖）以最终代码提交复跑 14 模式：全部 `passed=true`、`trap=0`、
+`external_interfaces=["lo"]`、`external_probe=OSError:101`、`revoked_replay_denied=true`；
+normal/fixture 为 1 次实际 OpenCode 请求、0 重试放行、1 次上游模拟请求、`synthetic_verified`、
+100 分预留保留；12 故障/崩溃/未知模式为 2 请求/1 阻断、上游最多 1 次（crash 0 次）、
+恢复 unknown + 100 分冻结。14 份保管清单已导出并用宿主独立摘要在本地运行
+`scripts.bounded_review` 全部通过（review_rc=0）；环境/脚本/模块/源码树摘要与代码提交绑定记录在
+`thinkpad-evidence/environment-transport.txt`，逐模式清单在 `thinkpad-evidence/transport-custody/`。
+真实 Provider/凭据/费用、真实人工身份、真实出口强制与外部锚点仍未验证；真实入口关闭。

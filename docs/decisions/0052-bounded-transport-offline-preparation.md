@@ -1,6 +1,6 @@
 # ADR-0052 有界出口与证据保管
 
-状态 Accepted for offline preparation / real call separately authorized。真实入口关闭，代码待独立复核。承接 [ADR-0051](0051-bounded-execution-path-integration.md)（#195）。仅演练 synthetic。
+状态 Accepted for offline preparation / real call separately authorized（2027-01-01，真实入口关闭，独立复核进行中；ThinkPad 真实 OpenCode + 本地 loopback 14 模式与 14 份保管清单复核通过，证据 `thinkpad-evidence/transport-*`、`environment-transport.txt`）。承接 [ADR-0051](0051-bounded-execution-path-integration.md)（#195）。仅演练 synthetic。
 
 维护者已经接受以下有限风险边界。
 
