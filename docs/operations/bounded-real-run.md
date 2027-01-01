@@ -46,3 +46,55 @@ unknown/frozen 记录**。真实实现必须在派发前持久化预留，并对
 - [ ] 停止命令 ___、证据保管位置 ___、独立复核人 ___。任一条件不满足即关闭入口。失败或未知立即停派、吊销凭据、保留现场与账本，原身份只读核查副本，未知冻结预算。不可撤回外发数据与费用。
 
 回退时停用离线调用方，保留版本匹配的复核器和证据。旧工作区继续由原版本读取。
+
+## 离线接线复核
+
+[ADR-0050](../decisions/0050-bounded-run-harness-wiring-and-durable-gate.md) 增加独立 synthetic 切片。
+tests/fixtures/p2-4/captured.json 为 probe3 原始固定任务包，仅含已审核的合成上下文。
+测试仅把两处工作区替换为 /workspace。bounded_wire.normalize(raw, day) 要求审批方指定
+英文日期、Linux、无 Git、固定临时目录及逐字段模板，禁止重复键。批准原始字节摘要与
+规范序列化摘要，stream 改 false，移除 stream_options。旧 rehearse 的短包不能用于接线。
+completion.json 和 stream.sse 按 DeepSeek chat completion 形态人工合成，均无线上来源。
+只收单 choice、stop、精确别名、无推理、完整 usage（缓存命中与未命中成对可选，
+可选 completion_tokens_details.reasoning_tokens 必须为 0），合计 ≤2048，输出 ≤128 tokens
+且 ≤128 B。未知字段拒绝。SSE 子集为 assistant 首块、内容续块、空 delta 终块带 usage、
+[DONE]。仅内存处理答案，摘要和自报分列。版本、价格和真实兼容性未知。
+
+在新建的绝对 0700 实验根放 snapshot/input.json，沿用上文内容。调用 molt.bounded_gate
+的 proposal(root, raw, day)，独立模拟 reviewer 核对后 approve(root, raw, day,
+reviewer="reviewer", decision="approve", reviewed=已核对对象)，仅内存交接返回的 key。
+dispatch(root, raw, day, key, response) 只接受固定 completion.json 字节。
+同根仅一个 p2-4.synthetic.model.invoke 目录，独立消费身份绑定审批哈希和完整提案。
+各阶段独占创建并同步。recover 同参数只读核对整个链。仅完整回执为 synthetic_verified，
+包括成功也保留 100 分。丢失 key、缺件、损坏或中断均按 unknown 冻结，禁止重新建根、
+删除记录或续发。根路径由操作者预先固定，假定独占且防回滚，调用者负责保管身份。
+阶段异常注入模拟进程退出，掉电耐久性与恶意同 UID 篡改仍待验证。
+
+### ThinkPad 待采证
+
+每模式新建 bwrap --unshare-net，限 lo，空 /workspace、独立 tmpfs /tmp、只读源码与
+依赖、可见 /sys/class/net，清空继承环境并隔离宿主 HOME、凭据目录、代理套接字及服务。
+在隔离内用已安装项目的解释器执行 `PYTHONDONTWRITEBYTECODE=1 python /src/scripts/verify_opencode_mock.py normal`。
+另跑 fixture、error500、error429、close、invalid_json、truncated、timeout。外层保存退出码与
+stdout 到独立证据目录。退出销毁整个沙箱。脚本只创建回环服务，检查仅 lo，
+复用 probe3 实测 JSONC 的 permissions、title、baseURL 和 limit 字段。必须另存 bwrap
+启动参数、二进制摘要、网络隔离与外连失败证据、文件访问审计和临时写入清单。
+成功模式核对唯一 POST /chat/completions、双摘要、无 trap、排序正确和 tokens。
+故障模式首个合规请求注入异常，后续一律拒绝，核查重试次数、无成功和零转发。
+脚本仅在精确白名单通过后输出完整 synthetic body，其他路径只记摘要。原始进程输出、
+头部和未获准正文均不归档。代理 trap 无法观察绕过代理的连接尝试。
+
+### 最终单次执行授权清单草案（全部待裁决）
+
+- [ ] 独立复核上述实机材料、版本、日期、Snapshot、隐式上下文、两份请求摘要及
+  4096 B 候选变更，批准唯一受控出口、非流式转换、SSE 回送与一次机会。固定 HTTPS
+  目标沿用 Q5，实证封锁旁路、标题、工具、遥测、重试和重定向。
+- [ ] 复核真实操作者和独立审批身份、受保护短期凭据注入与撤销、派发前 100 分独占预留、
+  意图、消费、发送标记、终态和回执锚点。缺件只读核查，全额冻结，禁止补发。
+- [ ] 要求可验证的版本固定。若无法固定，单独裁决是否仅本次接受别名漂移，记录时间、
+  请求模型、响应自报及指纹，版本仍记 unknown，偏差立即停止。
+- [ ] 要求 Provider 远端硬限额。若无法证明，单独裁决是否仅本次接受超支风险，
+  限独立短期实验账户、核查余额与禁自动充值、一次请求后立即撤销并人工核账。
+  无法界定最大暴露金额时保持关闭。价格、计费、隐藏上下文和实际 token 仍待独立核查。
+- [ ] 维护者明确记录两项裁决及单 Run 授权、有效期和退出责任人。真实实现与验收另行授权。
+  M4 保持开放，P2-5、M6/M7 不启动。
