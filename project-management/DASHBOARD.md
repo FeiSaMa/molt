@@ -11,8 +11,8 @@ Current status, blockers, NEXT and evidence index are maintained on this page. N
 
 | Field | Value | verified_at |
 | --- | --- | --- |
-| Current status | Phase 0 DONE · Phase 1 DONE (ADR-0031) · Phase 2 IN PROGRESS (ADR-0038) · M5-S3 CLOSED (`89388cd`) · P2-0 DONE / CLOSED · **P2-1 M4 重评完成，验收重评 PR 待维护者裁决**（M4 尚未正式完成）· P2-2 设计方案准备中（未裁决）· P2-3…P2-5 PLANNED/PENDING · Phase 3/4 not started · M6/M7 pre-research only (`pre-research` / `formal=false`) | 2027-01-01 |
-| Current route | Frozen Phase 2 route P2-0 → P2-1 → P2-2 → P2-3 → P2-4 → P2-5; explicit ordering and deferrals in [docs/roadmap.md §0](../docs/roadmap.md#0-当前路线与状态摘要2027-01-01); P2-0 scope ruling [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md); M5-S1/S2/S3a–S3d merged. P2-1 awaits a maintainer ruling. P2-2 Session fork/restore design is in preparation and has no ruling yet. | 2027-01-01 |
+| Current status | Phase 0 DONE · Phase 1 DONE (ADR-0031) · Phase 2 IN PROGRESS (ADR-0038) · M5-S3 CLOSED (`89388cd`) · P2-0 DONE / CLOSED · **P2-1 M4 重评完成，重评结果待维护者裁决（尚未合并）**（M4 尚未正式完成）· P2-2…P2-5 PLANNED/PENDING · Phase 3/4 not started · M6/M7 pre-research only (`pre-research` / `formal=false`) | 2027-01-01 |
+| Current route | Frozen Phase 2 route P2-0 → P2-1 → P2-2 → P2-3 → P2-4 → P2-5; explicit ordering and deferrals in [docs/roadmap.md §0](../docs/roadmap.md#0-当前路线与状态摘要2027-01-01); P2-0 scope ruling [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md); M5-S1/S2/S3a–S3d merged. P2-1 awaits a maintainer ruling; the re-evaluation is not merged. P2-2 Session fork/restore remains PLANNED. | 2027-01-01 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5; Phase 2 gates remain in effect | 2027-01-01 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
 | Evidence | [Phase 1 closure](../docs/recovery/phase-1-closure-2026-12-29.md) · [M4 重评（fbf5589）](../docs/recovery/m4-acceptance-matrix.md) · [S3d V1–V8](../docs/operations/s3d-acceptance.md) · [M5-S3 closure record](../docs/recovery/m5-s3-closure-2026-12-31.md) | 2027-01-01 |
@@ -29,13 +29,13 @@ Task IDs only; status and acceptance criteria live in the task rows.
 
 verified_at: 2027-01-01
 
-- Engineering mainline: frozen Phase 2 route — P2-0 DONE / M5-S3 CLOSED (`89388cd`) → **P2-1 M4 重评完成，待维护者裁决** → P2-2 Session 最小 fork/restore 设计方案准备中（未裁决） → P2-3 proc.exec + 受控 model.invoke → P2-4 单独授权的有界真实 Run → P2-5 Phase 2 CLOSE ([roadmap.md](../docs/roadmap.md)).
+- Engineering mainline: frozen Phase 2 route — P2-0 DONE / M5-S3 CLOSED (`89388cd`) → **P2-1 M4 重评完成，待维护者裁决** → P2-2 Session 最小 fork/restore（PLANNED） → P2-3 proc.exec + 受控 model.invoke → P2-4 单独授权的有界真实 Run → P2-5 Phase 2 CLOSE ([roadmap.md](../docs/roadmap.md)).
 - Research branch: M6/M7 pre-research (Dispatch Evaluation + Completion Evaluation candidates) with `pre-research` / `formal=false`; Miyu Completion & Reflection Plugin as external independent pre-research ([completion-reflection](../docs/research/completion-reflection.md)); ADR-0046 long-term principles Accepted on 2027-01-01 ([ADR-0046](../docs/decisions/0046-architecture-principles.md)).
 - Not in this view: [V8R-31 … V8R-39](tasks/future-research-backlog.md) (each row carries its own gate)
 
 ## Since last update
 
-2027-01-01 — P2-1 已按 `main@fbf5589` 完成 [M4 验收重评](../docs/recovery/m4-acceptance-matrix.md)。S3b–S3d（`4050b4b`、`0e18434`、`89388cd`）支持 R7、R12、R15 从 OPEN 调整为 PARTIAL。首条绑定的提交材料仍待补齐，M4 尚未正式完成，重评 PR 待维护者裁决。
+2027-01-01 — P2-1 已按 `main@fbf5589` 完成 [M4 验收重评](../docs/recovery/m4-acceptance-matrix.md)。S3b–S3d（`4050b4b`、`0e18434`、`89388cd`）支持 R7、R12、R15 从 OPEN 调整为 PARTIAL。首条绑定的提交材料仍待补齐，M4 尚未正式完成，重评结果待维护者裁决（尚未合并）。
 
 2026-12-13 — execution index, dashboard, and both backlogs created on `docs/v8-recovery-audit` at `dae1f6f`; no repository code, CI, or status document changed.
 

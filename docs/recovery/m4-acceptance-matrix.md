@@ -72,7 +72,7 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 
 - S3b 用 [`test_compute_execution_object_digest_is_canonical_and_field_sensitive`](../../tests/test_permissions.py#L1495) 检查审批对象摘要，用 [`test_snapshot_view_is_read_only_and_exported_with_private_permissions`](../../tests/test_isolated_executor.py#L268) 检查[合成隔离](../operations/isolated-executor.md)中的私有副本。
 - S3c 的 [OS 沙箱](../operations/os-sandbox.md)要求自检与子进程隔离都通过。[`test_probe_requires_both_checks`](../../tests/test_os_sandbox.py#L141) 验预检条件，[`test_bwrap_boundaries`](../../tests/test_os_sandbox.py#L116) 检查真实边界。`probe_sandbox_capabilities` 失败即停止，无宿主裸执行。
-- V7 [`test_v7_replacement_at_pin`](../../tests/test_s3d_acceptance.py#L145) 在消费前检查导出过程中的源、私有副本与工作目录替换。另有两项接线测试 [`test_wiring_requires_task_and_observation_refs`](../../tests/test_opencode_wiring.py#L566) 与 [`test_no_retry_after_receipt_failure`](../../tests/test_opencode_wiring.py#L325)，分别检查引用缺失和执行后回执持久化失败。
+- V7 [`test_v7_replacement_at_pin`](../../tests/test_s3d_acceptance.py#L145) 在消费前检查导出过程中的源、私有副本与工作目录替换。另有两项接线测试 [`test_wiring_requires_task_and_observation_refs`](../../tests/test_opencode_wiring.py#L566) 与 [`test_no_retry_after_receipt_failure`](../../tests/test_opencode_wiring.py#L325)，分别检查必需引用的缺失/替换校验与执行后回执持久化失败。
 
 ## 五项不变量矩阵（ADR-0035）
 

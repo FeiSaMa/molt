@@ -255,7 +255,7 @@ The following record what remains open or is not a decision. Where an ADR has be
    [ADR-0039](../decisions/0039-session-metadata-checkpoint.md),
    [ADR-0040](../decisions/0040-permission-evaluator-approval-store.md) and
    [M5-S3 closure record](../recovery/m5-s3-closure-2026-12-31.md).
-   See the [invariant map](invariant-map.md#run-contract-r1-r16) for coverage gaps.
+   See the [M4 acceptance matrix](../recovery/m4-acceptance-matrix.md#剩余差集分类) for the current R1–R16 gap classification; the [invariant map](invariant-map.md#run-contract-r1-r16) is a 2026-12-13 historical snapshot.
 2. **Kernel extension for project trees.** ADR-0027 lists kernel extension, tree GC, and the
    independent trial as remaining (`docs/decisions/0027-project-mode-and-advise.md:9`). The
    tree-lifecycle proposal is explicitly a proposal with GC and deletion unimplemented
