@@ -9,7 +9,7 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 
 # M4 验收矩阵（2027-01-01 重评）
 
-**维护者裁决（2027-01-01）：接受本次重评结论，M4 暂不关闭。** 5 项本地实现、10 项部分覆盖、1 项非声明、0 项 `OPEN`。重评时缺少非实现方可据以确认**同一首条绑定及其 Snapshot 当时已提交**的材料；裁决要求优先补齐 R1/R10 共用的首条绑定提交证据，沿用 ADR-0029 D3 且不扩大架构范围。本次跟进已提供同样本复核路径，见差集 A，待非实现方复核。M5-S3 的关闭结论仅适用于该切片。Phase 2 仍在进行中。
+**维护者裁决（2027-01-01）：接受本次重评结论，M4 暂不关闭。** 5 项本地实现、10 项部分覆盖、1 项非声明、0 项 `OPEN`。重评时缺少非实现方可据以确认**同一首条绑定及其 Snapshot 当时已提交**的材料；裁决要求优先补齐 R1/R10 共用的首条绑定提交证据，沿用 ADR-0029 D3 且不扩大架构范围。本次跟进已提供同样本复核路径，并由非实现方完成独立构建与采样复算（见差集 A）；A 类共用证据缺口已补，R1/R10 仍为 `PARTIAL`；M4 暂不关闭，最终由维护者裁决。M5-S3 的关闭结论仅适用于该切片。Phase 2 仍在进行中。
 
 ## M4 门槛与证据口径
 
@@ -19,7 +19,7 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 | --- | --- | --- |
 | 启动时固定确定且已提交的 Snapshot | 真实 kernel 测试路径已验证，通用记录层部分验证 | 保存 A 后取提交回执和 `show`，绑定具体摘要。直接 `bind` 仍信任调用方（R1、R4、R10）。 |
 | 活动指针变化不漂移 | 本地已验证 | 保存 B、回退 A 后核对 A 的清单和导出内容。V2 另测旧 Run 拒绝改绑、源树漂移阻断（R2、R3、R9）。 |
-| 首条绑定可由独立一方复核 | 已有受控样本与复算路径，待独立复核 | 差集 A 单独核对同一 Run 的原始绑定、kernel 提交与导出字节，不拼接 V8 的合成摘要。 |
+| 首条绑定可由独立一方复核 | 受控样本与独立采样复算已通过 | 差集 A 单独核对同一 Run 的原始绑定、kernel 提交与导出字节，不拼接 V8 的合成摘要；非实现方独立构建 kernel、全新 state 复算通过（2027-01-01）。 |
 
 ### 状态与验证等级
 
@@ -108,7 +108,7 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 
 ### A. 当前必须修复
 
-**R1、R10 共用的首条提交材料已补，待非实现方复核。** [ADR-0033 D5](../decisions/0033-m4-run-binding-minimal-slice.md) 的 `PASS` 仅表明调用方提供的身份、摘要及提交断言匹配。V8 按 `molt.synthetic-snapshot-tree/1` 重算树，按 `{"synthetic": content}` 派生 Snapshot，检查 `generation=1`，未读取 kernel 提交记录。不能把两个工作区的局部通过拼成一次 D3 复核。
+**R1、R10 共用的首条提交材料已补，非实现方独立采样复算通过；A 类证据缺口已解除。** 2027-01-01 非实现方在独立 worktree 以提交 `4ad34ab` 独立构建 kernel、全新 state 采集样本，`reaudit` 与样本 audit 逐字节一致，标准库复算器 `PASS`（`generation=1`，`snapshot=sha256:5c632d3d…`，`execution_proof=false`/`execution_authorized=false`）；篡改导出字节负例 `FAIL`。样本与日志保存在本机独立证据目录 `~/.local/state/molt/work/2027-01-01-r1-r10-independent/`；R1/R10 仍保留 `PARTIAL`，M4 不因此自动关闭。 [ADR-0033 D5](../decisions/0033-m4-run-binding-minimal-slice.md) 的 `PASS` 仅表明调用方提供的身份、摘要及提交断言匹配。V8 按 `molt.synthetic-snapshot-tree/1` 重算树，按 `{"synthetic": content}` 派生 Snapshot，检查 `generation=1`，未读取 kernel 提交记录。不能把两个工作区的局部通过拼成一次 D3 复核。
 
 解除条件沿用 ADR-0029 D3 和 [Run Contract 独立复核](../research/run-contract.md#独立复核)。复核方在私有临时目录自行采集或见证采集，留存绑定前的 checkpoint 和 Run ID。用本次源码构建的真实 `MOLT_KERNEL_BIN`，在仓库根执行以下命令。`D` 为仓库外新目录，`RUN` 填入采集时留存的 `run_id`。
 
@@ -126,7 +126,7 @@ uv run --python 3.12.13 python -I -S -B scripts/verify_first_binding.py "$D" --r
 
 [采集测试](../../tests/test_first_binding_evidence.py) 在全新 `synthetic` 工作区用 `commit_file_contents` 保存 A，取回执、`show` 和指定版本的导出树。停服后导出 checkpoint、审计同一 state，再首次 `bind`。仅此样本用 `synthetic-` 加 checkpoint 原始字节的 SHA-256 十六进制摘要作为 Run ID，关联绑定前已确认的日志前缀。保留原始 sidecar 和离线 state，kernel audit 只覆盖 kernel 侧。
 
-[标准库复算器](../../scripts/verify_first_binding.py) 限一次提交、一个 Run，只校验证据包中被引用的对象；完整 CAS/日志清洁性同时依赖上方 `molt-kernel audit` 命令。同仓库定向 Critic 只读复核为 PASS-WITH-FINDINGS（空文件归因与文档前提已修），仍待非实现方复核。核对唯一原始行、`state_id`、Run、提交日志与 HEAD、checkpoint、audit、回执及 manifest 中的索引和事件。从导出字节重算文件清单、Snapshot 描述符身份和 `molt.snapshot-content/1`，对照已提交对象、`show` 与绑定。缺件为 `INDETERMINATE`（2），损坏或矛盾为 `FAIL`（1）。`PASS`（0）仅支持上述受控首条事实。跳过不算通过。无法确认采集来源或顺序时仍未决，本地时间与 checkpoint 不能独立见证历史。此项不证明执行、实际消费、真实模型或外部副作用，亦不授权执行。
+[标准库复算器](../../scripts/verify_first_binding.py) 限一次提交、一个 Run，只校验证据包中被引用的对象；完整 CAS/日志清洁性同时依赖上方 `molt-kernel audit` 命令。同仓库定向 Critic 只读复核为 PASS-WITH-FINDINGS（空文件归因与文档前提已修）；非实现方独立采样复算已通过（独立构建 kernel/全新 state；`reaudit` 逐字节一致；PASS；篡改负例 FAIL；证据目录 `~/.local/state/molt/work/2027-01-01-r1-r10-independent/`）。核对唯一原始行、`state_id`、Run、提交日志与 HEAD、checkpoint、audit、回执及 manifest 中的索引和事件。从导出字节重算文件清单、Snapshot 描述符身份和 `molt.snapshot-content/1`，对照已提交对象、`show` 与绑定。缺件为 `INDETERMINATE`（2），损坏或矛盾为 `FAIL`（1）。`PASS`（0）仅支持上述受控首条事实。跳过不算通过。无法确认采集来源或顺序时仍未决，本地时间与 checkpoint 不能独立见证历史。此项不证明执行、实际消费、真实模型或外部副作用，亦不授权执行。
 
 ### B. 后续 P2 切片覆盖
 
