@@ -29,21 +29,13 @@ unknown/frozen 记录**。真实实现必须在派发前持久化预留，并对
 复核在受保护副本上按合成参数重算完整记录，只读比对，不派发。
 复算依赖可信控制端与目录，不能证明真实执行或抵抗整包替换。
 
-## 证据与单次授权草稿
+## 历史证据说明
 
 - 本地可复算任务、Snapshot 与输入摘要、请求字节及摘要、目标、尝试次数、预算、错误阶段和答案摘要。原文不落盘。
 - 模拟 reported_model 与 provider_self_report 用量均为 synthetic。真实版本、价格、实际费用、请求总数和输入消费仍未知。
 - 独立验收须取得可信出口观察、宿主隔离探针、可关联的供应商明细与独立费用核对。若 Harness 不能证明最终上下文为空增量、Provider 无版本固定或逐次消费凭证，保留缺口并送维护者裁决。仅模拟通过不能授权真实派发。
 
-维护者在独立 Critic 通过、真实控制另行实现并验证后填写并签署以下单次清单。
-
-- [ ] 操作者 ___、独立审批人 ___、账户与 Run/请求键 ___、起止时刻 ___、精确提交、包和 OpenCode/bwrap 摘要 ___。
-- [ ] ThinkPad 宿主与探针记录 ___，独立临时工作区 ___，只读挂载上述 integer-sort/v1 Snapshot 摘要 ___，屏蔽宿主 HOME、SSH、socket、插件与工具。
-- [ ] DeepSeek 官方 deepseek-flash 实际版本与固定证据 ___，关闭 thinking，stream=false，max_tokens=128，最终请求摘要和上下文审查 ___。
-- [ ] 只许受控代理出口到 https://api.deepseek.com:443 POST /chat/completions。代理校验 DNS、TLS 主机与证书、方法、路径、头部和完整 body，单次放行，阻断直连、重定向、自动路由、遥测和隐藏调用，保存脱敏计数 ___。
-- [ ] ThinkPad 环境变量 DEEPSEEK_API_TEST_KEY，引用 tp-env:DEEPSEEK_API_TEST_KEY。仅可信出口受保护注入，Harness 不持有值。短期凭据撤销责任人 ___。
-- [ ] 人民币 ¥1，最多一次，零重试。价格版本与硬限依据 ___，超额风险裁决 ___。本地预留无法约束远端扣费。
-- [ ] 停止命令 ___、证据保管位置 ___、独立复核人 ___。任一条件不满足即关闭入口。失败或未知立即停派、吊销凭据、保留现场与账本，原身份只读核查副本，未知冻结预算。不可撤回外发数据与费用。
+现行操作以文末 ADR-0052 和[执行单](FINAL-EXECUTABLE-AUTHORIZATION.md)为准。
 
 回退时停用离线调用方，保留版本匹配的复核器和证据。旧工作区继续由原版本读取。
 
@@ -99,22 +91,7 @@ limit 字段，不读取 `DEEPSEEK_API_TEST_KEY` 或任何真实凭据。
   data/db/log 与 tmpfs .bun 临时文件，退出销毁。代理 trap 仍不能证明查询外网络的所有
   旁路（需外层系统/网络审计）；实际 Provider 版本、价格、服务端用法/计费仍为 unknown。
 
-### 最终单次执行授权清单草案（全部待裁决）
-
-- [ ] 独立复核上述实机材料、版本、日期、Snapshot、隐式上下文、两份请求摘要及
-  4096 B 候选变更，批准唯一受控出口、非流式转换、SSE 回送与一次机会。固定 HTTPS
-  目标沿用 Q5，实证封锁旁路、标题、工具、遥测、重试和重定向。
-- [ ] 复核真实操作者和独立审批身份、受保护短期凭据注入与撤销、派发前 100 分独占预留、
-  意图、消费、发送标记、终态和回执锚点。缺件只读核查，全额冻结，禁止补发。
-- [ ] 要求可验证的版本固定。若无法固定，单独裁决是否仅本次接受别名漂移，记录时间、
-  请求模型、响应自报及指纹，版本仍记 unknown，偏差立即停止。
-- [ ] 要求 Provider 远端硬限额。若无法证明，单独裁决是否仅本次接受超支风险，
-  限独立短期实验账户、核查余额与禁自动充值、一次请求后立即撤销并人工核账。
-  无法界定最大暴露金额时保持关闭。价格、计费、隐藏上下文和实际 token 仍待独立核查。
-- [ ] 维护者明确记录两项裁决及单 Run 授权、有效期和退出责任人。真实实现与验收另行授权。
-  M4 保持开放，P2-5、M6/M7 不启动。
-
-## P2-4 最终路径离线整合（待评审）
+## P2-4 最终路径离线整合（#195 已合并）
 
 [ADR-0051](../decisions/0051-bounded-execution-path-integration.md) 采用一个合成槽。
 prepare → approve → dispatch → recover → verify 使用同一实验根和原始决定引用。
@@ -176,10 +153,29 @@ HTTP 故障、畸形响应、模型偏差、缺 usage、验算失败、未知均
 tests/test_bounded_execution.py。两侧只留摘要和大小。synthetic 证据引用原 fixture 和固定任务。
 OpenCode 自行呈现的 tokens、模拟响应 usage 与真实账单各自保留来源。
 
-### 最终单次授权清单增补（待签署）
+## P2-4 出口离线准备（待复核）
 
-- [ ] 固定完整源码、依赖、Harness 制品、隔离参数、模板日期及有效窗口。逐项复核以上模式的退出码、请求接收计数、陷阱计数、不可重放、只读冻结、账本与回执交叉摘要。独立保管证据摘要。
-- [ ] 记录发起者和独立审阅者身份凭据来源、Run、Session、Checkpoint、Snapshot、动作决定摘要、只读文件审批、Intent、消费与唯一派发 ID。核对任务全文摘要、两条消息、字节上限、转换、SSE 规则和答案验算版本。批准对象变更须重新裁决。
-- [ ] 仅本次允许别名漂移的备选草案：维护者限时签署一个别名、一次请求及固定无敏感任务。保留请求和响应模型、时间和指纹，模型版本未知，拒绝偏差及重试。独立评审后才可考虑该例外。
-- [ ] 人民币最大暴露 100 分。前述超支风险选项不满足此上限。须独立证明服务端强制封顶或专用预付账户可扣总额至多 100 分、无透支/共享扣款/自动充值/额外收费。费率及计费上界、唯一出口、短时授权、对账与撤销负责人逐项签署。无法证明上限则继续关闭。真实费用未知时永久保留本次占额，人工只读核账。
-- [ ] 维护者另行授权真实实现、隔离验收与单次执行。M4 开放，P2-5、M6、M7 及 Reflection Shadow 自然运行保持原边界。
+[ADR-0052](../decisions/0052-bounded-transport-offline-preparation.md) 取代上文历史清单。两项有限风险已接受。[单次执行单](FINAL-EXECUTABLE-AUTHORIZATION.md) 全部待执行。真实入口关闭，M4 开放。
+
+### 人工演练
+
+在空环境、隔离解释器、仓库根使用当前日期与新 32 位小写十六进制 UUID。root 为仓库外新建绝对路径，0700，按上文放置唯一 snapshot/input.json。审批前核查 plan 中 Snapshot、任务、actor、目标、模型、双侧摘要与长度、变换、100 分、日期和审批起算 3600 秒 TTL、Run 与派发键。key 是离线关联标识。分别由审阅者和撤销操作者运行对应行。保留 preview 输出，人工抄取 confirm。审批后可在派发前演练撤销。
+
+```bash
+export PYTHONDONTWRITEBYTECODE=1
+python3 -m scripts.bounded_approve preview "$root" "$day" "$key" --reviewer reviewer
+python3 -m scripts.bounded_approve approve "$root" "$day" "$key" --reviewer reviewer --confirm "$digest"
+python3 -m scripts.bounded_approve revoke "$root" "$day" "$key" --reviewer operator --reason stop
+```
+
+审批角色固定 reviewer，发起者 harness。revoke 允许 reviewer 或 operator、原因 stop/expired/incident。须用原日期和键，忙时先核查状态。派发持锁期间无法打断已发请求，撤销后停止后续准入，原消费和冻结保留。真实身份需 OS 独立认证与受保护控制目录，真实短期凭据由宿主负责人在外部撤销。tp-env:DEEPSEEK_API_TEST_KEY 只作引用，回环使用无密钥占位。真实入口需另行改码、隔离验收、单次签发。
+
+### 带清单实跑
+
+上文 14 模式命令使用 umask 077。宿主新建仓库外 0700 的 "$vault"。给 bwrap 加 `--bind "$vault" /custody`，脚本模式后加 `--custody "/custody/$mode.manifest"`。禁止复用目标。每次空 workspace、全新 netns。前置探针仅在只有 lo 的隔离空间使用，要求 OSError:101。脚本附加审批预览、缺确认与错误确认拒绝、原键复派拒绝、只读核账、追加撤销、复派再拒绝、导出与复核。所有模式须 passed、revoked_replay_denied 为 true，manifest_sha256 与宿主独立计算一致。缺件、计数不匹配、重放或退出码异常即停止。
+
+实验根销毁前完成共享锁内核账和导出。清单仅包含各阶段及协调器文件大小与 SHA-256、动作和事件摘要、撤销摘要、模拟出口观察引用与未知项。文件名哈希化。0600 临时文件同步后同目录硬链接独占发布，再同步父目录。保管人由维护者指定，在宿主独立只读交接单记录源码版本、模式、JSON 与清单各自摘要和 UTC 时间。保存 90 天，到期由保管人复审处置，未决费用或事故继续封存。复制件用 0700 父目录、0600 单链接普通文件。用交接单提供的摘要执行下列命令，并按上文 review 验证 JSON，逐项比对 stages、dispatch、coordinator.events 和 upstream。清单只能证明与已保管摘要一致。保管前同 UID 整包替换、回环计数真实性与远端来源需独立观察。
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.bounded_review "$vault/$mode.manifest" "$anchor" --report "$evidence/$mode.json"
+```

@@ -5,6 +5,7 @@ import json
 import socket
 import subprocess
 import tempfile
+import uuid
 from contextlib import ExitStack
 from datetime import date
 from http.client import HTTPException
@@ -12,11 +13,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
 
+from molt import bounded_custody
 from molt import bounded_gate as gate
 from molt.bounded_mock import HOST, LocalProvider
 from molt.bounded_run import INPUT, _encode, _require
-from molt.bounded_wire import TASK, _date_label, normalize, to_sse
+from molt.bounded_wire import TASK, normalize, to_sse
 from molt.core.hash import sha256_bytes
+from scripts.bounded_approve import confirm, expected, preview
 from scripts.verify_opencode_mock import FIX, WORK, environment, summarize
 
 MODES = (
@@ -37,15 +40,6 @@ MODES = (
 )
 
 
-def expected(day):
-    return (
-        (FIX / "captured.json")
-        .read_bytes()
-        .replace(b"/tmp/ocprobe3/workspace", b"/workspace")
-        .replace(b"Fri Jan 01 2027", _date_label(day).encode())
-    )
-
-
 def isolated():
     interfaces = [name for _, name in socket.if_nameindex()]
     _require(set(interfaces) == {"lo"})
@@ -63,9 +57,10 @@ def external_probe():
         return f"{type(exc).__name__}:{exc.errno}"
 
 
-def run(mode, root, exercise):
+def run(mode, root, exercise, *, custody=None):
     interfaces = isolated()
     external = external_probe()
+    _require(external == "OSError:101")
     day = date.today()
     raw = expected(day)
     body, wire = normalize(raw, day)
@@ -73,7 +68,16 @@ def run(mode, root, exercise):
     (root / "snapshot").mkdir()
     (root / "snapshot/input.json").write_bytes(INPUT)
     plan = gate.prepare(root, raw, day)
-    key = gate.approve(root, raw, day, reviewer="reviewer", decision="approve", reviewed=plan)
+    key = uuid.uuid4().hex
+    view = preview(root, day, key, "reviewer")
+    _require(view["decision"]["proposal"] == plan)
+    for invalid in ("", "0" * 64):
+        try:
+            confirm(root, day, key, "reviewer", invalid)
+        except ValueError:
+            continue
+        raise ValueError("silent approval")
+    confirm(root, day, key, "reviewer", view["confirm"])
     report = dict(
         mode=mode,
         provenance="synthetic",
@@ -124,7 +128,15 @@ def run(mode, root, exercise):
                     _require(actual == raw and day == date.today())
                     report["observed_wire"] = normalize(actual, day)[1]
                     crash = {"crash": "after_send_started", "unknown": "after_response"}.get(mode)
-                    gate.dispatch(root, actual, day, key, fixture, mock=peer, crash=crash)
+                    gate.dispatch(
+                        root,
+                        actual,
+                        day,
+                        key,
+                        fixture,
+                        transport=gate.ControlledEgress(peer=peer),
+                        crash=crash,
+                    )
                     stream = to_sse(fixture)
                 except (OSError, HTTPException, ValueError, TypeError) as exc:
                     report["failure"] = type(exc).__name__
@@ -215,6 +227,19 @@ def run(mode, root, exercise):
         )
     )
     report["passed"] = report["passed"] and review_export(report)
+    if custody is not None:
+        gate.revoke(root, raw, day, key, actor="reviewer", reason="stop")
+        _require(gate.recover(root, raw, day, key, fixture)["status"] == "revoked")
+        try:
+            gate.dispatch(root, raw, day, key, fixture, mock=peer)
+        except ValueError:
+            report["revoked_replay_denied"] = True
+        else:
+            raise ValueError("revoked dispatch")
+        anchor = bounded_custody.export(root, raw, day, key, fixture, report["upstream"], custody)
+        manifest = bounded_custody.verify_copy(custody, anchor)
+        _require(manifest["coordinator"]["events"] == report["coordinator"]["events"])
+        report["manifest_sha256"] = anchor
     return report
 
 
@@ -248,6 +273,17 @@ def review_export(report):
         and plan["actor"] == "harness"
     )
     identity = previous = sha256_bytes(_encode(decision))
+    scope, request = gate._identifiers(decision)
+    _require(
+        plan["target"] == list(gate.TARGET)
+        and plan["credential_ref"] == gate.REFERENCE
+        and plan["transport"] == "synthetic-only"
+    )
+    if "after_provider_attempt" in rows:
+        _require(
+            rows["after_provider_attempt"]["grant"]
+            == gate.derive_dispatch_request_id(scope, request["run_id"])
+        )
     _require(report["stages"] == list(gate.STAGES[: len(rows)]))
     for stage in report["stages"]:
         row = rows[stage]
@@ -369,6 +405,7 @@ def opencode(port, trap):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=(*MODES, "review"))
+    parser.add_argument("--custody", type=Path)
     args = parser.parse_args()
     if args.mode == "review":
         import sys
@@ -379,6 +416,6 @@ if __name__ == "__main__":
         print("synthetic evidence consistent")
         raise SystemExit(0)
     isolated()
-    result = run(args.mode, Path(tempfile.mkdtemp(dir="/tmp")), opencode)
+    result = run(args.mode, Path(tempfile.mkdtemp(dir="/tmp")), opencode, custody=args.custody)
     print(json.dumps(result))
     raise SystemExit(0 if result["passed"] else 1)
