@@ -188,4 +188,5 @@ normal/fixture 为 1 次实际 OpenCode 请求、0 重试放行、1 次上游模
 恢复 unknown + 100 分冻结。14 份保管清单已导出并用宿主独立摘要在本地运行
 `scripts.bounded_review` 全部通过（review_rc=0）；环境/脚本/模块/源码树摘要与代码提交绑定记录在
 `thinkpad-evidence/environment-transport.txt`，逐模式清单在 `thinkpad-evidence/transport-custody/`。
+清单中的 `model_observation` 当前为合成/导出时钟占位；真实实现必须记录实际观察 UTC，并分别保存响应自报与宿主/出口独立观察。
 真实 Provider/凭据/费用、真实人工身份、真实出口强制与外部锚点仍未验证；真实入口关闭。
