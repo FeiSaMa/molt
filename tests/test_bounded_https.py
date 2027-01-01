@@ -46,7 +46,7 @@ def link(monkeypatch):
 
 def reply(sock, data=RESULT, status=200):
     head = f"HTTP/1.1 {status} test\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n".encode()
-    sock.makefile.return_value = io.BytesIO(head + data)
+    sock.recv.side_effect = [head + data, b""]
 
 
 def test_synthetic_approval_cannot_trigger_real_connector(tmp_path, link, monkeypatch):
@@ -87,9 +87,13 @@ def test_exchange(tmp_path, link, monkeypatch):
     assert channel._send(RAW, date.today(), proposal, grant, "x") == RESULT
     with pytest.raises(ValueError):
         channel._send(RAW, date.today(), proposal, grant, "x")
-    connector.assert_called_once_with("api.deepseek.com", 443, timeout=10)
+    connector.assert_called_once()
+    assert connector.call_args.args == ("api.deepseek.com", 443)
+    assert 0 < connector.call_args.kwargs["timeout"] <= 10
     provider.assert_called_once_with()
-    sock.settimeout.assert_called_once_with(10)
+    timeouts = [call.args[0] for call in sock.settimeout.call_args_list]
+    assert len(timeouts) >= 4 and 0 < min(timeouts) <= max(timeouts) <= 10
+    assert timeouts == sorted(timeouts, reverse=True)
     sock.sendall.assert_called_once()
     request = sock.sendall.call_args.args[0]
     head, body = request.split(b"\r\n\r\n")
@@ -99,6 +103,7 @@ def test_exchange(tmp_path, link, monkeypatch):
         b"Host: api.deepseek.com:443",
         b"Content-Type: application/json",
         b"Accept: application/json",
+        b"Connection: close",
         b"Content-Length: " + str(len(body)).encode(),
         b"Authorization: Bearer " + SECRET,
     ]
@@ -134,7 +139,7 @@ def test_closed_failure(link, fault):
         sock.sendall.side_effect = TimeoutError(SECRET)
     elif fault == "short":
         reply(sock)
-        sock.makefile.return_value.truncate(120)
+        sock.recv.side_effect = [b"HTTP/1.1 200 OK\r\n"]
     elif fault in ("usage", "model", "answer"):
         obj = json.loads(RESULT)
         if fault == "answer":
@@ -261,3 +266,72 @@ def test_framing(prefix):
         transport._read_json(
             io.BytesIO(prefix + b"\r\nContent-Length: 1\r\nContent-Type: application/json\r\n\r\nx")
         )
+
+
+CHUNK = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+
+def test_capture_chunked(link):
+    _, _, sock, _ = link
+    assert (len(RAW), len(BODY)) == (1829, 1790)
+    obj = json.loads(RESULT)
+    obj["choices"][0]["logprobs"] = None
+    obj["usage"]["prompt_tokens_details"] = {"cached_tokens": 0}
+    payload = json.dumps(obj).encode()
+    data = b"\r\n\n" + payload
+    sock.recv.side_effect = [
+        b"\r\n" + CHUNK,
+        b"3\r\n\r\n\n\r\n",
+        f"{len(payload):X}\r\n".encode() + payload + b"\r\n0\r\n\r\n",
+        b"",
+    ]
+    assert transport.DeepSeekTransport._exchange(link[0]._peer, BODY) == data
+    assert transport.from_sse(transport.to_sse(data)) == transport.completion(data)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b"0\r\n\r\nx",
+        b"0\r\nX: y\r\n\r\n",
+        b"1;x\r\nx\r\n0\r\n\r\n",
+        b"2001\r\n",
+        b"1\nx\r\n",
+        b"1\r\nx\n",
+        b"+1\r\n",
+        b"0\r\n",
+    ],
+)
+def test_chunk_rejection(bad):
+    with pytest.raises(ValueError):
+        transport._read_json(io.BytesIO(CHUNK + bad))
+
+
+def test_drip(link, monkeypatch):
+    channel, _, sock, _ = link
+    clock = iter(range(20))
+    monkeypatch.setattr(transport, "monotonic", lambda: next(clock))
+    sock.recv.return_value = b"x"
+    with pytest.raises(transport.TransportDisabled):
+        channel._peer._exchange(BODY)
+    assert 1 < sock.recv.call_count < 10
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b"\r\n" * 5 + CHUNK,
+        b"\n" + CHUNK,
+        CHUNK.replace(b"200", b"302"),
+        CHUNK.replace(b"200", b"204"),
+        CHUNK.replace(b"1.1", b"1.0"),
+        CHUNK.replace(b"chunked", b"gzip, chunked"),
+        CHUNK.replace(b"chunked", b"chunked\r\nContent-Encoding: identity"),
+        CHUNK.replace(b"chunked", b"chunked\r\nTransfer-Encoding: chunked"),
+        CHUNK.replace(b"chunked", b"chunked\r\nTrailer: Foo"),
+        CHUNK.replace(b"Transfer-Encoding: chunked", b"Content-Length: 1") + b"xx",
+    ],
+)
+def test_bad_response(bad):
+    with pytest.raises(ValueError):
+        transport._read_json(io.BytesIO(bad + b"0\r\n\r\n"))

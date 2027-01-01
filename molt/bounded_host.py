@@ -1,0 +1,177 @@
+"""Linux single-root synthetic service. One frame per half-closed stream."""
+
+import os
+import socket
+import stat
+import struct
+import time
+import uuid
+from datetime import UTC, date, datetime, timedelta
+
+from molt import bounded_custody as custody
+from molt import bounded_gate as gate
+from molt.bounded_mock import LocalProvider
+from molt.bounded_run import INPUT, _encode, _private, _require
+from molt.bounded_transport import TransportDisabled
+from molt.bounded_wire import decode, normalize, to_sse
+from molt.offline_actions import _create
+from scripts.bounded_approve import FIX, confirm, expected, preview
+
+SOCKET = "/run/molt-egress/control"
+
+
+def receive(sock, limit):
+    deadline = time.monotonic() + 5
+    data = bytearray()
+    while True:
+        sock.settimeout(deadline - time.monotonic())
+        part = sock.recv(8192)
+        if not part:
+            break
+        data.extend(part)
+        if len(data) >= 4:
+            size = int.from_bytes(data[:4], "big")
+            _require(0 < size <= limit and len(data) <= size + 4)
+    _require(len(data) > 4 and len(data) == size + 4)
+    return bytes(data[4:])
+
+
+def send(sock, data):
+    sock.settimeout(5)
+    sock.sendall(struct.pack("!I", len(data)) + data)
+    sock.shutdown(socket.SHUT_WR)
+
+
+def call(path, request):
+    _require(0 < len(request) <= 4097)
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(5)
+        client.connect(str(path))
+        send(client, request)
+        reply = receive(client, custody.LIMIT + 8192)
+        _require(reply.startswith(b"+"))
+        return reply[1:]
+
+
+def peer_uid(conn):
+    return struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+
+
+class Host:
+    def __init__(self, base, *, sandbox, reviewer, keeper, mock=False):
+        _private(base)
+        _require(len({os.getuid(), sandbox, reviewer}) == 3)
+        _require(keeper != os.getuid())
+        self.roles = {
+            b"P": sandbox,
+            b"D": sandbox,
+            b"A": reviewer,
+            b"R": reviewer,
+            b"V": reviewer,
+            b"E": keeper,
+        }
+        self.base = base
+        self.root = base / "run"
+        self.mock = mock is True
+        self.fixture = (FIX / "completion.json").read_bytes()
+        self.observed = []
+        identity = base / "identity"
+        if not identity.exists():
+            self.root.mkdir(mode=0o700)
+            snap = self.root / "snapshot"
+            snap.mkdir(mode=0o700)
+            (snap / "input.json").write_bytes(INPUT)
+            _create(
+                identity,
+                dict(
+                    day=date.today().isoformat(),
+                    key=uuid.uuid4().hex,
+                    roles=[sandbox, reviewer, keeper],
+                ),
+            )
+        state = decode(identity.read_bytes())
+        _require(state["roles"] == [sandbox, reviewer, keeper])
+        self.day = date.fromisoformat(state["day"])
+        self.key = state["key"]
+        self.raw = expected(self.day)
+        if (base / "observed").exists():
+            self.observed = decode((base / "observed").read_bytes())
+
+    def handle(self, uid, frame):
+        op, data = frame[:1], frame[1:]
+        _require(self.roles[op] == uid)
+        args = self.root, self.raw, self.day, self.key
+        if op == b"D":
+            if not self.mock:
+                raise TransportDisabled("transport_disabled")
+            _require(data == self.raw and date.today() == self.day)
+            gate._approval(*args)
+            _require(not (self.base / "observed").exists())
+            peer = LocalProvider(normalize(data, self.day)[0], self.fixture, "normal")
+            try:
+                gate.dispatch(*args, self.fixture, mock=peer)
+            finally:
+                peer.close()
+                self.observed = peer.observed
+                _create(self.base / "observed", self.observed)
+            return to_sse(self.fixture)
+        if op == b"A":
+            confirm(self.root, self.day, self.key, "reviewer", data.decode("ascii"))
+        else:
+            _require(not data)
+            if op in (b"P", b"V"):
+                return _encode(preview(self.root, self.day, self.key, "reviewer"))
+            if op == b"R":
+                gate.revoke(*args, actor="reviewer", reason="stop")
+            elif op == b"E":
+                path = self.base / ("final" if (self.root / "revoked").exists() else "manifest")
+                if not path.exists():
+                    custody.export(*args, self.fixture, self.observed, path)
+                return path.read_bytes()
+        return b"ok"
+
+    def serve_one(self, server):
+        conn, _ = server.accept()
+        with conn:
+            try:
+                uid = peer_uid(conn)
+                _require(uid in self.roles.values())
+                result = self.handle(uid, receive(conn, 4097))
+            except Exception:
+                result = None
+            try:
+                send(conn, b"-" if result is None else b"+" + result)
+            except OSError:
+                pass
+
+
+def listen(path):
+    directory = path.parent
+    info = directory.stat()
+    _require(directory.resolve() == directory and info.st_uid == os.getuid())
+    _require(stat.S_IMODE(info.st_mode) in (0o700, 0o710))
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    path.chmod(0o660)
+    server.listen(4)
+    return server
+
+
+def collect(path, vault):
+    _private(vault)
+    data = call(path, b"E")
+    anchor = custody.sha256_bytes(data)
+    target = vault / anchor
+    if not target.exists():
+        with target.open("xb") as output:
+            os.fchmod(output.fileno(), 0o600)
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+    custody.verify_copy(target, anchor)
+    marker = vault / (anchor + ".review")
+    if not marker.exists():
+        _create(
+            marker, dict(anchor=anchor, review=(datetime.now(UTC) + timedelta(days=30)).isoformat())
+        )
+    return anchor

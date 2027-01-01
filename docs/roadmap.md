@@ -6,6 +6,8 @@
 
 ## 0. 当前路线与状态摘要（2027-01-01）
 
+P2-4 剩余工程准备待独立评审，真实入口关闭，M4 开放，Windows/KVM 延期至 Phase 2 完成。见 [ADR-0053](decisions/0053-bounded-real-transport-and-isolation-preparation.md)。
+
 > 本节只保留当前状态与近期执行路线；完整历史进展已归档到 [2026-12-31 进展归档](recovery/roadmap-progress-archive-2026-12-31.md)。当前阻塞、NEXT 与证据索引以 [DASHBOARD](../project-management/DASHBOARD.md) 为准；阶段门槛与长期边界以 [长期架构](roadmap/long-term-architecture.md) 为准。文档本身不授予实现、实验、部署或外部操作授权。
 
 - **Phase 0 / Phase 1：** Phase 0 DONE；Phase 1 DONE（2026-12-29，[ADR-0031](decisions/0031-phase1-closure-2026-12-29.md)）。独立参与者条件 C-2 已移除；C-1/C-3/C-4/C-5 按该 ADR 收口，诊断与合成口径保留，C1–C10 原生能力行不因此升级。证据见 [Phase 1 收口记录](recovery/phase-1-closure-2026-12-29.md)。
