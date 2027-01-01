@@ -1,7 +1,7 @@
 # Dashboard
 
 as_of: 2027-01-01
-baseline: fbf5589 (main, S3d merged at 89388cd)
+baseline: 6c66a63 (main; P2-2 merged; P2-1 R1/R10 independent recomputation recorded)
 scope: One-screen operational view: current status, top blockers, NEXT/in-flight work, and evidence index.
 does_not_own: Gate definitions and long-term principles — [long-term-architecture.md](../docs/roadmap/long-term-architecture.md); near-term execution order, current route and deferrals — [docs/roadmap.md](../docs/roadmap.md); task detail — [phase-1 backlog](tasks/phase-1-backlog.md), [future research backlog](tasks/future-research-backlog.md); phase/milestone index — [ROADMAP.md](ROADMAP.md); unified navigation and full authority table — [docs/README.md](../docs/README.md).
 
@@ -11,8 +11,8 @@ Current status, blockers, NEXT and evidence index are maintained on this page. N
 
 | Field | Value | verified_at |
 | --- | --- | --- |
-| Current status | Phase 0 DONE · Phase 1 DONE (ADR-0031) · Phase 2 IN PROGRESS (ADR-0038) · M5-S3 CLOSED (`89388cd`) · P2-0 DONE / CLOSED · **P2-1 M4 重评结论已获维护者接受（2027-01-01）；M4 暂不关闭；R1/R10 证据已补，待独立复核** · P2-2 IN PROGRESS · P2-3…P2-5 PLANNED/PENDING · Phase 3/4 not started · M6/M7 pre-research only (`pre-research` / `formal=false`) | 2027-01-01 |
-| Current route | Frozen Phase 2 route P2-0 → P2-1 → P2-2 → P2-3 → P2-4 → P2-5; explicit ordering and deferrals in [docs/roadmap.md §0](../docs/roadmap.md#0-当前路线与状态摘要2027-01-01); P2-0 scope ruling [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md); M5-S1/S2/S3a–S3d merged. P2-1 re-evaluation accepted by maintainer on 2027-01-01; M4 remains open pending independent review of R1/R10 evidence. P2-2 [Session fork/restore](../docs/decisions/0047-session-fork-restore.md) is authorized for local implementation, pending acceptance. | 2027-01-01 |
+| Current status | Phase 0 DONE · Phase 1 DONE (ADR-0031) · Phase 2 IN PROGRESS (ADR-0038) · M5-S3 CLOSED (`89388cd`) · P2-0 DONE / CLOSED · **P2-1 M4 重评结论已获维护者接受（2027-01-01）；M4 暂不关闭；R1/R10 仍 PARTIAL，A 类证据缺口已解除** · **P2-2 DONE / merged (`6c66a63`)** · P2-3…P2-5 PLANNED/PENDING · Phase 3/4 not started · M6/M7 pre-research only (`pre-research` / `formal=false`) | 2027-01-01 |
+| Current route | Frozen Phase 2 route P2-0 → P2-1 → P2-2 → P2-3 → P2-4 → P2-5; explicit ordering and deferrals in [docs/roadmap.md §0](../docs/roadmap.md#0-当前路线与状态摘要2027-01-01); P2-0 scope ruling [ADR-0045](../docs/decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md); M5-S1/S2/S3a–S3d merged. P2-1 re-evaluation accepted by maintainer on 2027-01-01; R1/R10 independent recomputation passed and A-class evidence gap is closed (R1/R10 remain PARTIAL; M4 remains open). P2-2 [Session fork/restore](../docs/decisions/0047-session-fork-restore.md) merged via PR #189 at `6c66a63` (slice scope per ADR-0047); P2-3 design is next. | 2027-01-01 |
 | Gate source | [long-term-architecture.md](../docs/roadmap/long-term-architecture.md#phase-1--universal-integration) — C-2 removed; C-1/C-3/C-4/C-5; Phase 2 gates remain in effect | 2027-01-01 |
 | Phase-1 exit work | [phase-1 backlog](tasks/phase-1-backlog.md) — closed | 2026-12-29 |
 | Evidence | [Phase 1 closure](../docs/recovery/phase-1-closure-2026-12-29.md) · [M4 重评（fbf5589）](../docs/recovery/m4-acceptance-matrix.md) · [S3d V1–V8](../docs/operations/s3d-acceptance.md) · [M5-S3 closure record](../docs/recovery/m5-s3-closure-2026-12-31.md) | 2027-01-01 |
@@ -21,7 +21,7 @@ Current status, blockers, NEXT and evidence index are maintained on this page. N
 
 | # | Blocker | Evidence | Task | verified_at |
 | --- | --- | --- | --- | --- |
-| — | M4 暂不关闭：R1/R10 首条绑定提交证据已补，待非实现方独立复核（R1、R10 仍为 PARTIAL）；维护者已接受重评结论，沿用 ADR-0029 D3，不扩大架构范围。Phase 1 无未结阻塞，M6/M7 正式入口未开放。P2-2 实现进行中，待独立验收。 | [ADR-0029 D3](../docs/decisions/0029-run-snapshot-binding.md) · [M4 重评差集](../docs/recovery/m4-acceptance-matrix.md#剩余差集分类) · [S3d 验收](../docs/operations/s3d-acceptance.md) | P2-1 follow-up / P2-2 | 2027-01-01 |
+| — | M4 暂不关闭：R1/R10 首条绑定证据已由非实现方独立复算通过，A 类证据缺口解除，但 R1/R10 仍为 PARTIAL；维护者已接受重评结论，沿用 ADR-0029 D3，不扩大架构范围。P2-2 已合并（`6c66a63`）；P2-3 设计为下一步。Phase 1 无未结阻塞，M6/M7 正式入口未开放。 | [ADR-0029 D3](../docs/decisions/0029-run-snapshot-binding.md) · [M4 重评差集](../docs/recovery/m4-acceptance-matrix.md#剩余差集分类) · [ADR-0047](../docs/decisions/0047-session-fork-restore.md) | P2-3 design | 2027-01-01 |
 
 ## In-flight
 
@@ -29,13 +29,15 @@ Task IDs only; status and acceptance criteria live in the task rows.
 
 verified_at: 2027-01-01
 
-- Engineering mainline: frozen Phase 2 route — P2-0 DONE / M5-S3 CLOSED (`89388cd`) → **P2-1 M4 重评已获接受；R1/R10 证据已补，待独立复核** → P2-2 Session 最小 fork/restore（实现中，待验收） → P2-3 proc.exec + 受控 model.invoke → P2-4 单独授权的有界真实 Run → P2-5 Phase 2 CLOSE ([roadmap.md](../docs/roadmap.md)).
+- Engineering mainline: frozen Phase 2 route — P2-0 DONE / M5-S3 CLOSED (`89388cd`) → **P2-1 M4 重评已获接受；R1/R10 独立复算通过（仍 PARTIAL）；M4 暂不关闭** → **P2-2 Session 最小 fork/restore（merged `6c66a63`）** → P2-3 proc.exec + 受控 model.invoke（设计） → P2-4 单独授权的有界真实 Run → P2-5 Phase 2 CLOSE ([roadmap.md](../docs/roadmap.md)).
 - Research branch: M6/M7 pre-research (Dispatch Evaluation + Completion Evaluation candidates) with `pre-research` / `formal=false`; Miyu Completion & Reflection Plugin as external independent pre-research ([completion-reflection](../docs/research/completion-reflection.md)); ADR-0046 long-term principles Accepted on 2027-01-01 ([ADR-0046](../docs/decisions/0046-architecture-principles.md)).
 - Not in this view: [V8R-31 … V8R-39](tasks/future-research-backlog.md) (each row carries its own gate)
 
 ## Since last update
 
-2027-01-01 — P2-1 已按 `main@fbf5589` 完成 [M4 验收重评](../docs/recovery/m4-acceptance-matrix.md)。S3b–S3d（`4050b4b`、`0e18434`、`89388cd`）支持 R7、R12、R15 从 OPEN 调整为 PARTIAL。重评时首条绑定的提交材料待补齐；2027-01-01 维护者接受重评结论并裁定 M4 暂不关闭，R1/R10 证据已补，待独立复核。
+2027-01-01 — P2-2 [Session 最小 fork/restore](../docs/decisions/0047-session-fork-restore.md) PR #189 merged at `6c66a63`; P2-2 slice scope per ADR-0047, M4 remains open. P2-1 R1/R10 independent sampling/recomputation recorded in [M4 验收矩阵](../docs/recovery/m4-acceptance-matrix.md); A-class evidence gap closed, R1/R10 remain PARTIAL.
+
+2027-01-01 — P2-1 已按 `main@fbf5589` 完成 [M4 验收重评](../docs/recovery/m4-acceptance-matrix.md)。S3b–S3d（`4050b4b`、`0e18434`、`89388cd`）支持 R7、R12、R15 从 OPEN 调整为 PARTIAL。重评时首条绑定的提交材料待补齐；2027-01-01 维护者接受重评结论并裁定 M4 暂不关闭；随后非实现方独立采样复算通过，A 类证据缺口解除，R1/R10 仍为 PARTIAL。
 
 2026-12-13 — execution index, dashboard, and both backlogs created on `docs/v8-recovery-audit` at `dae1f6f`; no repository code, CI, or status document changed.
 
