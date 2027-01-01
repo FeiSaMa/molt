@@ -174,7 +174,7 @@ python3 -m scripts.bounded_approve revoke "$root" "$day" "$key" --reviewer opera
 
 上文 14 模式命令使用 umask 077。宿主新建仓库外 0700 的 "$vault"。给 bwrap 加 `--bind "$vault" /custody`，脚本模式后加 `--custody "/custody/$mode.manifest"`。禁止复用目标。每次空 workspace、全新 netns。前置探针仅在只有 lo 的隔离空间使用，要求 OSError:101。脚本附加审批预览、缺确认与错误确认拒绝、原键复派拒绝、只读核账、追加撤销、复派再拒绝、导出与复核。所有模式须 passed、revoked_replay_denied 为 true，manifest_sha256 与宿主独立计算一致。缺件、计数不匹配、重放或退出码异常即停止。
 
-实验根销毁前完成共享锁内核账和导出。清单仅包含各阶段及协调器文件大小与 SHA-256、动作和事件摘要、撤销摘要、模拟出口观察引用与未知项。文件名哈希化。0600 临时文件同步后同目录硬链接独占发布，再同步父目录。保管人由维护者指定，在宿主独立只读交接单记录源码版本、模式、JSON 与清单各自摘要和 UTC 时间。保存 90 天，到期由保管人复审处置，未决费用或事故继续封存。复制件用 0700 父目录、0600 单链接普通文件。用交接单提供的摘要执行下列命令，并按上文 review 验证 JSON，逐项比对 stages、dispatch、coordinator.events 和 upstream。清单只能证明与已保管摘要一致。保管前同 UID 整包替换、回环计数真实性与远端来源需独立观察。
+实验根销毁前完成共享锁内核账和导出。清单仅包含各阶段及协调器文件大小与 SHA-256、动作和事件摘要、撤销摘要、模拟出口观察引用与未知项。文件名哈希化。0600 临时文件同步后同目录硬链接独占发布，再同步父目录。保管人由维护者指定，在宿主独立只读交接单记录源码版本、模式、JSON 与清单各自摘要和 UTC 时间。保留期限由维护者在单次执行单中指定，到期由保管人复审处置，未决费用或事故继续封存。复制件用 0700 父目录、0600 单链接普通文件。用交接单提供的摘要执行下列命令，并按上文 review 验证 JSON，逐项比对 stages、dispatch、coordinator.events 和 upstream。清单只能证明与已保管摘要一致。保管前同 UID 整包替换、回环计数真实性与远端来源需独立观察。
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.bounded_review "$vault/$mode.manifest" "$anchor" --report "$evidence/$mode.json"

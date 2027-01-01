@@ -42,7 +42,9 @@ if __name__ == "__main__":
         from molt.bounded_wire import decode
 
         result = review_bundle(
-            args.manifest, args.anchor, decode(_file(args.report, 65536, private=True))
+            args.manifest,
+            args.anchor,
+            decode(_file(args.report, 65536, private=True), limit=65536),
         )
     else:
         result = verify_copy(args.manifest, args.anchor)

@@ -120,7 +120,7 @@ def verify_copy(path, anchor):
     _private(path.parent)
     data = _file(path, LIMIT, private=True)
     _require(len(data) <= LIMIT and sha256_bytes(data) == anchor)
-    manifest = decode(data)
+    manifest = decode(data, limit=LIMIT)
     _require(manifest["status"] in ("synthetic_verified", "unknown"))
     _require(manifest["coordinator_files"])
     for item in [*manifest["coordinator_files"].values(), *manifest["stages"].values()]:
