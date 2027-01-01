@@ -9,7 +9,7 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 
 # M4 验收矩阵（2027-01-01 重评）
 
-**维护者裁决（2027-01-01）：接受本次重评结论，M4 暂不关闭。** 5 项本地实现、10 项部分覆盖、1 项非声明、0 项 `OPEN`。仍缺少非实现方可据以确认**同一首条绑定及其 Snapshot 当时已提交**的材料；下一步优先补齐 R1/R10 共用的首条绑定提交证据，沿用 ADR-0029 D3 且不扩大架构范围。M5-S3 的关闭结论仅适用于该切片。Phase 2 仍在进行中。
+**维护者裁决（2027-01-01）：接受本次重评结论，M4 暂不关闭。** 5 项本地实现、10 项部分覆盖、1 项非声明、0 项 `OPEN`。重评时缺少非实现方可据以确认**同一首条绑定及其 Snapshot 当时已提交**的材料；裁决要求优先补齐 R1/R10 共用的首条绑定提交证据，沿用 ADR-0029 D3 且不扩大架构范围。本次跟进已提供同样本复核路径，见差集 A，待非实现方复核。M5-S3 的关闭结论仅适用于该切片。Phase 2 仍在进行中。
 
 ## M4 门槛与证据口径
 
@@ -19,7 +19,7 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 | --- | --- | --- |
 | 启动时固定确定且已提交的 Snapshot | 真实 kernel 测试路径已验证，通用记录层部分验证 | 保存 A 后取提交回执和 `show`，绑定具体摘要。直接 `bind` 仍信任调用方（R1、R4、R10）。 |
 | 活动指针变化不漂移 | 本地已验证 | 保存 B、回退 A 后核对 A 的清单和导出内容。V2 另测旧 Run 拒绝改绑、源树漂移阻断（R2、R3、R9）。 |
-| 首条绑定可由独立一方复核 | **证据不足，不能判通过** | 真实 kernel 测试与 V8 的合成工作区属于不同 Run 和摘要域。后者可复算首行及其内容关联，未核对前者的提交事实（R1、R10，见差集 A）。 |
+| 首条绑定可由独立一方复核 | 已有受控样本与复算路径，待独立复核 | 差集 A 单独核对同一 Run 的原始绑定、kernel 提交与导出字节，不拼接 V8 的合成摘要。 |
 
 ### 状态与验证等级
 
@@ -44,7 +44,7 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 
 | 要求摘要 | 2026-12-30 | 本次重评 | 实现、测试与 S3b–S3d 增量 | 剩余限制 | 分类 |
 | --- | --- | --- | --- | --- | --- |
-| **R1** 启动时恰好绑定一个已提交 Snapshot | `PARTIAL` | `PARTIAL` | `run_integration.read_kernel_material`、`verify_kernel_material` 对照 `show`。S3b `SessionRunBindingStore.verify` 检查关联。S3c `opencode_wiring._checked_pin` 消费前复查源树和副本，V2 [`test_v2_silent_drift`](../../tests/test_s3d_acceptance.py#L35)。 | `RunBindingStore.bind` 不查询提交，`verify` 的 `snapshot_committed` 由调用方提供。`show` 不含 `generation`，树相符不能补足提交证明。 | A |
+| **R1** 启动时恰好绑定一个已提交 Snapshot | `PARTIAL` | `PARTIAL` | `run_integration.read_kernel_material`、`verify_kernel_material` 对照 `show`。S3b `SessionRunBindingStore.verify` 检查关联。S3c `opencode_wiring._checked_pin` 消费前复查源树和副本，V2 [`test_v2_silent_drift`](../../tests/test_s3d_acceptance.py#L35)。差集 A 在首条绑定前取得 checkpoint 和审计结果，按同一 state 的日志和回执核对 generation。 | `RunBindingStore.bind` 不查询提交，`verify` 的 `snapshot_committed` 由调用方提供。`show` 不含 `generation`，该样本不覆盖任意调用方。 | A |
 | **R2** 生命周期内绑定不可变，活动指针、切分支和 rollback 不改变输入 | `LOCAL-IMPLEMENTED` | `LOCAL-IMPLEMENTED` | [`test_real_kernel_binding_descriptor_intent_closed_loop`](../../tests/test_run_integration.py#L152) 核对 A → B → rollback A。V2 [`test_v2_rebind`](../../tests/test_s3d_acceptance.py#L41) 检查旧 Run 冲突且无写入，新 Run 可绑定变更后的 Snapshot，旧绑定不变。 | 仅覆盖本地绑定与固定副本。Session 分叉恢复未验，无法防整链替换或撤销外部副作用。 | B、D |
 | **R3** Run 身份稳定，重复查询返回原绑定 | `LOCAL-IMPLEMENTED` | `LOCAL-IMPLEMENTED` | [`test_get_stable_after_workspace_changes_and_reopen`](../../tests/test_run_binding.py#L268)。S3b `session_run` 的 [`test_bind_idempotent_same_payload_and_conflicts`](../../tests/test_session_run.py#L138)，V4 `recover_authorization` 按原 Run 核对 `derive_dispatch_request_id`。 | 同一 state 作用域内成立，未覆盖 Session fork/restore 与备份点后历史对账。 | B、D |
 | **R4** 最新版本须先解析，不能直接用作 Run 输入 | `LOCAL-IMPLEMENTED` | `LOCAL-IMPLEMENTED` | `normalize_snapshot`、[`test_rejects_mutable_references_and_invalid_fields`](../../tests/test_run_binding.py#L138) 拒绝可变引用。S3c `descriptor_inputs` 固定任务摘要，V2 [`test_v2_snapshot_drift`](../../tests/test_s3d_acceptance.py#L31) 检查绑定材料错配。 | 拒绝未解析输入。字面及格式检查不能识别所有伪装引用，外部配置内容未核验。 | C、D |
@@ -53,7 +53,7 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 | **R7** 可选 Evidence/Artifact 显式关联，查询区分未关联、可用、缺失，缺少必需材料判不完整 | `OPEN` | `PARTIAL` | S3c [`opencode_wiring._record`](../../molt/opencode_wiring.py) 写 `execution-evidence.jsonl`、`execution-receipts.jsonl`。`evidence_refs` 关联 Intent、消费行、任务和观察。[`verify_receipt_consistency`](../../molt/execution_receipt.py) 在材料缺失或损坏时拒绝，观察不全可报 `incomplete_observation`。[`test_evidence_required_and_rehashed`](../../tests/test_execution_receipt.py#L295)、V8 [`test_v8_missing_or_truncated`](../../tests/test_s3d_acceptance.py#L354)。 | 仅回执及其必需引用。`get_evidence` 查无记录不能表达通用三态，无通用可选 Artifact 模型和完整性查询。 | D |
 | **R8** 本地绑定不证明实际执行或按记录执行，不撤销外部副作用 | `NONCLAIM` | `NONCLAIM` | `RunBindingStore.verify`、`verify_receipt_consistency` 保持 `execution_proof=False`。V8 [`test_v8_standalone`](../../tests/test_s3d_acceptance.py#L210) 可对合成观察做复算。 | 回执是可核验的观察记录，不是独立真实性证明。即使关联一致也不改变该边界。 | D |
 | **R9** 同作用域同 Run 只能原子绑定一次，并发幂等、冲突报告 | `LOCAL-IMPLEMENTED` | `LOCAL-IMPLEMENTED` | `run_binding` 的 `flock`、[`test_concurrent_bind_same_run_produces_one_record`](../../tests/test_run_binding.py#L314) 和 [`test_multiprocess_bind_descriptor_intent_no_lost_updates`](../../tests/test_run_fault_injection.py#L932)。V2 验改绑冲突，V3 [`test_v3_competing_consumers`](../../tests/test_s3d_acceptance.py#L48) 另验每组四方竞争仅一次消费。 | V3 不替代 Binding 并发测试。协作锁不抵抗恶意重写，原 Binding 错误属主分支常规非 root 难构造。 | D |
-| **R10** Snapshot 身份对应不可变内容，内容变化或摘要不符判完整性失败 | `PARTIAL` | `PARTIAL` | `verify_export_tree` 按 kernel 清单逐文件核验。S3b `isolated_executor.compute_snapshot_tree_digest` 与 S3c `_checked_pin` 检测实际树漂移。V2 `silent_drift` 门禁仍允许，导出报 `resource_mismatch / source_changed`，未产生消费、Intent 或工作区写入。V8 重算合成树摘要。 | 采样只能发现检查时可见的漂移。合成摘要不能独立确认 kernel 已提交内容，缺外部可信检查点。 | A、D |
+| **R10** Snapshot 身份对应不可变内容，内容变化或摘要不符判完整性失败 | `PARTIAL` | `PARTIAL` | `verify_export_tree` 按 kernel 清单逐文件核验。S3b `isolated_executor.compute_snapshot_tree_digest` 与 S3c `_checked_pin` 检测实际树漂移。V2 `silent_drift` 门禁仍允许，导出报 `resource_mismatch / source_changed`，未产生消费、Intent 或工作区写入。V8 重算合成树摘要。差集 A 从导出字节重算描述符和内容摘要，并核对已提交对象。 | 采样只能发现检查时可见的漂移。受控样本不覆盖恶意整体重写或外部可信检查点。 | A、D |
 | **R11** 先持久确认 Binding 与引用，再 Descriptor、Intent，最后发送，恢复沿用原身份 | `PARTIAL` | `PARTIAL` | [`test_create_intent_requires_binding_descriptor_reference_and_input`](../../tests/test_run_intent.py#L212)。S3b `AuthorizationCoordinator.authorize_and_begin` 复核门禁 → Intent → consumed → send_started。S3c `execute_controlled_task` 再进入沙箱 OpenCode，完成时先终态再证据与回执。V1 [`test_v1_replaced_ask_policy`](../../tests/test_s3d_acceptance.py#L23)、V4 [`test_v4_crash_windows`](../../tests/test_s3d_acceptance.py#L63)、V8 核对拒绝、恢复与完成顺序。 | 分文件持久化和读回，无共同原子提交。V4 为合成故障，V8 为无模型实跑，新增动作及真实模型链路未验。 | B、C、D |
 | **R12** 分别复核输入绑定与执行端实际消费，后者需独立可信证据 | `OPEN` | `PARTIAL` | S3c `_verify_output` 比对读字节或写入结果，`record_evidence` 持久化沙箱回执和输出摘要，`sandbox_receipt_ref` 关联执行回执。V8 [`test_v5_v8_real_opencode`](../../tests/test_s3d_acceptance.py#L410) 验 `read_snapshot_digest`、`approved_write` 均 `completed`，`Audit.verify_observation` 核对读输出，验证器从流摘要复算 `output_digest`。 | 已能分开检查声明与观察。回执由 molt 侧产生，未获执行端签名或其他独立消费证明。写任务 stdout 等仅核对关联，真实模型与外部服务未验。 | C、D |
 | **R13** 有效绑定的 Snapshot 引用一致、可恢复，回收沿用 kernel 契约 | `PARTIAL` | `PARTIAL` | `SnapshotReferenceManager.lookup` 从绑定派生三值投影，`assert_reclaimable` 保护 active 引用，[`test_aggregates_references_across_runs_and_record_digest`](../../tests/test_run_reference.py#L122)。S3b `SessionRunBindingStore.bind` 检查引用材料，[`test_bind_validates_referenced_materials_fail_closed`](../../tests/test_session_run.py#L176)。 | Session 关联未增加 GC 保护。无 release、tombstone 或 kernel GC 强制接入，整文件缺失时 `unreferenced` 也不授权删除。 | B、D |
@@ -108,9 +108,24 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 
 ### A. 当前必须修复
 
-**R1、R10 共用一项验收证据缺口，建议在 M4 关闭前补齐。** [ADR-0033 D5](../decisions/0033-m4-run-binding-minimal-slice.md) 的 `PASS` 仅表明调用方提供的身份、摘要及提交断言匹配。V8 按 `molt.synthetic-snapshot-tree/1` 重算树，按 `{"synthetic": content}` 派生 Snapshot，检查 `generation=1`，未读取 kernel 提交记录。不能把两个工作区的局部通过拼成一次 D3 复核。
+**R1、R10 共用的首条提交材料已补，待非实现方复核。** [ADR-0033 D5](../decisions/0033-m4-run-binding-minimal-slice.md) 的 `PASS` 仅表明调用方提供的身份、摘要及提交断言匹配。V8 按 `molt.synthetic-snapshot-tree/1` 重算树，按 `{"synthetic": content}` 派生 Snapshot，检查 `generation=1`，未读取 kernel 提交记录。不能把两个工作区的局部通过拼成一次 D3 复核。
 
-解除条件沿用 ADR-0029 D3，材料范围参见 [Run Contract 独立复核](../research/run-contract.md#独立复核)。让非实现方能在同一受控样本上取得并核对首条绑定（作用域、Run、Snapshot）、该版本在绑定时已提交的可信材料，以及身份对应的清单与内容。例如对照原始绑定行、同一 state 的提交回执与可核对的 kernel 记录，再以 `show` 清单和导出字节重算内容。kernel audit 只覆盖 kernel 侧，不能替代应用层的首条绑定。材料不足维持未决。此处不指定新存储、签名或协议，也不要求先运行模型。
+解除条件沿用 ADR-0029 D3 和 [Run Contract 独立复核](../research/run-contract.md#独立复核)。复核方在私有临时目录自行采集或见证采集，留存绑定前的 checkpoint 和 Run ID。用本次源码构建的真实 `MOLT_KERNEL_BIN`，在仓库根执行以下命令。`D` 为仓库外新目录，`RUN` 填入采集时留存的 `run_id`。
+
+```bash
+export PYTHONDONTWRITEBYTECODE=1
+work=$(mktemp -d)
+D="$work/sample"
+MOLT_FIRST_BINDING_OUT="$D" uv run --python 3.12.13 pytest -q -s -rs tests/test_first_binding_evidence.py
+"$MOLT_KERNEL_BIN" audit --state "$D/state" --checkpoint "$D/checkpoint.json" > "$work/reaudit.json"
+cmp "$D/audit.json" "$work/reaudit.json"
+read -r -p '采集时留存的 run_id > ' RUN
+uv run --python 3.12.13 python -I -S -B scripts/verify_first_binding.py "$D" --run-id "$RUN"
+```
+
+[采集测试](../../tests/test_first_binding_evidence.py) 在全新 `synthetic` 工作区用 `commit_file_contents` 保存 A，取回执、`show` 和指定版本的导出树。停服后导出 checkpoint、审计同一 state，再首次 `bind`。仅此样本用 `synthetic-` 加 checkpoint 原始字节的 SHA-256 十六进制摘要作为 Run ID，关联绑定前已确认的日志前缀。保留原始 sidecar 和离线 state，kernel audit 只覆盖 kernel 侧。
+
+[标准库复算器](../../scripts/verify_first_binding.py) 限一次提交、一个 Run。核对唯一原始行、`state_id`、Run、提交日志与 HEAD、checkpoint、audit、回执及 manifest 中的索引和事件。从导出字节重算文件清单、Snapshot 描述符身份和 `molt.snapshot-content/1`，对照已提交对象、`show` 与绑定。缺件为 `INDETERMINATE`（2），损坏或矛盾为 `FAIL`（1）。`PASS`（0）仅支持上述受控首条事实。跳过不算通过。无法确认采集来源或顺序时仍未决，本地时间与 checkpoint 不能独立见证历史。此项不证明执行、实际消费、真实模型或外部副作用，亦不授权执行。
 
 ### B. 后续 P2 切片覆盖
 
@@ -136,4 +151,4 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 
 ## 结论、维护者裁决与后续
 
-维护者 FeiSaMa 于 2027-01-01 **接受上述三项证据升级与重评结论，M4 暂不关闭**。`OPEN` 归零不代表全部子句通过。下一步优先补齐 A 中同一首条绑定的提交事实与内容材料，沿用 ADR-0029 D3，不扩大架构范围；证据充分后再由维护者裁决 M4 状态。B、C 按既有路线和授权处理，D 保留边界。[ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md) 已接受 Phase 2 进入资格，[ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) 与 [ADR-0046](../decisions/0046-architecture-principles.md) 未扩大本次验收范围。本文不改变阶段门槛、不替代维护者台账，也不声明 M4 或 Phase 2 完成。
+维护者 FeiSaMa 于 2027-01-01 **接受上述三项证据升级与重评结论，M4 暂不关闭**。`OPEN` 归零不代表全部子句通过。该次裁决要求优先补齐 A 中同一首条绑定的提交事实与内容材料，沿用 ADR-0029 D3，不扩大架构范围；证据充分后再由维护者裁决 M4 状态。B、C 按既有路线和授权处理，D 保留边界。[ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md) 已接受 Phase 2 进入资格，[ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) 与 [ADR-0046](../decisions/0046-architecture-principles.md) 未扩大本次验收范围。本文不改变阶段门槛、不替代维护者台账，也不声明 M4 或 Phase 2 完成。
