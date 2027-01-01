@@ -49,7 +49,7 @@ def reply(sock, data=RESULT, status=200):
     sock.makefile.return_value = io.BytesIO(head + data)
 
 
-def test_dispatch(tmp_path, link, monkeypatch):
+def test_synthetic_approval_cannot_trigger_real_connector(tmp_path, link, monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://invalid.invalid")
     channel, connector, sock, provider = link
     reply(sock)
@@ -65,13 +65,28 @@ def test_dispatch(tmp_path, link, monkeypatch):
         decision="approve",
         reviewed=gate.proposal(tmp_path, RAW, day),
     )
-
-    def send():
-        gate.dispatch(tmp_path, RAW, day, key, RESULT, transport=channel)
-
-    send()
     with pytest.raises(ValueError):
-        send()
+        gate.dispatch(tmp_path, RAW, day, key, RESULT, transport=channel)
+    connector.assert_not_called()
+    provider.assert_not_called()
+    assert not (tmp_path / gate.SLOT / "after_response").exists()
+    assert not (tmp_path / gate.SLOT / "after_receipt").exists()
+
+
+def test_exchange(tmp_path, link, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://invalid.invalid")
+    channel, connector, sock, provider = link
+    reply(sock)
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
+    grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
+    assert channel._send(RAW, date.today(), proposal, grant, "x") == RESULT
+    with pytest.raises(ValueError):
+        channel._send(RAW, date.today(), proposal, grant, "x")
     connector.assert_called_once_with("api.deepseek.com", 443, timeout=10)
     provider.assert_called_once_with()
     sock.settimeout.assert_called_once_with(10)
@@ -137,7 +152,12 @@ def test_closed_failure(link, fault):
     else:
         provider.return_value = fault
         reply(sock)
-    proposal = dict(wire=WIRE, target=list(transport.TARGET), credential_ref=transport.REFERENCE)
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
     grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
     with pytest.raises(transport.TransportDisabled) as err:
         channel._send(RAW, date.today(), proposal, grant, "x")
@@ -165,11 +185,16 @@ def test_inventory(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
-    "field", ["target", "credential_ref", "wire", "grant", "stage", "attempt_limit"]
+    "field", ["target", "credential_ref", "wire", "grant", "stage", "attempt_limit", "transport"]
 )
 def test_binding(link, field):
     channel, connector, _, provider = link
-    proposal = dict(wire=WIRE, target=list(transport.TARGET), credential_ref=transport.REFERENCE)
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
     grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
     if field in proposal:
         proposal[field] = "invalid"
@@ -188,7 +213,12 @@ def test_handshake_failure(link, monkeypatch):
         raise ssl.SSLCertVerificationError()
 
     monkeypatch.setattr(ssl.SSLContext, "wrap_socket", reject)
-    proposal = dict(wire=WIRE, target=list(transport.TARGET), credential_ref=transport.REFERENCE)
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
     grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
     with pytest.raises(transport.TransportDisabled):
         channel._send(RAW, date.today(), proposal, grant, "x")

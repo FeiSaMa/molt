@@ -31,6 +31,10 @@ class ControlledEgress:
         self._used = False
 
     def _send(self, raw, day, proposal, grant, dispatch):
+        if type(self._peer) is DeepSeekTransport:
+            _require(
+                type(proposal) is dict and proposal.get("transport") == "real-explicit"
+            )
         with self._lock:
             _require(not self._used)
             self._used = True

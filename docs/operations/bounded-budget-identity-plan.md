@@ -9,6 +9,52 @@
 443 无监听，无 slirp4netns/pasta；bwrap 0.13.1、opencode 2.6.7、python 3.14.10 摘要已记录。
 上述均为只读观测，未改宿主、未读取凭据值、未验证 firewall_tool 的实际旁路封锁。
 
+## 维护者裁决（2027-01-01 后续）
+
+- PR #198：CI、Critic 通过后合并。
+- 身份隔离：选择 A（独立 `molt-egress` 用户）。
+- 凭据管理：接受短期凭据与受保护注入。
+- 证据保管：默认 30 天后复审。
+- 真实执行：暂不授权，真实入口保持关闭。
+- ¥1 硬限额：重新审视验收要求（见下）。
+
+## ¥1 最大暴露要求修订建议
+
+公开官方资料（本轮只读查询，不调用 Provider/不使用凭证）：
+`https://api-docs.deepseek.com/zh-cn/api/get-user-balance` 提供 `GET /user/balance`，返回
+`is_available`、`currency`、`total_balance`、`granted_balance`、`topped_up_balance`；
+`https://api-docs.deepseek.com/zh-cn/quick_start/pricing/` 说明费用从充值/赠送余额扣减，
+存在缓存命中/未命中、高峰/空闲、输入/输出及价格调整；
+`https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit` 的并发限制是账号粒度，
+不是金额上限；错误码文档列 402 余额不足。公开页面未发现 API Key 级/账号级金额硬限额功能。
+
+据此，建议不再要求一个公开文档未提供的“API 硬限额开关”，改为可核验的替代验收定义：
+**专用预付账户的可见总余额（含赠金，CNY）≤100 分，且无透支/负余额、无自动充值、无共享
+API Key/共享扣款**；窗口前后由账户所有人通过控制台或只读 `/user/balance` 提供带时间证据，
+并确认服务条款/控制台不允许超额结算；单次请求、输出 ≤128 tokens、零重试、本地 100 分冻结
+同时保留。仍存在延迟结算、条款解释、价格变更或负余额例外风险；若无法证明总余额/无透支/
+无共享/条款，则保持关闭，不将客户端估价/提醒/限速当作硬上限。
+
+当前本地 `~/bin/quota` 缓存（2027-01-01 16:03 前后观测）显示共享 DeepSeek 官方 API 账户
+余额约 ¥14.36，不能作为专用 ≤100 分证明；本轮未调用 Provider、无费用。
+
+## 跨 UID 所有权与交接协议（A 方案设计补充）
+
+现有 `bounded_gate`/`_private` 要求根目录属主等于当前进程 UID，**不能直接以跨 UID 方式
+部署**；A 方案需在未来生产接线中实现并验收以下受控适配，未实现前不得将当前脚本直接作为
+`molt-egress` 服务运行：
+
+- 执行根 `/var/lib/molt-egress/runs/<run-id>` 由 `molt-egress` 独占 0700；动作审批由独立
+  审批 UID（如 `feisama` 或独立 `molt-approver`）经 `/run/molt-egress/approve.sock` 提交计划
+  摘要与显式确认，服务通过 `SO_PEERCRED` 校验审批 UID 属于审批组且不等于服务 UID，重新
+  计算计划/摘要/有效期后在服务属主根内创建审批、预留、Intent/消费与回执；原始审批请求
+  不直接写服务根。人工身份仍需 OS 登录/认证，不能只靠请求中的字符串。
+- 证据导出由 `molt-egress` 写到服务自有 outbox（0700/0600），保管人以独立 UID 经原生
+  `evidence.sock`（`SO_PEERCRED` 校验、单次读取）接收，写入保管人自己的 0700 库；服务
+  不能直接写保管人目录，保管人不能改服务根。双方记录 UTC、Run/请求键和独立摘要锚点。
+- `/var/lib/molt-custody` 应归指定保管人 UID（或 root 管理的受控交接组）而非默认 root 独占
+  使非 root 保管人无法接收；安装命令按实际保管人填写属主，模板不自动执行。
+
 ## 预算取证
 
 ~/bin/quota 的缓存显示共享 DeepSeek 官方 API 账户约 ¥14.36。本地未见每 key 或每请求服务端硬限证明。报价、隐藏 token、失败计费、结算延迟均未知。按 ADR-0052，默认使用独立预付账户，余额 ≤100 分且关闭透支、自动充值和共享扣款。也可提供覆盖全部计费项的 Provider 强制硬限。缺证关闭。
