@@ -70,19 +70,29 @@ dispatch(root, raw, day, key, response) 只接受固定 completion.json 字节�
 删除记录或续发。根路径由操作者预先固定，假定独占且防回滚，调用者负责保管身份。
 阶段异常注入模拟进程退出，掉电耐久性与恶意同 UID 篡改仍待验证。
 
-### ThinkPad 待采证
+### ThinkPad 实机验证（2027-01-01 已完成）
 
-每模式新建 bwrap --unshare-net，限 lo，空 /workspace、独立 tmpfs /tmp、只读源码与
-依赖、可见 /sys/class/net，清空继承环境并隔离宿主 HOME、凭据目录、代理套接字及服务。
-在隔离内用已安装项目的解释器执行 `PYTHONDONTWRITEBYTECODE=1 python /src/scripts/verify_opencode_mock.py normal`。
-另跑 fixture、error500、error429、close、invalid_json、truncated、timeout。外层保存退出码与
-stdout 到独立证据目录。退出销毁整个沙箱。脚本只创建回环服务，检查仅 lo，
-复用 probe3 实测 JSONC 的 permissions、title、baseURL 和 limit 字段。必须另存 bwrap
-启动参数、二进制摘要、网络隔离与外连失败证据、文件访问审计和临时写入清单。
-成功模式核对唯一 POST /chat/completions、双摘要、无 trap、排序正确和 tokens。
-故障模式首个合规请求注入异常，后续一律拒绝，核查重试次数、无成功和零转发。
-脚本仅在精确白名单通过后输出完整 synthetic body，其他路径只记摘要。原始进程输出、
-头部和未获准正文均不归档。代理 trap 无法观察绕过代理的连接尝试。
+每模式新建 bwrap `--unshare-net`，仅 `lo`，空 `/workspace`、独立 tmpfs `/tmp`、只读源码与
+依赖、清空继承环境并隔离宿主 HOME、凭据目录、代理套接字及服务。脚本用
+`socket.if_nameindex()` 检查仅 `lo`（不依赖未挂载的 `/sys/class/net`），并在 netns 内
+探测 `192.0.2.1:443` 得到 `OSError:101`；外层保存 bwrap 参数、退出码和 stdout 到独立证据。
+退出销毁整个沙箱。脚本只创建回环服务，复用实测 JSONC 的 permissions、title、baseURL、
+limit 字段，不读取 `DEEPSEEK_API_TEST_KEY` 或任何真实凭据。
+
+2027-01-01 在 ThinkPad（OpenCode v2.6.7、bubblewrap 0.13.1）实跑 `normal`、`fixture`、
+`error500`、`error429`、`close`、`invalid_json`、`truncated`、`timeout` 八种模式，
+证据 `~/.local/state/molt/work/2027-01-01-p2-4/thinkpad-evidence/opencode-mock-verification.jsonl`：
+
+- `normal` / `fixture`：`count=1`、`blocked=0`、`trap=[]`、`external_interfaces=["lo"]`、
+  `external_probe=OSError:101`、`rc=0`、`verified=true`，tokens `input=512/output=12/reasoning=0`；
+  实际 OpenCode 请求 1829 B（system harness + user 固定任务，无 tools/title），规范化
+  Provider 非流式请求 1790 B，响应经严格规范化/本地排序验证。
+- 六种故障模式：`count=2`（首个合规请求被接受并注入异常，OpenCode 自动重试的第二请求
+  被 403 拒绝、不转发）、`blocked=1`、`trap=[]`、`rc=1`、`verified=false`。这与 probe4
+  观察到的自动重试一致；受控出口必须且确实只允许一次上游尝试。
+- 外层 bwrap 网络隔离与 `lo` + trap 证据均通过；OpenCode 仅在隔离 XDG 目录写入
+  data/db/log 与 tmpfs .bun 临时文件，退出销毁。代理 trap 仍不能证明查询外网络的所有
+  旁路（需外层系统/网络审计）；实际 Provider 版本、价格、服务端用法/计费仍为 unknown。
 
 ### 最终单次执行授权清单草案（全部待裁决）
 

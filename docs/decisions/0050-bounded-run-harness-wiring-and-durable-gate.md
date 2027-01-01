@@ -8,7 +8,10 @@
 零工具、一次请求、trap 空。隔离环境回环可用，外连 ENETUNREACH。模型展示名、日期、
 平台、工作目录和临时目录都进入系统提示。配置关闭 stream 仍发送流并索取 usage。
 probe4 的 500、429、断连、无效 JSON、截断和超时在 15 秒窗口观察到多次请求（约 3–4 次）。
-这些是既有本地模拟观察，新脚本仍待实机复测。
+2027-01-01 在 ThinkPad 用 `scripts/verify_opencode_mock.py` 复测八模式：normal/fixture
+各 1 次合规请求、无 trap、外连 OSError:101、验证通过；六种故障各 2 次（第二请求被
+403 阻断）、无 trap、未验证。证据见 `thinkpad-evidence/opencode-mock-verification.jsonl`；
+仍属离线实际 Harness 接线验证，不是 Provider 实际运行证据。
 
 仅离线接受双请求表示。受控出口先检查完整 Harness 包，再生成唯一 Q2 非流式候选包，
 对合成响应先验结构、用量和排序再转 SSE。禁止直通、附加消息、重定向、第二次转发。

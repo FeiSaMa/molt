@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import socket
 import subprocess
 import time
 from contextlib import ExitStack
@@ -174,8 +175,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=MODES)
     args = parser.parse_args()
-    if {p.name for p in Path("/sys/class/net").iterdir()} != {"lo"} or any(WORK.iterdir()):
+    interfaces = [name for _, name in socket.if_nameindex()]
+    if set(interfaces) != {"lo"} or any(WORK.iterdir()):
         parser.error("require isolated loopback and empty workspace")
+    try:
+        probe = socket.create_connection(("192.0.2.1", 443), timeout=0.5)
+        probe.close()
+        external = "connected"
+    except OSError as exc:
+        external = f"{type(exc).__name__}:{exc.errno}"
     stream = (
         (FIX / "stream.sse").read_bytes()
         if args.mode == "fixture"
@@ -183,7 +191,13 @@ def main():
     )
     _, metadata = from_sse(stream)
     report = dict(
-        mode=args.mode, external_interfaces=[], requests=[], trap=[], fixture=metadata, output={}
+        mode=args.mode,
+        external_interfaces=interfaces,
+        external_probe=external,
+        requests=[],
+        trap=[],
+        fixture=metadata,
+        output={},
     )
     with ExitStack() as stack:
         ports = []
