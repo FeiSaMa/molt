@@ -190,3 +190,19 @@ normal/fixture 为 1 次实际 OpenCode 请求、0 重试放行、1 次上游模
 `thinkpad-evidence/environment-transport.txt`，逐模式清单在 `thinkpad-evidence/transport-custody/`。
 清单中的 `model_observation` 当前为合成/导出时钟占位；真实实现必须记录实际观察 UTC，并分别保存响应自报与宿主/出口独立观察。
 真实 Provider/凭据/费用、真实人工身份、真实出口强制与外部锚点仍未验证；真实入口关闭。
+最新 `bounded_transport.py` 代码已在 ThinkPad 以同一 bwrap + 真实 OpenCode + 本地模拟 Provider
+复跑 14 模式全部 `passed=true`，14 份保管清单本地独立复核 `review_rc=0`；只读 preflight
+证据为 `thinkpad-evidence/preflight.json`、环境摘要 `thinkpad-evidence/environment-real-transport.txt`。
+DeepSeek HTTPS 适配器仅以注入 connector/凭据回调与本地 mock 测试验证，未建立真实连接。
+
+## P2-4 HTTPS 与隔离准备（#197 已合并，ADR-0053 待评审）
+
+[部署方案](bounded-budget-identity-plan.md) · [ADR-0053](../decisions/0053-bounded-real-transport-and-isolation-preparation.md)。在 ThinkPad 仓库根，选择两个已存在的仓库外独立 0700 当前用户目录，运行只读清点。用系统解释器避免 uv 同步或新建环境。
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I -B scripts/bounded_host_preflight.py --work "$HOME/molt-lab" --vault "$HOME/molt-vault"
+```
+
+JSON 的 offline_missing 为空时返回 0，缺工具、包版本或目录条件返回 1。附加 `--real` 恒返回 2。只查系统路径、pacman 本地归属版本、可执行文件摘要、本机 UID、systemd 用户状态、代理变量名存在性、本机 443 监听和防火墙工具。凭据字段固定为引用。工具存在、包版本与监听观察无法证明 sudo 权限、二进制真实性、规则生效或远端可达。另核对可信摘要与版本，按上文复验隔离。真实保管目录由独立保管人核查。
+
+本轮测试以合成连接器替换 TCP 和 TLS 流，使用实际 HTTP 解析与 wire 校验。仅接受已知 Content-Length 的未压缩 JSON，正文上限 8192 B，操作超时 10 秒；不支持分块传输。证书链、主机名真实握手、生产连接器、桥、服务、实际 key 格式、费用及远端兼容均待验。无脚本构造 HTTPS 出口。固定 fixture 的验收和复核继续用于 synthetic。关闭真实入口，任何失败按原 Run 键只读核账。
