@@ -121,6 +121,7 @@ def _gate_request(
 def _setup(
     workspace,
     *,
+    action_descriptor=None,
     init_ledger=True,
     decision="approve",
     run_id=RUN,
@@ -140,7 +141,7 @@ def _setup(
         workspace, scope=SCOPE, provenance="synthetic",
     ).register(
         run_id,
-        config_ref={
+        **(action_descriptor or dict(config_ref={
             "kind": "local_file",
             "source": "config/settings.json",
             "content_digest": ARTIFACT,
@@ -150,7 +151,7 @@ def _setup(
             "version": "1.0",
             "artifact_digest": ARTIFACT,
         },
-        adapter={"revision": "rev-1", "artifact_digest": ARTIFACT},
+        adapter={"revision": "rev-1", "artifact_digest": ARTIFACT})),
     )
     SessionRunBindingStore(workspace, SCOPE, "synthetic").bind(
         session_id, checkpoint_id, run_id,
