@@ -6,7 +6,7 @@
 
 ## 0. 当前路线与状态摘要（2027-01-01）
 
-P2-4 离线工程准备 **CLOSED（offline only）**，真实 Run 未授权、真实入口关闭；剩余差距见[收口记录](recovery/p2-4-offline-closure-2027-01-01.md)。M4 开放，Windows/KVM 延期至 Phase 2 完成。
+P2-4 离线工程准备 **CLOSED（offline only）**，[生产接线及单次签令](operations/FINAL-EXECUTABLE-AUTHORIZATION.md)待独立验收，真实 Run 未授权、入口默认关闭；剩余差距见[收口记录](recovery/p2-4-offline-closure-2027-01-01.md)。M4 开放，Windows/KVM 延期至 Phase 2 完成。
 
 > 本节只保留当前状态与近期执行路线；完整历史进展已归档到 [2026-12-31 进展归档](recovery/roadmap-progress-archive-2026-12-31.md)。当前阻塞、NEXT 与证据索引以 [DASHBOARD](../project-management/DASHBOARD.md) 为准；阶段门槛与长期边界以 [长期架构](roadmap/long-term-architecture.md) 为准。文档本身不授予实现、实验、部署或外部操作授权。
 

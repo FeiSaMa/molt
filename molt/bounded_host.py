@@ -1,4 +1,4 @@
-"""Linux single-root synthetic service. One frame per half-closed stream."""
+"""Linux single-root service. One frame per half-closed stream."""
 
 import os
 import socket
@@ -20,8 +20,8 @@ from scripts.bounded_approve import FIX, confirm, expected, preview
 SOCKET = "/run/molt-egress/control"
 
 
-def receive(sock, limit):
-    deadline = time.monotonic() + 5
+def receive(sock, limit, *, timeout=5):
+    deadline = time.monotonic() + timeout
     data = bytearray()
     while True:
         sock.settimeout(deadline - time.monotonic())
@@ -48,7 +48,7 @@ def call(path, request):
         client.settimeout(5)
         client.connect(str(path))
         send(client, request)
-        reply = receive(client, custody.LIMIT + 8192)
+        reply = receive(client, custody.LIMIT + 8192, timeout=15)
         _require(reply.startswith(b"+"))
         return reply[1:]
 
@@ -58,7 +58,7 @@ def peer_uid(conn):
 
 
 class Host:
-    def __init__(self, base, *, sandbox, reviewer, keeper, mock=False):
+    def __init__(self, base, *, sandbox, reviewer, keeper, mock=False, production=None):
         _private(base)
         _require(len({os.getuid(), sandbox, reviewer}) == 3)
         _require(keeper != os.getuid())
@@ -72,8 +72,10 @@ class Host:
         }
         self.base = base
         self.root = base / "run"
+        _require(production is None or not mock)
+        self.production = production
         self.mock = mock is True
-        self.fixture = (FIX / "completion.json").read_bytes()
+        self.fixture = (FIX / "completion.json").read_bytes() if production is None else None
         self.observed = []
         identity = base / "identity"
         if not identity.exists():
@@ -81,6 +83,8 @@ class Host:
             snap = self.root / "snapshot"
             snap.mkdir(mode=0o700)
             (snap / "input.json").write_bytes(INPUT)
+            if production is not None:
+                _create(self.root / "production", True)
             _create(
                 identity,
                 dict(
@@ -91,6 +95,7 @@ class Host:
             )
         state = decode(identity.read_bytes())
         _require(state["roles"] == [sandbox, reviewer, keeper])
+        _require((self.root / "production").exists() == (production is not None))
         self.day = date.fromisoformat(state["day"])
         self.key = state["key"]
         self.raw = expected(self.day)
@@ -102,11 +107,22 @@ class Host:
         _require(self.roles[op] == uid)
         args = self.root, self.raw, self.day, self.key
         if op == b"D":
-            if not self.mock:
+            if not self.mock and self.production is None:
                 raise TransportDisabled("transport_disabled")
             _require(data == self.raw and date.today() == self.day)
             gate._approval(*args)
             _require(not (self.base / "observed").exists())
+            if self.production is not None:
+                start = time.monotonic()
+                try:
+                    gate.dispatch(*args, None, transport=self.production)
+                finally:
+                    self.observed = dict(
+                        elapsed_ms=int((time.monotonic() - start) * 1000),
+                        http=self.production.http_status,
+                    )
+                    _create(self.base / "observed", self.observed)
+                return to_sse(gate.stored_response(self.root))
             peer = LocalProvider(normalize(data, self.day)[0], self.fixture, "normal")
             try:
                 gate.dispatch(*args, self.fixture, mock=peer)
@@ -124,6 +140,8 @@ class Host:
             if op == b"R":
                 gate.revoke(*args, actor="reviewer", reason="stop")
             elif op == b"E":
+                if self.production is not None:
+                    _require((self.root / "revoked").exists())
                 path = self.base / ("final" if (self.root / "revoked").exists() else "manifest")
                 if not path.exists():
                     custody.export(*args, self.fixture, self.observed, path)

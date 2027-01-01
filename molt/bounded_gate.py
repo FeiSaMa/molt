@@ -61,6 +61,9 @@ def prepare(root: Path, raw, day):
     _private(root)
     snapshot(root / "snapshot")
     _, wire = normalize(raw, day)
+    real = os.path.lexists(root / "production")
+    if real:
+        _require(_file(root / "production", 8, private=True) == b"true\n")
     return dict(
         action=SLOT,
         root_hash=sha256_bytes(bytes(root)),
@@ -69,7 +72,7 @@ def prepare(root: Path, raw, day):
         provider="deepseek",
         target=list(TARGET),
         credential_ref=REFERENCE,
-        transport="synthetic-only",
+        transport="real-explicit" if real else "synthetic-only",
         model=MODEL,
         wire=wire,
         fen=100,
@@ -80,7 +83,8 @@ def prepare(root: Path, raw, day):
         valid_day=day.isoformat(),
         response_transform="completion -> SSE v1",
         ttl_seconds=3600,
-        fixture_hash=FIXTURE,
+        fixture_hash=None if real else FIXTURE,
+        **({"response_contract": "bounded_wire.completion/v1"} if real else {}),
         input_hash=sha256_bytes(INPUT),
         input_bytes=len(INPUT),
         rules_hash=policy_digest(RULES),
@@ -237,6 +241,7 @@ def _state_hash(ws):
 
 
 def _journal(approval, response, receipt=None):
+    real = approval["proposal"]["transport"] == "real-explicit"
     identity = sha256_bytes(_encode(approval))
     anchor = identity
     for stage in STAGES:
@@ -250,12 +255,14 @@ def _journal(approval, response, receipt=None):
             scope, request = _identifiers(approval)
             row["grant"] = derive_dispatch_request_id(scope, request["run_id"])
         if stage == "after_response":
-            row["synthetic_attempts"] = 1
+            if real and response is None:
+                return
+            row["attempts" if real else "synthetic_attempts"] = 1
             row["response_hash"] = sha256_bytes(response)
         if stage == "after_verify":
             _, row["verification"] = completion(response)
         if stage == "after_terminal":
-            row["status"] = "synthetic_verified"
+            row["status"] = "response_verified" if real else "synthetic_verified"
         if stage == "after_receipt":
             row["receipt"] = receipt
             row.update(retained_fen=100, cost="unknown", retries=0)
@@ -339,7 +346,7 @@ def _finish(ws, obj, approval, response):
     report = _authorization(ws, obj)
     _require(report["status"] == "terminal")
     _, meta = completion(response)
-    return _receipt(
+    receipt = _receipt(
         obj,
         sha256_bytes(_encode(approval)),
         meta
@@ -360,9 +367,13 @@ def _finish(ws, obj, approval, response):
         report,
     )
 
+    if approval["proposal"]["transport"] == "real-explicit":
+        receipt.update(provenance="provider_self_report", real_cost="unknown")
+    return receipt
+
 
 def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=None):
-    """Use the pinned response in memory or fetch it once from the local mock."""
+    """Dispatch once through the approved profile."""
     _require(mock is None or transport is None)
     if mock is not None:
         transport = ControlledEgress(peer=mock)
@@ -372,7 +383,12 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
         approval = _approval(root, raw, day, key)
         slot = root / SLOT
         _require(crash is None or crash in STAGES[1:] or crash == "before_provider_attempt")
-        _require(type(response) is bytes and sha256_bytes(response) == FIXTURE)
+        real = approval["proposal"]["transport"] == "real-explicit"
+        if real:
+            _require(transport is not None and transport.production and response is None)
+        else:
+            _require(transport is None or not transport.production)
+            _require(type(response) is bytes and sha256_bytes(response) == FIXTURE)
         ws, _, req = _binding(root, approval)
         rows = {}
         auth = None
@@ -425,11 +441,13 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
                     response = transport._send(
                         raw, day, approval["proposal"], grant, obj["dispatch"]
                     )
+                if real:
+                    _create(root / "response", response.hex())
                 if crash == "after_provider_attempt":
                     raise InterruptedError
             if stage == "after_verify":
                 _require(completion(response) == from_sse(to_sse(response)))
-                _require(sha256_bytes(response) == FIXTURE)
+                _require(real or sha256_bytes(response) == FIXTURE)
             if stage == "after_terminal":
                 auth.record_terminal("completed")
                 receipt = _finish(ws, obj, approval, response)
@@ -443,7 +461,11 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
         return rows["after_receipt"]
 
 
-def recover(root, raw, day, key, response):
+def stored_response(root):
+    return bytes.fromhex(decode(_file(root / "response", 16400, private=True), limit=16400))
+
+
+def recover(root, raw, day, key, response=None):
     try:
         _private(root)
         with _locked_directory(root, shared=True):
@@ -452,7 +474,11 @@ def recover(root, raw, day, key, response):
                     status="revoked", frozen_fen=100, revocation=_revocation(root, raw, day, key)
                 )
             approval = _approval(root, raw, day, key)
-            _require(type(response) is bytes and sha256_bytes(response) == FIXTURE)
+            real = approval["proposal"]["transport"] == "real-explicit"
+            if real:
+                response = stored_response(root)
+            else:
+                _require(type(response) is bytes and sha256_bytes(response) == FIXTURE)
             ws, _, _ = _binding(root, approval)
             stored = {stage: decode(_read(root / SLOT, stage).rstrip(b"\n")) for stage in STAGES}
             verify(root, raw, day, response, stored)
@@ -463,13 +489,16 @@ def recover(root, raw, day, key, response):
             )
             _check(root / SLOT, rows)
 
-            return dict(status="synthetic_verified", receipt=rows["after_receipt"])
+            return dict(
+                status="response_verified" if real else "synthetic_verified",
+                receipt=rows["after_receipt"],
+            )
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         return dict(status="unknown", frozen_fen=100)
 
 
 def verify(root, raw, day, response, rows):
-    """Independent fixed-fixture evidence review. Caller holds the read lock."""
+    """Independent evidence review. Caller holds the read lock."""
     from hashlib import sha256
 
     from molt.bounded_run import verify as sorted_answer
@@ -528,7 +557,13 @@ def verify(root, raw, day, response, rows):
     )
     _require(rows["after_provider_attempt"]["attempt_limit"] == 1)
     _require(rows["after_provider_attempt"]["grant"] == final["receipt"]["dispatch"])
-    _require(digest(response) == FIXTURE == rows["after_response"]["response_hash"])
+    real = plan["transport"] == "real-explicit"
+    if real:
+        _require(plan == proposal(root, raw, day) and response == stored_response(root))
+        _require(completion(response) == from_sse(to_sse(response)))
+    else:
+        _require(plan["transport"] == "synthetic-only" and digest(response) == FIXTURE)
+    _require(digest(response) == rows["after_response"]["response_hash"])
     result = final["receipt"]["result"]
     parsed = decode(response)
     usage = parsed["usage"]
@@ -538,7 +573,7 @@ def verify(root, raw, day, response, rows):
     )
     answer = parsed["choices"][0]["message"]["content"].encode()
     _require(sorted_answer(INPUT, answer) and result["content_hash"] == digest(answer))
-    _require(result["usage"] == usage and result["response_hash"] == FIXTURE)
+    _require(result["usage"] == usage and result["response_hash"] == digest(response))
     _require(
         result["usage_source"] == "provider_self_report"
         and result["provider_model"] == parsed["model"]
@@ -560,11 +595,12 @@ def verify(root, raw, day, response, rows):
     _require(receipt["consumption"] == line_digest(report["consumption"]))
     _require(receipt["terminal"] == line_digest(report["events"][-1]))
     _require(result["intent"] == line_digest(report["intent"]))
-    _require(rows["after_response"]["synthetic_attempts"] == 1)
+    _require(rows["after_response"]["attempts" if real else "synthetic_attempts"] == 1)
     _require(result["attempts"] == 1 and result["reserved_fen"] == 100)
-    _require(receipt["real_cost"] == 0 and final["cost"] == "unknown")
+    _require(receipt["real_cost"] == ("unknown" if real else 0) and final["cost"] == "unknown")
     _require(
-        final["receipt"]["approval"] == identity and final["receipt"]["provenance"] == "synthetic"
+        final["receipt"]["approval"] == identity
+        and final["receipt"]["provenance"] == ("provider_self_report" if real else "synthetic")
     )
     return True
 
