@@ -1,13 +1,31 @@
-"""One fixed synthetic slot per trusted experiment root. No transport."""
+"""Synthetic, single-use OpenCode dispatch in a fresh experiment root."""
 
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
+from molt import authorization_gate, consumption, permissions
 from molt.bounded_run import INPUT, _encode, _file, _private, _require, _sync_directory, snapshot
-from molt.bounded_wire import MODEL, TASK, completion, normalize
+from molt.bounded_wire import MODEL, TASK, completion, decode, from_sse, normalize, to_sse
 from molt.core.hash import sha256_bytes, tree_hash_from_files
-from molt.offline_actions import _create, _locked_directory
-from molt.permissions import _same_actor
+from molt.offline_actions import (
+    _authorization,
+    _create,
+    _locked_directory,
+    _receipt,
+    descriptor_inputs,
+)
+from molt.permissions import (
+    ApprovalStore,
+    _same_actor,
+    compute_execution_object_digest,
+    policy_digest,
+)
+from molt.run_binding import RunBindingStore
+from molt.run_descriptor import ExecutionDescriptorStore
+from molt.run_intent import derive_dispatch_request_id
+from molt.session_run import SessionRunBindingStore, line_digest
+from molt.session_state import SessionStore
 
 SLOT = "p2-4.synthetic.model.invoke"
 STAGES = (
@@ -25,7 +43,7 @@ STAGES = (
 FIXTURE = "0f950386383a3235c7ae1cbc5475a593a33f9256dfd7c64aafe66c6fc4aabd7b"
 
 
-def proposal(root: Path, raw, day):
+def prepare(root: Path, raw, day):
     _private(root)
     snapshot(root / "snapshot")
     _, wire = normalize(raw, day)
@@ -41,11 +59,154 @@ def proposal(root: Path, raw, day):
         attempts=1,
         retries=0,
         actor="harness",
+        provenance="synthetic",
+        valid_day=day.isoformat(),
+        response_transform="completion -> SSE v1",
+        ttl_seconds=3600,
         fixture_hash=FIXTURE,
+        input_hash=sha256_bytes(INPUT),
+        input_bytes=len(INPUT),
+        rules_hash=policy_digest(RULES),
     )
 
 
-def _journal(approval, response):
+proposal = prepare
+
+RULES = [
+    dict(
+        id="read-input",
+        action="fs.read",
+        resource="workspace:input.json",
+        effect="ask",
+        scope="project",
+        order=1,
+    )
+]
+
+
+def _binding(root, approval):
+    workspace = root / SLOT / "state"
+    material = _encode(approval)
+    scope = "sha256:" + sha256_bytes(material)
+    snapshot_id = "sha256:" + approval["proposal"]["snapshot_hash"]
+    run_id = "run-" + scope[7:23]
+    approval_id = "apr-" + str(uuid.UUID(scope[7:39], version=4))
+    request = dict(
+        subject_id="harness",
+        session_id="sess-" + str(uuid.UUID(scope[-32:], version=4)),
+        checkpoint_id="chk-" + str(uuid.UUID(scope[15:47], version=4)),
+        run_id=run_id,
+        action="fs.read",
+        resources=["workspace:input.json"],
+        run_ref=None,
+        approval_id=approval_id,
+        rules=RULES,
+        snapshot_material=dict(
+            snapshot=snapshot_id, content_digest=snapshot_id, snapshot_committed=True
+        ),
+    )
+    return workspace, scope, request
+
+
+def _initialize(root, approval):
+    workspace, scope, request = _binding(root, approval)
+    workspace.mkdir(mode=0o700)
+    _sync_directory(workspace.parent)
+    session_id = request["session_id"]
+    checkpoint_id = request["checkpoint_id"]
+    run_id = request["run_id"]
+    approval_id = request["approval_id"]
+    material = _encode(approval)
+    snapshot_id = content = request["snapshot_material"]["snapshot"]
+    issued = datetime.now(UTC)
+    sessions = SessionStore(workspace, provenance="synthetic")
+    sessions.create_session(session_id)
+    sessions.create_checkpoint(
+        session_id,
+        checkpoint_id,
+        workspace_snapshot=snapshot_id,
+    )
+    binding = RunBindingStore(
+        workspace,
+        scope=scope,
+        provenance="synthetic",
+    ).bind(run_id, snapshot=snapshot_id, generation=1, content_digest=content)
+    descriptor = ExecutionDescriptorStore(
+        workspace,
+        scope=scope,
+        provenance="synthetic",
+    ).register(run_id, **descriptor_inputs(material))
+    SessionRunBindingStore(workspace, scope, "synthetic").bind(
+        session_id,
+        checkpoint_id,
+        run_id,
+    )
+    policy = policy_digest(RULES)
+    request_body = {
+        "subject_id": "harness",
+        "session_id": session_id,
+        "action": "fs.read",
+        "resources": ["workspace:input.json"],
+        "run_ref": None,
+    }
+    evaluation = permissions.evaluate(request_body, RULES)
+    request_digest = permissions._make_request_digest(
+        {
+            **request_body,
+            "policy_digest": policy,
+        }
+    )
+    execution_object = compute_execution_object_digest(
+        scope=scope,
+        subject_id="harness",
+        session_id=session_id,
+        checkpoint_id=checkpoint_id,
+        run_id=run_id,
+        snapshot=snapshot_id,
+        content_digest=content,
+        binding_record_digest=line_digest(binding),
+        descriptor_record_digest=line_digest(descriptor),
+        action="fs.read",
+        resources=["workspace:input.json"],
+        run_ref=None,
+        request_digest=request_digest,
+        policy_digest=policy,
+    )
+    store = ApprovalStore(workspace)
+    store.request(
+        approval_id,
+        subject_id="harness",
+        session_id=session_id,
+        action="fs.read",
+        resources=["workspace:input.json"],
+        evaluation=evaluation,
+        policy_digest=policy,
+        execution_object_digest=execution_object,
+        run_ref=None,
+        ttl_seconds=approval["proposal"]["ttl_seconds"],
+        now=issued,
+    )
+
+    store.decide(
+        approval_id, approver_id="reviewer", decision="approve", policy_digest=policy, now=issued
+    )
+    consumption.initialize_consumption_ledger(workspace, now=issued)
+
+
+def _state_hash(ws):
+    """Bind the dedicated stores, including session and descriptor sidecars."""
+    entries = {}
+    for path in ws.rglob("*"):
+        _require(not path.is_symlink())
+        if path.is_dir():
+            continue
+        raw = _file(path, 1024 * 1024)
+        _require(len(raw) <= 1024 * 1024)
+        entries[str(path.relative_to(ws))] = sha256_bytes(raw)
+    return sha256_bytes(_encode(entries))
+
+
+def _journal(approval, response, receipt=None):
     identity = sha256_bytes(_encode(approval))
     anchor = identity
     for stage in STAGES:
@@ -55,14 +216,16 @@ def _journal(approval, response):
         if stage == "reserved":
             row["reserved_fen"] = 100
         if stage == "after_provider_attempt":
-            row["synthetic_attempts"] = 1
+            row["attempt_limit"] = 1
         if stage == "after_response":
+            row["synthetic_attempts"] = 1
             row["response_hash"] = sha256_bytes(response)
         if stage == "after_verify":
             _, row["verification"] = completion(response)
         if stage == "after_terminal":
             row["status"] = "synthetic_verified"
         if stage == "after_receipt":
+            row["receipt"] = receipt
             row.update(retained_fen=100, cost="unknown", retries=0)
         anchor = sha256_bytes(_encode(row))
         yield stage, row
@@ -77,7 +240,7 @@ def _approval(root, raw, day, key):
     _private(slot)
     _require(type(key) is str and uuid.UUID(key).hex == key)
     return dict(
-        proposal=proposal(root, raw, day),
+        proposal=prepare(root, raw, day),
         approval_hash=sha256_bytes(key.encode()),
         reviewer="reviewer",
         decision="approve",
@@ -86,7 +249,7 @@ def _approval(root, raw, day, key):
 
 def approve(root, raw, day, *, reviewer, decision, reviewed, crash=None):
     _require(crash in (None, "approved"))
-    obj = proposal(root, raw, day)
+    obj = prepare(root, raw, day)
     _require(
         reviewer == "reviewer" and not _same_actor(reviewer, obj["actor"]) and decision == "approve"
     )
@@ -98,32 +261,129 @@ def approve(root, raw, day, *, reviewer, decision, reviewed, crash=None):
         key = uuid.uuid4().hex
         approval = _approval(root, raw, day, key)
         _create(slot / "approved", next(_journal(approval, None))[1])
+        _initialize(root, approval)
+        _create(slot / "state" / "ready", approval["proposal"])
         if crash == "approved":
             raise InterruptedError
         return key
 
 
 def _check(slot, rows):
-    _require(set(slot.iterdir()) == {slot / name for name in rows})
+    _require(set(slot.iterdir()) == {slot / "state", *(slot / name for name in rows)})
     for stage, row in rows.items():
         _require(_read(slot, stage) == _encode(row) + b"\n")
 
 
-def dispatch(root, raw, day, key, response, *, crash=None):
+def _object(root, approval):
+    ws, scope, req = _binding(root, approval)
+    _private(ws)
+    run = req["run_id"]
+    desc = ExecutionDescriptorStore(ws, scope=scope).get(run)
+    _require(isinstance(desc, dict))
+    _require(all(desc[k] == v for k, v in descriptor_inputs(_encode(approval)).items()))
+    link = SessionRunBindingStore(ws, scope).get(run)
+    file = ApprovalStore(ws).get(req["approval_id"])
+    _require(type(link) is dict and type(file) is dict)
+    _require(file["approver_id"] == "reviewer" and file["status"] == "approved")
+    return dict(
+        run=run,
+        scope=scope,
+        dispatch=derive_dispatch_request_id(scope, run),
+        file_approval=req["approval_id"],
+        execution_object_digest=file["execution_object_digest"],
+        session_binding=line_digest(link),
+        action=SLOT,
+        expires=file["expires_at"],
+    )
+
+
+def _finish(ws, obj, approval, response):
+    _private(ws / "claimed")
+    _require(_file(ws / "ready", 8192, private=True) == _encode(approval["proposal"]) + b"\n")
+    report = _authorization(ws, obj)
+    _require(report["status"] == "terminal")
+    _, meta = completion(response)
+    return _receipt(
+        obj,
+        sha256_bytes(_encode(approval)),
+        meta
+        | dict(
+            state_hash=_state_hash(ws),
+            reviewer=approval["reviewer"],
+            subject=approval["proposal"]["actor"],
+            file_approval=obj["file_approval"],
+            expiry=obj["expires"],
+            proposal=approval["proposal"],
+            sorted_verified=True,
+            sse_hash=sha256_bytes(to_sse(response)),
+            response_hash=sha256_bytes(response),
+            intent=line_digest(report["intent"]),
+            reserved_fen=100,
+            attempts=1,
+        ),
+        report,
+    )
+
+
+def dispatch(root, raw, day, key, response, *, crash=None, mock=None):
+    """Use the pinned response in memory or fetch it once from the local mock."""
     _private(root)
     with _locked_directory(root):
         approval = _approval(root, raw, day, key)
         slot = root / SLOT
-        _require(crash is None or crash in STAGES[1:])
+        _require(crash is None or crash in STAGES[1:] or crash == "before_provider_attempt")
         _require(type(response) is bytes and sha256_bytes(response) == FIXTURE)
+        ws, _, req = _binding(root, approval)
         rows = {}
-        for stage, row in _journal(approval, response):
+        auth = None
+        receipt = None
+        for stage in STAGES:
             if stage != "approved":
                 _check(slot, rows)
+            if stage == "reserved":
+                ready = ws / "ready"
+                _require(_file(ready, 8192, private=True) == _encode(approval["proposal"]) + b"\n")
+                obj = _object(root, approval)
+                result = authorization_gate.evaluate(req, workspace=ws, now=datetime.now(UTC))
+                _require(
+                    result["allowed"]
+                    and result["execution_object_digest"] == obj["execution_object_digest"]
+                )
+                (ws / "claimed").mkdir(mode=0o700)
+                _sync_directory(ws)
+            if stage == "after_intent":
+                auth = consumption.AuthorizationCoordinator(ws).authorize_and_begin(
+                    req, now=lambda: datetime.now(UTC), _interrupt_at=crash
+                )
+                auth.claim_execution()
+                _require(auth.execution_object_digest == obj["execution_object_digest"])
+            if stage == "after_response":
+                _require(_authorization(ws, obj)["status"] == "possibly_sent_unknown")
+                _require(datetime.now(UTC) < datetime.fromisoformat(obj["expires"]))
+                _require(
+                    _approval(root, raw, day, key) == approval and _object(root, approval) == obj
+                )
+                if crash == "before_provider_attempt":
+                    raise InterruptedError
+                if mock is not None:
+                    from molt.bounded_mock import LocalProvider
+
+                    _require(type(mock) is LocalProvider)
+                    response = LocalProvider.send(mock, normalize(raw, day)[0])
+                if crash == "after_provider_attempt":
+                    raise InterruptedError
+            if stage == "after_verify":
+                _require(completion(response) == from_sse(to_sse(response)))
+                _require(sha256_bytes(response) == FIXTURE)
+            if stage == "after_terminal":
+                auth.record_terminal("completed")
+                receipt = _finish(ws, obj, approval, response)
+            row = next(row for name, row in _journal(approval, response, receipt) if name == stage)
+            if stage != "approved":
                 _create(slot / stage, row)
             rows[stage] = row
             _check(slot, rows)
-            if crash == stage:
+            if crash == stage and stage != "after_provider_attempt":
                 raise InterruptedError
         return rows["after_receipt"]
 
@@ -134,8 +394,116 @@ def recover(root, raw, day, key, response):
         with _locked_directory(root, shared=True):
             approval = _approval(root, raw, day, key)
             _require(type(response) is bytes and sha256_bytes(response) == FIXTURE)
-            rows = dict(_journal(approval, response))
+            ws, _, _ = _binding(root, approval)
+            stored = {stage: decode(_read(root / SLOT, stage).rstrip(b"\n")) for stage in STAGES}
+            verify(root, raw, day, response, stored)
+            rows = dict(
+                _journal(
+                    approval, response, _finish(ws, _object(root, approval), approval, response)
+                )
+            )
             _check(root / SLOT, rows)
+
             return dict(status="synthetic_verified", receipt=rows["after_receipt"])
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         return dict(status="unknown", frozen_fen=100)
+
+
+def verify(root, raw, day, response, rows):
+    """Independent fixed-fixture evidence review. Caller holds the read lock."""
+    from hashlib import sha256
+
+    from molt.bounded_run import verify as sorted_answer
+
+    def digest(data):
+        return sha256(data).hexdigest()
+
+    decision = rows["approved"]["approval"]
+    plan = decision["proposal"]
+    _require(decision["reviewer"] == "reviewer" and decision["decision"] == "approve")
+    _require(
+        plan["root_hash"] == digest(bytes(root))
+        and plan["snapshot_hash"] == tree_hash_from_files({"input.json": digest(INPUT)})
+    )
+    _require(
+        plan["actor"] == "harness" and plan["action"] == SLOT and plan["provenance"] == "synthetic"
+    )
+    _require(
+        plan["task_hash"] == digest(TASK.encode())
+        and plan["fen"] == 100
+        and plan["attempts"] == 1
+        and plan["retries"] == 0
+    )
+    _require(plan["input_hash"] == digest(INPUT) and len(INPUT) == plan["input_bytes"] <= 1024)
+    obj = decode(raw)
+    _require(obj.pop("stream") is True and obj.pop("stream_options") == {"include_usage": True})
+    _require(len(obj["messages"]) == 2 and obj["messages"][1] == dict(role="user", content=TASK))
+    _require(
+        obj["model"] == MODEL
+        and obj["max_tokens"] == 128
+        and obj["thinking"] == {"type": "disabled"}
+    )
+    upstream = _encode(obj | dict(stream=False))
+    wire = plan["wire"]
+    _require(
+        wire["day"] == day.isoformat()
+        and wire["opencode_sha256"] == digest(raw)
+        and wire["provider_sha256"] == digest(upstream)
+    )
+    _require(
+        len(raw) == wire["opencode_bytes"] <= 4096
+        and len(upstream) == wire["provider_bytes"] <= 4096
+    )
+    identity = previous = digest(_encode(decision))
+    for stage in STAGES:
+        row = rows[stage]
+        _require(
+            row["previous"] == previous
+            and row["consumption_id"] == identity
+            and row["stage"] == stage
+        )
+        previous = digest(_encode(row))
+    final = rows["after_receipt"]
+    _require(
+        rows["reserved"]["reserved_fen"] == final["retained_fen"] == 100 and final["retries"] == 0
+    )
+    _require(rows["after_provider_attempt"]["attempt_limit"] == 1)
+    _require(digest(response) == FIXTURE == rows["after_response"]["response_hash"])
+    result = final["receipt"]["result"]
+    parsed = decode(response)
+    usage = parsed["usage"]
+    _require(
+        usage["prompt_tokens"] + usage["completion_tokens"] == usage["total_tokens"]
+        and usage["completion_tokens"] <= 128
+    )
+    answer = parsed["choices"][0]["message"]["content"].encode()
+    _require(sorted_answer(INPUT, answer) and result["content_hash"] == digest(answer))
+    _require(result["usage"] == usage and result["response_hash"] == FIXTURE)
+    _require(
+        result["usage_source"] == "provider_self_report"
+        and result["provider_model"] == parsed["model"]
+    )
+    _require(result["provider_model_version"] == "unknown" and result["cost"] == "unknown")
+    receipt = final["receipt"]
+    ws, scope, request = _binding(root, decision)
+    _require(result["proposal"] == plan and result["file_approval"] == request["approval_id"])
+    _require(result["subject"] == plan["actor"] and result["reviewer"] == decision["reviewer"])
+    _require(result["sorted_verified"] is True and result["sse_hash"] == digest(to_sse(response)))
+    _private(ws)
+    _require(result["state_hash"] == _state_hash(ws))
+    report = consumption.recover_authorization(ws, request["run_id"], scope=scope)
+    _require(report["ledger_status"] == "intact" and report["terminal_status"] == "completed")
+    _require(report["approval_id"] == request["approval_id"])
+    _require(receipt["execution_object"] == report["execution_object_digest"])
+    _require(receipt["session_binding"] == report["session_binding_record_digest"])
+    _require(receipt["dispatch"] == derive_dispatch_request_id(scope, request["run_id"]))
+    _require(receipt["consumption"] == line_digest(report["consumption"]))
+    _require(receipt["terminal"] == line_digest(report["events"][-1]))
+    _require(result["intent"] == line_digest(report["intent"]))
+    _require(rows["after_response"]["synthetic_attempts"] == 1)
+    _require(result["attempts"] == 1 and result["reserved_fen"] == 100)
+    _require(receipt["real_cost"] == 0 and final["cost"] == "unknown")
+    _require(
+        final["receipt"]["approval"] == identity and final["receipt"]["provenance"] == "synthetic"
+    )
+    return True

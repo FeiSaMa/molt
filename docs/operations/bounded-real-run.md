@@ -112,3 +112,53 @@ limit 字段，不读取 `DEEPSEEK_API_TEST_KEY` 或任何真实凭据。
   无法界定最大暴露金额时保持关闭。价格、计费、隐藏上下文和实际 token 仍待独立核查。
 - [ ] 维护者明确记录两项裁决及单 Run 授权、有效期和退出责任人。真实实现与验收另行授权。
   M4 保持开放，P2-5、M6/M7 不启动。
+
+## P2-4 最终路径离线整合（待评审）
+
+[ADR-0051](../decisions/0051-bounded-execution-path-integration.md) 采用一个合成槽。
+prepare → approve → dispatch → recover → verify 使用同一实验根和原始决定引用。
+旧接线通过记录只覆盖此前的探针。集成脚本的 ThinkPad 正向和故障实跑待回填。
+真实入口关闭，真实版本、费用、供应商接受度、身份真实性、外部出口强制性均待验证。
+
+在 ThinkPad 用已核对的源码副本、空环境、只读依赖，每个模式一次新命名空间。
+将下面的 repo、work、evidence 设为宿主绝对路径，work 为空目录，evidence 在仓库外。
+每次确认目标 JSON 路径尚不存在。复用旧探针的最小配置和临时路径。OpenCode 2.6.7
+必须在 /usr/bin/opencode。宿主负责保留 bwrap 参数、版本摘要、退出码、隔离证据及日志。
+禁止绑定用户 HOME、工作 state、密钥、代理凭据或宿主服务 socket。
+
+```bash
+set -euC
+for mode in normal fixture error500 error429 close invalid_json truncated timeout crash unknown wrong_model missing_usage bad_answer redirect
+do
+  bwrap --die-with-parent --new-session --unshare-user --disable-userns --unshare-pid \
+    --unshare-ipc --unshare-uts --unshare-cgroup --unshare-net --cap-drop ALL \
+    --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+    --ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind "$repo" /repo \
+    --bind "$work" /workspace --dev /dev --proc /proc --tmpfs /tmp --clearenv \
+    --setenv PATH /usr/bin:/bin --setenv PYTHONPATH /repo --setenv HOME /tmp \
+    --setenv PYTHONDONTWRITEBYTECODE 1 --chdir /repo -- \
+    /usr/bin/python3 /repo/scripts/verify_bounded_execution_mock.py "$mode" \
+    >"$evidence/$mode.json" 2>"$evidence/$mode.err"
+done
+```
+
+从匹配源码根离线复核单个导出件，使用隔离解释器与仓库依赖。
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 scripts/verify_bounded_execution_mock.py review < "$evidence/normal.json"`。
+通过要求退出 0 且原始 JSON passed 为 true。review 独立重建当日请求、检查两侧摘要、行链、
+动作决定、协调器摘要、预留、结果和 fixture 用量。未导出的原账本需在可信副本上用 recover 复核。
+本地证据无法认证整个包的来源。缺独立出口观察或证据冲突即停止。
+
+normal 与 fixture 都走相同的固定非流式响应和 SSE 回送，检查 Harness 实际排序与 tokens。
+crash 在协调器发送标记同步后中断，模拟端观察零请求。unknown 在读回响应后中断。
+HTTP 故障、畸形响应、模型偏差、缺 usage、验算失败、未知均要求一次模拟上游观察，
+重试 403、重派拒绝、只读未知与 100 分冻结。故障注入覆盖逻辑中断，进程强退另见
+tests/test_bounded_execution.py。两侧只留摘要和大小。synthetic 证据引用原 fixture 和固定任务。
+OpenCode 自行呈现的 tokens、模拟响应 usage 与真实账单各自保留来源。
+
+### 最终单次授权清单增补（待签署）
+
+- [ ] 固定完整源码、依赖、Harness 制品、隔离参数、模板日期及有效窗口。逐项复核以上模式的退出码、请求接收计数、陷阱计数、不可重放、只读冻结、账本与回执交叉摘要。独立保管证据摘要。
+- [ ] 记录发起者和独立审阅者身份凭据来源、Run、Session、Checkpoint、Snapshot、动作决定摘要、只读文件审批、Intent、消费与唯一派发 ID。核对任务全文摘要、两条消息、字节上限、转换、SSE 规则和答案验算版本。批准对象变更须重新裁决。
+- [ ] 仅本次允许别名漂移的备选草案：维护者限时签署一个别名、一次请求及固定无敏感任务。保留请求和响应模型、时间和指纹，模型版本未知，拒绝偏差及重试。独立评审后才可考虑该例外。
+- [ ] 人民币最大暴露 100 分。前述超支风险选项不满足此上限。须独立证明服务端强制封顶或专用预付账户可扣总额至多 100 分、无透支/共享扣款/自动充值/额外收费。费率及计费上界、唯一出口、短时授权、对账与撤销负责人逐项签署。无法证明上限则继续关闭。真实费用未知时永久保留本次占额，人工只读核账。
+- [ ] 维护者另行授权真实实现、隔离验收与单次执行。M4 开放，P2-5、M6、M7 及 Reflection Shadow 自然运行保持原边界。

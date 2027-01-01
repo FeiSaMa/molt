@@ -1336,7 +1336,7 @@ class AuthorizationCoordinator:
         self.workspace = workspace_path
         self.provenance = provenance
 
-    def authorize_and_begin(self, request, *, now) -> AuthorizedExecution:
+    def authorize_and_begin(self, request, *, now, _interrupt_at=None) -> AuthorizedExecution:
         """Re-verify, persist intent, consume approval, then record send_started.
 
         The exclusive consumption-ledger lock is held across the whole
@@ -1383,6 +1383,8 @@ class AuthorizationCoordinator:
             if not creation.created or creation.handle is None:
                 raise ConsumptionConflict("intent_already_exists", decision)
             _crash_point("after_intent")
+            if _interrupt_at == "after_intent":
+                raise InterruptedError
             tx.verify_current()
             # Post-intent re-verification samples the trusted clock again; the
             # same fresh value is recorded as consumed_at so the audit time
@@ -1407,6 +1409,8 @@ class AuthorizationCoordinator:
                 execution_object_digest=execution_object_digest,
             )
             _crash_point("after_consumed")
+            if _interrupt_at == "after_consumed":
+                raise InterruptedError
             tx.verify_current()
             report = _recover_from_ledger(self.workspace, run_id, scope, tx.state())
             if (report["status"] != RECOVER_CONSUMED_NOT_STARTED
@@ -1430,6 +1434,8 @@ class AuthorizationCoordinator:
                     },
                 ) from exc
             _crash_point("after_send_started")
+            if _interrupt_at == "after_send_started":
+                raise InterruptedError
             return AuthorizedExecution(
                 issuer=_ISSUER,
                 run_id=run_id,
