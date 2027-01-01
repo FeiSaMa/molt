@@ -81,7 +81,9 @@ limit 字段，不读取 `DEEPSEEK_API_TEST_KEY` 或任何真实凭据。
 
 2027-01-01 在 ThinkPad（OpenCode v2.6.7、bubblewrap 0.13.1）实跑 `normal`、`fixture`、
 `error500`、`error429`、`close`、`invalid_json`、`truncated`、`timeout` 八种模式，
-证据 `~/.local/state/molt/work/2027-01-01-p2-4/thinkpad-evidence/opencode-mock-verification.jsonl`：
+证据 `~/.local/state/molt/work/2027-01-01-p2-4/thinkpad-evidence/opencode-mock-verification.jsonl`、
+`environment.txt`（OpenCode/bwrap 版本与各二进制/脚本 SHA-256）、`bwrap-argv.txt`（完整 argv）与
+`modes-index.jsonl`（每模式 wrapper 退出码）：
 
 - `normal` / `fixture`：`count=1`、`blocked=0`、`trap=[]`、`external_interfaces=["lo"]`、
   `external_probe=OSError:101`、`rc=0`、`verified=true`，tokens `input=512/output=12/reasoning=0`；
