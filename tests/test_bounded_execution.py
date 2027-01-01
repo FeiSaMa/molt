@@ -11,6 +11,7 @@ def test_loopback(tmp_path, monkeypatch, mode):
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.setattr(harness, "WORK", work)
+    monkeypatch.setattr(harness, "external_probe", lambda: "OSError:101")
     monkeypatch.setattr(socket, "if_nameindex", lambda: [(1, "lo")])
     original = socket.socket.connect
     addresses = []
@@ -38,7 +39,9 @@ def test_loopback(tmp_path, monkeypatch, mode):
             conn.close()
         assert statuses[1:] == [403] * (len(statuses) - 1)
         return dict(
-            rc=0, verified=statuses[0] == 200, tokens=dict(input=512, output=12, reasoning=0)
+            rc=0 if mode in ("normal", "fixture") else 1,
+            verified=statuses[0] == 200,
+            tokens=dict(input=512, output=12, reasoning=0),
         )
 
     root = tmp_path / "run"

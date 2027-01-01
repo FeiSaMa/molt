@@ -70,7 +70,8 @@ dispatch(root, raw, day, key, response) 只接受固定 completion.json 字节�
 各阶段独占创建并同步。recover 同参数只读核对整个链。仅完整回执为 synthetic_verified，
 包括成功也保留 100 分。丢失 key、缺件、损坏或中断均按 unknown 冻结，禁止重新建根、
 删除记录或续发。根路径由操作者预先固定，假定独占且防回滚，调用者负责保管身份。
-阶段异常注入模拟进程退出，掉电耐久性与恶意同 UID 篡改仍待验证。该模块是 **synthetic 原型**：未接入既有 `authorization_gate`/`consumption`/`run_intent`/`execution_receipt` 或真实派发入口，阶段名只是离线状态机标记，不是实际消费记录；真实路径必须另行接线并验证同一审批/消费/回执身份、真实审阅者、预算扣除与出口审计后才能进入单次授权。
+阶段异常注入模拟进程退出，掉电耐久性与恶意同 UID 篡改仍待验证。
+**历史说明（ADR-0050 原型阶段）**：该原型当时未接入既有机制；**ADR-0051 已将其整合为唯一实验执行路径**：接入 `authorization_gate`、ApprovalStore/Session/Run/Descriptor、`run_intent`、`consumption.AuthorizationCoordinator`（Intent/consumed/send_started/terminal）、受控出口与受保护配置文件；Receipt 采用 `offline_actions` 版本化动作回执格式（`molt.p2-4.synthetic.model.invoke.receipt/1`），尚未映射到 `execution_receipt` 的 `run-state/execution-receipts.jsonl`，真实入口开放前须明确兼容/映射策略。真实人工审阅者认证、真实出口强制与外部锚点仍待验证，真实入口关闭。
 
 ### ThinkPad 实机验证（2027-01-01 已完成）
 
@@ -136,6 +137,8 @@ prepare → approve → dispatch → recover → verify 使用同一实验根和
   所有模式均复算双侧摘要/转换/行链/协调器/费用上限。
 - 真实入口、真实 Provider/凭据/费用仍未授权；上游仅是本地模拟 Provider；审批者为合成角色，
   真实身份认证、真实出口强制性与 Provider 版本/费用/服务端硬预算仍未知。
+  `independent_review=true` 是脚本内独立重算函数 `gate.verify` 的结果；外部独立复核由独立 Critic
+  对导出件运行 `review` 并重算摘要/行链完成。导出件不包含完整协调器账本原文，完整账本只在实验根销毁前复核；真实路径需保留可复核副本或外部锚点。
 
 在 ThinkPad 用已核对的源码副本、空环境、只读依赖，每个模式一次新命名空间。
 将下面的 repo、work、evidence 设为宿主绝对路径，work 为空目录，evidence 在仓库外。

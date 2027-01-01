@@ -1,5 +1,6 @@
 """Synthetic, single-use OpenCode dispatch in a fresh experiment root."""
 
+import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,7 +10,9 @@ from molt.bounded_run import INPUT, _encode, _file, _private, _require, _sync_di
 from molt.bounded_wire import MODEL, TASK, completion, decode, from_sse, normalize, to_sse
 from molt.core.hash import sha256_bytes, tree_hash_from_files
 from molt.offline_actions import (
+    DIRECTORY,
     _authorization,
+    _check_config,
     _create,
     _locked_directory,
     _receipt,
@@ -111,6 +114,15 @@ def _binding(root, approval):
 def _initialize(root, approval):
     workspace, scope, request = _binding(root, approval)
     workspace.mkdir(mode=0o700)
+    material = _encode(approval)
+    config_dir = workspace / DIRECTORY
+    config_dir.mkdir(mode=0o700)
+    config = config_dir / sha256_bytes(material)
+    with config.open("xb", buffering=0) as file:
+        _require(file.write(material) == len(material))
+        os.fchmod(file.fileno(), 0o400)
+        os.fsync(file.fileno())
+    _sync_directory(config_dir)
     _sync_directory(workspace.parent)
     session_id = request["session_id"]
     checkpoint_id = request["checkpoint_id"]
@@ -277,10 +289,12 @@ def _check(slot, rows):
 def _object(root, approval):
     ws, scope, req = _binding(root, approval)
     _private(ws)
+    material = _encode(approval)
+    _check_config(ws / DIRECTORY / sha256_bytes(material), material)
     run = req["run_id"]
     desc = ExecutionDescriptorStore(ws, scope=scope).get(run)
     _require(isinstance(desc, dict))
-    _require(all(desc[k] == v for k, v in descriptor_inputs(_encode(approval)).items()))
+    _require(all(desc[k] == v for k, v in descriptor_inputs(material).items()))
     link = SessionRunBindingStore(ws, scope).get(run)
     file = ApprovalStore(ws).get(req["approval_id"])
     _require(type(link) is dict and type(file) is dict)
@@ -352,9 +366,24 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None):
                 (ws / "claimed").mkdir(mode=0o700)
                 _sync_directory(ws)
             if stage == "after_intent":
-                auth = consumption.AuthorizationCoordinator(ws).authorize_and_begin(
-                    req, now=lambda: datetime.now(UTC), _interrupt_at=crash
-                )
+                restore = None
+                if crash in ("after_intent", "after_consumed", "after_send_started"):
+                    original = consumption._crash_point
+
+                    def interrupt(point, target=crash, inner=original):
+                        if point == target:
+                            raise InterruptedError
+                        inner(point)
+
+                    consumption._crash_point = interrupt
+                    restore = original
+                try:
+                    auth = consumption.AuthorizationCoordinator(ws).authorize_and_begin(
+                        req, now=lambda: datetime.now(UTC)
+                    )
+                finally:
+                    if restore is not None:
+                        consumption._crash_point = restore
                 auth.claim_execution()
                 _require(auth.execution_object_digest == obj["execution_object_digest"])
             if stage == "after_response":

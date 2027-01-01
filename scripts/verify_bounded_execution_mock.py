@@ -47,12 +47,25 @@ def expected(day):
 
 
 def isolated():
-    _require({name for _, name in socket.if_nameindex()} == {"lo"})
+    interfaces = [name for _, name in socket.if_nameindex()]
+    _require(set(interfaces) == {"lo"})
     _require(WORK.resolve() == WORK and not any(WORK.iterdir()))
+    return interfaces
+
+
+def external_probe():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.5)
+            sock.connect(("192.0.2.1", 443))
+        return "connected"
+    except OSError as exc:
+        return f"{type(exc).__name__}:{exc.errno}"
 
 
 def run(mode, root, exercise):
-    isolated()
+    interfaces = isolated()
+    external = external_probe()
     day = date.today()
     raw = expected(day)
     body, wire = normalize(raw, day)
@@ -64,6 +77,8 @@ def run(mode, root, exercise):
     report = dict(
         mode=mode,
         provenance="synthetic",
+        external_interfaces=interfaces,
+        external_probe=external,
         proposal=plan,
         requests=0,
         blocked=0,
@@ -194,8 +209,9 @@ def run(mode, root, exercise):
             recovered["status"] == "synthetic_verified"
             if successful
             else recovered == dict(status="unknown", frozen_fen=100),
-            report["requests"] == 1 if successful else report["blocked"] >= 1,
-            report["rc"] == 0 if successful else True,
+            report["requests"] == 1 if successful else report["requests"] == 2,
+            report["blocked"] == (0 if successful else 1),
+            report["rc"] == (0 if successful else 1),
         )
     )
     report["passed"] = report["passed"] and review_export(report)
@@ -206,6 +222,8 @@ def review_export(report):
     """Check exported public evidence after the disposable stores are gone."""
     mode = report["mode"]
     _require(mode in MODES and report["provenance"] == "synthetic")
+    _require(report.get("external_interfaces") == ["lo"])
+    _require(str(report.get("external_probe", "")).startswith("OSError:"))
     plan = report["proposal"]
     day = date.fromisoformat(plan["valid_day"])
     body, wire = normalize(expected(day), day)
@@ -249,8 +267,27 @@ def review_export(report):
         _require(
             not report["verified"] and report["recovery"] == dict(status="unknown", frozen_fen=100)
         )
-        _require(report["blocked"] >= 1 and "after_terminal" not in rows)
-        _require("failure" in report and report["rc"] != "timeout")
+        _require(
+            report["requests"] == 2
+            and report["blocked"] == 1
+            and report["rc"] == 1
+            and "after_terminal" not in rows
+        )
+        failure_types = {
+            "error500": "ValueError",
+            "error429": "ValueError",
+            "close": "RemoteDisconnected",
+            "invalid_json": "JSONDecodeError",
+            "truncated": "IncompleteRead",
+            "timeout": "TimeoutError",
+            "crash": "InterruptedError",
+            "unknown": "InterruptedError",
+            "wrong_model": "ValueError",
+            "missing_usage": "ValueError",
+            "bad_answer": "ValueError",
+            "redirect": "ValueError",
+        }
+        _require(report.get("failure") == failure_types[mode])
         index = "after_provider_attempt"
         if mode == "crash":
             index = "reserved"
