@@ -123,8 +123,9 @@ prepare → approve → dispatch → recover → verify 使用同一实验根和
 2027-01-01 在 ThinkPad（OpenCode v2.6.7、bwrap 0.13.1，`--unshare-net` 仅 `lo`、空 `/workspace`、
 清空环境、只读源码/依赖）用 `scripts/verify_bounded_execution_mock.py` 实跑 14 模式，
 证据 `~/.local/state/molt/work/2027-01-01-p2-4/thinkpad-evidence/bounded-execution-verification.jsonl`、
-`bounded-execution-index.jsonl`（全部 wrapper rc=0）、`environment-integration.txt` 与
-`bounded-execution-bwrap-argv.txt`：
+`bounded-execution-index.jsonl`（全部 wrapper rc=0）、`environment-integration.txt`（含 `consumption.py`、
+脚本与源码树摘要，绑定最终修复提交）、`bounded-execution-bwrap-argv.txt`；全部 14 模式均记录
+`external_interfaces=["lo"]` 与 `external_probe=OSError:101`：
 
 - `normal` / `fixture`：`passed=true`、实际 OpenCode 请求 1 次、`blocked=0`、`trap=0`、
   上游 Provider 接收 1 次、OpenCode 输出验证通过、`independent_review=true`、
