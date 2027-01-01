@@ -404,10 +404,39 @@ def test_credential_stat_forms():
         return SimpleNamespace(st_mode=stat.S_IFREG | mode, st_uid=uid, st_nlink=1)
 
     assert transport.credential_stat_ok(info(0, 0o400), 1000)
+    assert transport.credential_stat_ok(info(0, 0o440), 1000)
     assert transport.credential_stat_ok(info(1000, 0o600), 1000)
     assert transport.credential_stat_ok(info(1000, 0o400), 1000)
     assert not transport.credential_stat_ok(info(0, 0o600), 1000)
+    assert not transport.credential_stat_ok(info(0, 0o444), 1000)
     assert not transport.credential_stat_ok(info(2000, 0o400), 1000)
+    directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o550, st_uid=0)
+    assert transport.credential_dir_ok(directory, 1000)
+    assert not transport.credential_dir_ok(SimpleNamespace(st_mode=stat.S_IFDIR | 0o770, st_uid=0), 1000)
+
+
+def test_credential_systemd_acl_end_to_end(tmp_path, monkeypatch):
+    import os as real_os
+    import stat
+    from types import SimpleNamespace
+
+    (tmp_path / "provider").write_bytes(SECRET)
+    (tmp_path / "provider").chmod(0o400)
+    proxy = SimpleNamespace(
+        getuid=real_os.getuid,
+        path=real_os.path,
+        open=real_os.open,
+        fdopen=real_os.fdopen,
+        O_NOFOLLOW=real_os.O_NOFOLLOW,
+        O_NONBLOCK=real_os.O_NONBLOCK,
+        O_RDONLY=real_os.O_RDONLY,
+        stat=lambda path: SimpleNamespace(st_mode=stat.S_IFDIR | 0o550, st_uid=0),
+        fstat=lambda fd: SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o440, st_uid=0, st_nlink=1
+        ),
+    )
+    monkeypatch.setattr(transport, "os", proxy)
+    assert transport.credential(str(tmp_path)) == SECRET
 
 
 def test_bad_credential_before_connect(link):

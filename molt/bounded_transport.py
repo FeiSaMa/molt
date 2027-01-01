@@ -188,18 +188,23 @@ def _read_json(source):
 
 
 def credential_stat_ok(info, uid):
-    """Accept systemd LoadCredential root-owned 0400+ACL or service-owned file."""
+    """Accept systemd LoadCredential ACL form (root 0440/0400) or service-owned file."""
     if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
         return False
     if info.st_uid == uid:
         return stat.S_IMODE(info.st_mode) in (0o400, 0o600)
-    return info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o400
+    # systemd writes root-owned 0400 and applies ACL_READ (mode 0440 on ACL fs).
+    return info.st_uid == 0 and stat.S_IMODE(info.st_mode) in (0o400, 0o440)
+
+
+def credential_dir_ok(info, uid):
+    return info.st_uid in (0, uid) and info.st_mode & 0o022 == 0
 
 
 def credential(directory):
     _require(directory.startswith("/") and os.path.realpath(directory) == directory)
     info = os.stat(directory)
-    _require(info.st_uid in (0, os.getuid()) and info.st_mode & 0o077 == 0)
+    _require(credential_dir_ok(info, os.getuid()))
     with os.fdopen(
         os.open(os.path.join(directory, "provider"), os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY),
         "rb",
