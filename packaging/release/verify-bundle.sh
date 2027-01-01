@@ -31,27 +31,24 @@ uv run --no-project --python 3.12.13 python - "$bundle" "$sdist" "$repo_root" <<
 import pathlib
 import sys
 import tarfile
+import tomllib
 import zipfile
 
 bundle = pathlib.Path(sys.argv[1])
+source = pathlib.Path(sys.argv[3])
 license_text = (bundle / "LICENSE").read_bytes()
 assert license_text.startswith(b"MIT License\n")
 for name in ("molt", "attic", "bench", "shells", "scenarios", "schemas", "tests"):
     assert not (bundle / "share/molt" / name).exists(), name
+# Derive the expected runtime from the source tree and the single build
+# exclusion list in pyproject.toml.  Keeping a second handwritten module list
+# here caused repeated omissions whenever a new runtime module was added.
+build = tomllib.loads((source / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
+excluded = {item.lstrip("/") for item in build["exclude"]}
 runtime = {
-    "molt/__init__.py", "molt/__main__.py", "molt/authorization_gate.py",
-    "molt/cli.py", "molt/consumption.py", "molt/execution_receipt.py",
-    "molt/bounded_run.py", "molt/isolated_executor.py", "molt/kernel_client.py", "molt/offline_actions.py", "molt/os_sandbox.py",
-    "molt/opencode_wiring.py",
-    "molt/project_advise.py", "molt/project_cli.py", "molt/project_state.py",
-    "molt/run_binding.py", "molt/run_descriptor.py", "molt/run_integration.py",
-    "molt/permissions.py", "molt/run_intent.py", "molt/run_reference.py",
-    "molt/session_fork.py", "molt/session_run.py", "molt/session_state.py",
-    "molt/version_cli.py", "molt/version_files.py",
-    "molt/version_workers.py", "molt/versioning.py", "molt/core/__init__.py",
-    "molt/core/errors.py", "molt/core/fsutil.py", "molt/core/hash.py",
-    "molt/core/write_policy.py",
-}
+    path.relative_to(source).as_posix()
+    for path in (source / "molt").rglob("*.py")
+} - excluded
 wheels = list((bundle / "wheels").glob("molt-*.whl"))
 assert len(wheels) == 1, wheels
 with zipfile.ZipFile(wheels[0]) as wheel:
@@ -60,7 +57,6 @@ with zipfile.ZipFile(wheels[0]) as wheel:
     assert wheel.read(wheel_licenses[0]) == license_text
     names = {name for name in wheel.namelist() if ".dist-info/" not in name}
     assert names == runtime, (names - runtime, runtime - names)
-    source = pathlib.Path(sys.argv[3])
     for name in runtime:
         assert wheel.read(name) == (source / name).read_bytes(), name
 with tarfile.open(sys.argv[2], "r:gz") as archive:
