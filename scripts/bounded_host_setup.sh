@@ -26,7 +26,7 @@ state=/var/lib/molt-egress
 vault=/var/lib/molt-custody
 unit=/etc/systemd/system/molt-egress.service
 if "$apply"; then
-    for item in "$code" "$state" "$vault" /etc/molt-egress "$unit" /run/molt-egress; do
+    for item in /etc/systemd/system/molt-production.service /var/lib/molt-production "$code" "$state" "$vault" /etc/molt-egress "$unit" /run/molt-egress; do
         [[ ! -e $item && ! -L $item ]] || exit 1
     done
     if getent passwd molt-egress || getent group molt-egress; then exit 1; fi

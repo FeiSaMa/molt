@@ -188,7 +188,7 @@ normal/fixture 为 1 次实际 OpenCode 请求、0 重试放行、1 次上游模
 恢复 unknown + 100 分冻结。14 份保管清单已导出并用宿主独立摘要在本地运行
 `scripts.bounded_review` 全部通过（review_rc=0）；环境/脚本/模块/源码树摘要与代码提交绑定记录在
 `thinkpad-evidence/environment-transport.txt`，逐模式清单在 `thinkpad-evidence/transport-custody/`。
-清单中的 `model_observation` 当前为合成/导出时钟占位；真实实现必须记录实际观察 UTC，并分别保存响应自报与宿主/出口独立观察。
+清单中的 `model_observation.observed_at` 为导出时钟占位（真实路径标记 `export_clock_UTC`），不是响应接收时间；真实路径的实际响应接收 UTC、实际模型标识/指纹与 usage 由操作者在执行中观察记录并纳入执行后验收，清单仅保留自报与摘要。响应原文例外：仅固定 `integer-sort/v1` 任务完整响应以 JSON 编码 hex 保存在服务私有 `run/response`（0600，30 天复审，不进入导出清单）；保管人 `collect` 只领取摘要清单，独立复算由 root/出口 UID 在私有根读取执行。
 真实 Provider/凭据/费用、真实人工身份、真实出口强制与外部锚点仍未验证；真实入口关闭。
 最新 `bounded_transport.py` 代码已在 ThinkPad 以同一 bwrap + 真实 OpenCode + 本地模拟 Provider
 复跑 14 模式全部 `passed=true`，14 份保管清单本地独立复核 `review_rc=0`；只读 preflight
@@ -206,6 +206,8 @@ PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I -B scripts/bounded_host_preflight.
 JSON 的 offline_missing 为空时返回 0，缺工具、包版本或目录条件返回 1。附加 `--real` 恒返回 2。只查系统路径、pacman 本地归属版本、可执行文件摘要、本机 UID、systemd 用户状态、代理变量名存在性、本机 443 监听和防火墙工具。凭据字段固定为引用。工具存在、包版本与监听观察无法证明 sudo 权限、二进制真实性、规则生效或远端可达。另核对可信摘要与版本，按上文复验隔离。真实保管目录由独立保管人核查。
 
 当前 HTTPS 限制见 ADR-0053 补充。固定捕获请求 1829 B → 非流式 1790 B → 经校验 SSE。非流式样例含 logprobs:null 与 cached_tokens，实际响应自报若超出固定模型、字段或用量范围则冻结。未验证在线 TLS、实际价格、密钥及服务端返回。
+
+**生产路径边界**：完整响应持久化仅适用于已批准的固定 `integer-sort/v1` 合成任务，写入服务私有 `run/response`（hex，0600，受保护本地私有目录，30 天后复审，不进入导出清单/日志/仓库）；不得扩展到其他任务、模型或输入。程序门禁强制审批创建后 3600 秒 TTL 与固定日期；单次签令 UTC 窗口是操作授权范围且必须落在 TTL 内，不解析人工 UTC 字符串；需精确窗口下界/自定义时长另行审批实现。
 
 ### 宿主 mock 验收
 

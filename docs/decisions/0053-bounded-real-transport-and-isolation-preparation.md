@@ -2,14 +2,26 @@
 
 状态 **Accepted / P2-4 offline engineering preparation CLOSED（offline only, 2027-01-01）**；真实调用另行单次授权，真实入口关闭。历史依据 [ADR-0052](0052-bounded-transport-offline-preparation.md) 两项裁决及请求、响应变换；收口与剩余差距见[P2-4 离线收口记录](../recovery/p2-4-offline-closure-2027-01-01.md)。
 
-仅在受信 Python 进程显式构造 DeepSeekTransport，注入单连接工厂和短期凭据回调。仓库仅测试双替身，无生产工厂、密钥读取器或开关。ControlledEgress 在原 gate 唯一尝试点复核，实例一次性，失败留原键核查；`DeepSeekTransport` 额外要求提案 `transport="real-explicit"`，当前 `bounded_gate.prepare` 只产生 `synthetic-only`，因此 synthetic 审批无法触发真实 connector（测试覆盖）。进程内私有方法依赖代码完整性，不能交给 Harness 调用。继续绑定 synthetic-only 与固定响应摘要，禁止用此审批发真实流量。
+收口时仅在受信 Python 进程显式构造 DeepSeekTransport，注入单连接工厂和短期凭据回调。当时仅测试双替身。ControlledEgress 在原 gate 唯一尝试点复核，实例一次性，失败留原键核查；`DeepSeekTransport` 额外要求提案 `transport="real-explicit"`，当时 `bounded_gate.prepare` 只产生 `synthetic-only`，因此 synthetic 审批无法触发真实 connector（测试覆盖）。进程内私有方法依赖代码完整性，不能交给 Harness 调用。继续绑定 synthetic-only 与固定响应摘要，禁止用此审批发真实流量。
 
 2027-01-01 后续裁决：身份隔离选 A、接受短期凭据/受保护注入、证据 30 天后复审；真实执行暂不授权，真实入口关闭。
 
-选择 [宿主方案 A](../operations/bounded-budget-identity-plan.md)。未来连接器须在宿主验证解析结果和路由、限制单地址和总时限，服务须独立认证、验证批准对象并独占 gate。须完成独立网络与证据验收、真实回执绑定及另行授权后才可接线。回滚停用适配器，恢复 71a5d09 对应副本，保留原记录与复核版本。M4 开放。
+选择 [宿主方案 A](../operations/bounded-budget-identity-plan.md)。未来连接器须在宿主验证解析结果和路由、限制单地址和总时限，服务须独立认证、验证批准对象并独占 gate。启动前须验证独立网络、证据验收手段与动态回执机制，并另获单次授权。回滚停用适配器，恢复 71a5d09 对应副本，保留原记录与复核版本。M4 开放。
 
 ## P2-4 集中收尾补充（已合并 #199，离线验收通过）
 
 维护者将 ¥1 界定为单次实验预算。共享账户暴露另按[风险方案](../operations/bounded-budget-identity-plan.md)单独裁决，取代旧账户前置建议。独立 UID 审批与撤销经本地 socket 进入原 gate。服务根只由出口用户操作，保管人领取摘要。单根跨重启沿用同一日期与键，跨重启拒绝已观察的重放，预留、Intent、消费、派发与回执仍由 gate 管理。服务默认拒绝派发，仅 --mock 可进回环。真实入口关闭。ThinkPad 实机跨 UID 与网络边界、独立审批复核及真实回执仍待验收。
 
 HTTPS 请求要求关闭连接。10 秒 monotonic 总时限覆盖连接、握手、写与逐片读；注入方必须遵守剩余时间。仅接收 200 JSON，状态前允许至多四个 CRLF，正文允许 JSON 空白。单一 Content-Length 或 HTTP/1.1 单一 chunked。块长 1–8 位十六进制、严格 CRLF、零块空行结束。拒绝扩展、尾部字段、混合分帧、压缩、多余数据及未按时 EOF。头字段合计 8192 B、正文解码 8192 B、总 wire 65536 B。
+
+## 首次生产接线（待独立验收）
+
+本节更新上文连接器可用性。默认停用，mock 继续 PrivateNetwork。仅显式 --production 与受审单元使用单个钉住的 IPv4、系统 CA、固定域名和受保护 provider 文件。无 DNS、代理、跳转与重试。真实审批绑定 real-explicit 与响应契约，沿用同一 SLOT 和合成排序任务。响应正文、SSE 各限 4096 B。动态响应经严格校验后保存在本机私根供只读复算，对外仅交接摘要和有限观测。历史 synthetic 工作区标记描述合成输入，派发证据以 transport、回执来源与清单为准。服务观测无法证明外部执行或账单。失败冻结原键。执行条件和事后验收见[签令](../operations/FINAL-EXECUTABLE-AUTHORIZATION.md)。M4 开放，P2-5、M6、M7 保持原状态。
+
+### 已批准的响应持久化例外（仅固定 integer-sort/v1 任务）
+
+维护者明确接受本次固定合成任务（`integer-sort/v1`，输入/模型/输出上限固定）的完整响应保存在受保护本地私有目录，用于独立复算与 30 天后复审；**不扩展至其他任务、模型或输入**。实现仅在 production 路径、且 proposal 的 task/input/model/provider 与固定常量一致时，将响应正文 JSON 编码为 hex 字符串写入服务私有根 `run/response`（umask 077，0600，目录 0700）；该文件不属于对外导出清单/报告，清单只记录摘要、大小与哈希；日志、SSE 证据、凭据和仓库均不保存原文。服务私有根由 `molt-egress`/root 保护；保管人 `collect` 只领取摘要清单，独立复算由 root 或服务 UID 在私有根读取执行；响应文件 30 天复审/删除/续封由维护者指定责任人执行（争议续封）；此例外不改变其他历史的“默认不落原文”约定，合成 mock 路径不写该文件。
+
+### 签令 UTC 窗口与程序门禁关系
+
+程序门禁不解析单次签令里的人工 UTC 字符串；实际强制的是审批记录创建的 `expires_at`（默认 3600 秒 TTL）及 `dispatch` 时的 `now < expires` 检查；固定日期由 Host 身份/`approve.confirm` 的当日检查与 `normalize` 模板共同约束（`valid_day` 是提案元数据，不是 `dispatch` 单字段比对）。单次签令 UTC 窗口是人工操作授权范围，必须落在审批创建后 3600 秒有效期内并由操作者在窗口内批准和派发；窗口开始/结束的精确程序级强制不属于当前实现，若要求更严格下界/自定义时长需另行调整并经单次审批。操作者应在签令中写明窗口≤审批 TTL，并在窗口外不启动/不批准；失败或超窗立即停机、撤销并保留证据。

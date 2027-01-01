@@ -26,9 +26,14 @@ def _manifest(root, raw, day, key, response, observed):
     _require(
         gate._read(slot, "approved") == _encode(next(gate._journal(decision, None))[1]) + b"\n"
     )
-    _require(sha256_bytes(response) == gate.FIXTURE)
+    real = decision["proposal"]["transport"] == "real-explicit"
+    if real:
+        response = gate.stored_response(root) if (root / "response").exists() else None
+    else:
+        _require(sha256_bytes(response) == gate.FIXTURE)
     stages = {name: _entry(slot / name) for name in gate.STAGES if os.path.lexists(slot / name)}
     _require(list(stages) == list(gate.STAGES[: len(stages)]))
+    _require(not real or response is not None or "after_response" not in stages)
     ws, scope, req = gate._binding(root, decision)
     _private(ws)
     files = {}
@@ -40,10 +45,13 @@ def _manifest(root, raw, day, key, response, observed):
     if os.path.lexists(root / "revoked"):
         gate._revocation(root, raw, day, key)
         revocation = _entry(root / "revoked")
+    metrics = observed if real else None
+    if real:
+        observed = []
     provider = decision["proposal"]["wire"]["provider_sha256"]
     _require(observed == [] or observed == [provider])
     _require(not observed or "after_provider_attempt" in stages)
-    _require("after_response" not in stages or observed == [provider])
+    _require(real or "after_response" not in stages or observed == [provider])
     _require(files)
     for stage, row in gate._journal(decision, response):
         if stage not in stages or stage == "after_receipt":
@@ -73,17 +81,39 @@ def _manifest(root, raw, day, key, response, observed):
         gate._check(slot, dict(gate._journal(decision, response, final)))
         completed = gate.verify(root, raw, day, response, rows)
         metadata = gate.completion(response)[1]
+        if real:
+            metrics = dict(
+                http=200,
+                attempts=1,
+                usage=metadata["usage"],
+                sse_hash=sha256_bytes(gate.to_sse(response)),
+                elapsed_ms=metrics["elapsed_ms"] if metrics else "unknown",
+            )
+    if real and not completed:
+        metrics = dict(
+            http=metrics["http"] if metrics else "unknown",
+            elapsed_ms=metrics["elapsed_ms"] if metrics else "unknown",
+            attempts="unknown",
+        )
+    if real:
+        metrics.update(
+            request=decision["proposal"]["wire"],
+            provider_grant="after_provider_attempt" in stages,
+            normalized=completed,
+        )
     return dict(
         version=1,
         model_observation=dict(
             requested=decision["proposal"]["model"],
-            source="synthetic fixture; export clock UTC",
+            source="provider_self_report; observed_at=export_clock_UTC"
+            if real
+            else "synthetic fixture; export clock UTC",
             reported=metadata.get("provider_model", "unknown"),
             system_fingerprint=metadata.get("system_fingerprint", "unknown"),
             observed_at=gate.datetime.now(gate.UTC).isoformat(),
-            response_hash=gate.FIXTURE if completed else None,
+            response_hash=sha256_bytes(response) if completed else None,
         ),
-        provenance="synthetic",
+        provenance="provider_self_report" if real else "synthetic",
         content="digests only; no credentials or payloads",
         approval=sha256_bytes(_encode(decision)),
         dispatch=gate.derive_dispatch_request_id(scope, req["run_id"]),
@@ -91,8 +121,10 @@ def _manifest(root, raw, day, key, response, observed):
         coordinator_files=files,
         coordinator=records,
         revocation=revocation,
-        observation=dict(source="loopback peer", reference="report#/upstream", hashes=observed),
-        status="synthetic_verified" if completed else "unknown",
+        observation=dict(source="service", metrics=metrics)
+        if real
+        else dict(source="loopback peer", reference="report#/upstream", hashes=observed),
+        status=("response_verified" if real else "synthetic_verified") if completed else "unknown",
         retained_fen=100,
         unknown=["cost", "provider_version", "operator_identity", "external_authenticity"],
     )
@@ -121,16 +153,18 @@ def verify_copy(path, anchor):
     data = _file(path, LIMIT, private=True)
     _require(len(data) <= LIMIT and sha256_bytes(data) == anchor)
     manifest = decode(data, limit=LIMIT)
-    _require(manifest["status"] in ("synthetic_verified", "unknown"))
+    real = manifest["provenance"] == "provider_self_report"
+    verified = "response_verified" if real else "synthetic_verified"
+    _require(manifest["status"] in (verified, "unknown"))
     _require(manifest["coordinator_files"])
     for item in [*manifest["coordinator_files"].values(), *manifest["stages"].values()]:
         _require(0 <= item["size"] <= LIMIT)
         digest = item["sha256"]
         _require(len(digest) == 64 and bytes.fromhex(digest).hex() == digest)
     _require(data == _encode(manifest) + b"\n" and manifest["version"] == 1)
-    _require(manifest["provenance"] == "synthetic" and manifest["retained_fen"] == 100)
+    _require((real or manifest["provenance"] == "synthetic") and manifest["retained_fen"] == 100)
     stages = manifest["stages"]
     _require("approved" in stages and set(stages) == set(gate.STAGES[: len(stages)]))
-    if manifest["status"] == "synthetic_verified":
+    if manifest["status"] == verified:
         _require("after_receipt" in stages and len(manifest["coordinator"]["events"]) == 2)
     return manifest

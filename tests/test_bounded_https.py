@@ -169,8 +169,12 @@ def test_closed_failure(link, fault):
     assert err.value.__context__ is None and SECRET.decode() not in str(err.value)
     with pytest.raises(ValueError):
         channel._send(RAW, date.today(), proposal, grant, "x")
-    connector.assert_called_once()
-    assert sock.sendall.call_count <= 1
+    if fault in (None, 42, b"", b"x" * 257, b"x\r\n" * 12):
+        connector.assert_not_called()
+        sock.sendall.assert_not_called()
+    else:
+        connector.assert_called_once()
+        assert sock.sendall.call_count <= 1
 
 
 def test_inventory(tmp_path, monkeypatch, capsys):
@@ -228,7 +232,7 @@ def test_handshake_failure(link, monkeypatch):
     with pytest.raises(transport.TransportDisabled):
         channel._send(RAW, date.today(), proposal, grant, "x")
     connector.assert_called_once()
-    provider.assert_not_called()
+    provider.assert_called_once()
     sock.sendall.assert_not_called()
 
 
@@ -335,3 +339,201 @@ def test_drip(link, monkeypatch):
 def test_bad_response(bad):
     with pytest.raises(ValueError):
         transport._read_json(io.BytesIO(bad + b"0\r\n\r\n"))
+
+
+@pytest.mark.parametrize("status", [200, 502])
+def test_production(tmp_path, link, status):
+    from molt.bounded_host import Host
+
+    tmp_path.chmod(0o700)
+    channel, connector, sock, provider = link
+    data = RESULT.replace(b"synthetic-1", b"dynamic-id") + b" "
+    reply(sock, data, status)
+    service = Host(tmp_path, sandbox=10101, reviewer=10102, keeper=10101, production=channel)
+    plan = json.loads(service.handle(10102, b"V"))
+    assert plan["decision"]["proposal"]["transport"] == "real-explicit"
+    service.handle(10102, b"A" + plan["confirm"].encode())
+    args = service.root, service.raw, service.day, service.key
+    if status == 200:
+        assert service.handle(10101, b"D" + service.raw) == transport.to_sse(data)
+        saved = gate.recover(*args)
+        assert saved["status"] == "response_verified"
+        assert saved["receipt"]["receipt"]["result"]["response_hash"] == transport.sha256_bytes(
+            data
+        )
+    else:
+        with pytest.raises(transport.TransportDisabled):
+            service.handle(10101, b"D" + service.raw)
+        assert gate.recover(*args, None)["status"] == "unknown"
+    with pytest.raises((ValueError, OSError)):
+        service.handle(10101, b"D" + service.raw)
+    restarted = Host(tmp_path, sandbox=10101, reviewer=10102, keeper=10101, production=channel)
+    with pytest.raises(ValueError):
+        restarted.handle(10101, b"D" + service.raw)
+    service.handle(10102, b"R")
+    manifest = service.handle(10101, b"E")
+    assert SECRET not in manifest
+    assert (
+        json.loads(manifest)["observation"]["metrics"]["request"]
+        == plan["decision"]["proposal"]["wire"]
+    )
+    assert service.fixture is None
+    if status == 200:
+        response_file = service.root / "response"
+        assert response_file.stat().st_mode & 0o777 == 0o600
+        hex_text = json.loads(response_file.read_text())
+        assert bytes.fromhex(hex_text) == data
+        assert hex_text.encode() not in manifest and data not in manifest
+        assert saved["receipt"]["receipt"]["real_cost"] == "unknown"
+        assert json.loads(manifest)["model_observation"]["reported"] == json.loads(data)["model"]
+        assert json.loads(manifest)["observation"]["metrics"]["usage"] == json.loads(data)["usage"]
+    else:
+        assert not (service.root / "response").exists()
+    assert SECRET not in (tmp_path / "final").read_bytes()
+    assert json.loads(manifest)["observation"]["metrics"]["http"] == status
+    assert json.loads(manifest)["status"] == ("response_verified" if status == 200 else "unknown")
+    connector.assert_called_once()
+    provider.assert_called_once()
+
+
+def test_credential_stat_forms():
+    import stat
+    from types import SimpleNamespace
+
+    def info(uid, mode):
+        return SimpleNamespace(st_mode=stat.S_IFREG | mode, st_uid=uid, st_nlink=1)
+
+    assert transport.credential_stat_ok(info(0, 0o400), 1000)
+    assert transport.credential_stat_ok(info(0, 0o440), 1000)
+    assert transport.credential_stat_ok(info(1000, 0o600), 1000)
+    assert transport.credential_stat_ok(info(1000, 0o400), 1000)
+    assert not transport.credential_stat_ok(info(0, 0o600), 1000)
+    assert not transport.credential_stat_ok(info(0, 0o444), 1000)
+    assert not transport.credential_stat_ok(info(2000, 0o400), 1000)
+    directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o550, st_uid=0)
+    assert transport.credential_dir_ok(directory, 1000)
+    assert not transport.credential_dir_ok(SimpleNamespace(st_mode=stat.S_IFDIR | 0o770, st_uid=0), 1000)
+
+
+def test_credential_systemd_acl_end_to_end(tmp_path, monkeypatch):
+    import os as real_os
+    import stat
+    from types import SimpleNamespace
+
+    (tmp_path / "provider").write_bytes(SECRET)
+    (tmp_path / "provider").chmod(0o400)
+    proxy = SimpleNamespace(
+        getuid=real_os.getuid,
+        path=real_os.path,
+        open=real_os.open,
+        fdopen=real_os.fdopen,
+        O_NOFOLLOW=real_os.O_NOFOLLOW,
+        O_NONBLOCK=real_os.O_NONBLOCK,
+        O_RDONLY=real_os.O_RDONLY,
+        stat=lambda path: SimpleNamespace(st_mode=stat.S_IFDIR | 0o550, st_uid=0),
+        fstat=lambda fd: SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o440, st_uid=0, st_nlink=1
+        ),
+    )
+    monkeypatch.setattr(transport, "os", proxy)
+    assert transport.credential(str(tmp_path)) == SECRET
+
+
+def test_bad_credential_before_connect(link):
+    channel, connector, sock, provider = link
+    provider.return_value = b"bad"
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
+    grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
+    with pytest.raises(transport.TransportDisabled):
+        channel._send(RAW, date.today(), proposal, grant, "x")
+    connector.assert_not_called()
+    sock.sendall.assert_not_called()
+
+
+def test_credential(tmp_path):
+    path = tmp_path / "provider"
+    with pytest.raises(OSError):
+        transport.credential(str(tmp_path))
+    path.write_bytes(SECRET)
+    path.chmod(0o400)
+    assert transport.credential(str(tmp_path)) == SECRET
+    tmp_path.chmod(0o777)
+    with pytest.raises(ValueError):
+        transport.credential(str(tmp_path))
+    tmp_path.chmod(0o700)
+    path.chmod(0o644)
+    with pytest.raises(ValueError):
+        transport.credential(str(tmp_path))
+    path.chmod(0o600)
+    other = tmp_path / "alternate"
+    other.mkdir()
+    (other / "provider").symlink_to(path)
+    with pytest.raises(OSError):
+        transport.credential(str(other))
+    for bad in (b"bad\n", SECRET + b"\n", b"a" * 257):
+        path.write_bytes(bad)
+        with pytest.raises(ValueError):
+            transport.credential(str(tmp_path))
+
+
+def test_pinned_connector(monkeypatch, tmp_path):
+    from scripts.bounded_production import files, main
+
+    address = "8.8.8.8"
+    factory = MagicMock()
+    monkeypatch.setattr(transport.socket, "socket", factory)
+    monkeypatch.setenv("HTTPS_PROXY", "http://invalid.invalid")
+    channel = transport.production(address, str(tmp_path))
+    channel._peer._connector("api.deepseek.com", 443, timeout=2)
+    factory.return_value.connect.assert_called_once_with((address, 443))
+    for bad in ["localhost", "0.0.0.0", "127.0.0.1", "::1", "10.0.0.1", "8.8.8.8/0"]:
+        with pytest.raises(ValueError):
+            files(bad, 1000, 900)
+    for name, content in files(address, 1000, 900).items():
+        (tmp_path / name).write_text(content)
+    monkeypatch.setattr("sys.argv", ["check", address, "1000", "900", "--check", str(tmp_path)])
+    main()
+    (tmp_path / "molt-production.nft").write_text("accept")
+    with pytest.raises(SystemExit):
+        main()
+
+
+def test_source_metadata(monkeypatch):
+    import stat
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from scripts.bounded_production import check_source
+
+    path = Path("/synthetic-only/provider")
+    info = SimpleNamespace(st_mode=stat.S_IFREG | 0o400, st_uid=0, st_nlink=1, st_size=25)
+    directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
+    monkeypatch.setattr(Path, "lstat", lambda item: info if item == path else directory)
+    check_source(path)
+    info.st_uid = 2000
+    with pytest.raises(ValueError):
+        check_source(path)
+
+def test_production_injected_file(tmp_path, monkeypatch, link):
+    _, _, tls, _ = link
+    source = tmp_path / "provider"
+    source.write_bytes(SECRET)
+    source.chmod(0o400)
+    factory = MagicMock(return_value=tls)
+    monkeypatch.setattr(transport.socket, "socket", factory)
+    reply(tls)
+    channel = transport.production("8.8.8.8", str(tmp_path))
+    assert channel._peer._exchange(BODY) == RESULT
+    tls.connect.assert_called_once_with(("8.8.8.8", 443))
+    request = tls.sendall.call_args[0][0]
+    assert request.count(SECRET) == 1
+    assert b"Authorization: Bearer " + SECRET + b"\r\n" in request
+    assert request.endswith(BODY)
+    with pytest.raises(ValueError):
+        channel._peer._exchange(BODY)
+    tls.sendall.assert_called_once()

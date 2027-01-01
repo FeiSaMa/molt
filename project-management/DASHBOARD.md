@@ -1,5 +1,5 @@
 # Dashboard
-P2-4 离线工程准备 **CLOSED（offline only）**，ThinkPad mock 部署验收通过；真实 Run 未授权、真实入口关闭，剩余差距见[收口记录](../docs/recovery/p2-4-offline-closure-2027-01-01.md)。M4 开放，Windows/KVM 延期至 Phase 2 完成。
+P2-4 离线工程准备 **CLOSED（offline only）**，ThinkPad mock 部署验收通过；[生产接线及单次签令](../docs/operations/FINAL-EXECUTABLE-AUTHORIZATION.md)待独立验收，真实 Run 未授权、入口默认关闭，剩余差距见[收口记录](../docs/recovery/p2-4-offline-closure-2027-01-01.md)。M4 开放，Windows/KVM 延期至 Phase 2 完成。
 
 as_of: 2027-01-01
 baseline: 6c66a63 (main; P2-2 merged; P2-1 R1/R10 independent recomputation recorded)

@@ -31,6 +31,10 @@ FeiSaMa 单独签收该风险且后续真实接线验收、单次签令全部通
 
 一次安装对应一个合成实验根。系统用户独占 /var/lib/molt-egress（0700）、run、原 gate 账本与预留。_private 仅在文件所有者进程内运行。/run/molt-egress 0710、control 0660，专组仅增加发起用户。核验 SO_PEERCRED 的宿主 UID 后服务代写审批。发起人准备与派发，独立复核人经受控 sudo 使用 UID 0 预览、确认或撤销。审批 UID、沙箱 UID 和服务 UID 两两不同。固定 reviewer 仅供内部角色映射。需复核 UID 映射、无沙箱 sudo/继承特权 fd、root 会话和已安装代码来源。sudo 权限共享、管理员、同 UID 替换及服务被攻陷均可破坏边界。独立复核人须记录真实身份和独立摘要渠道。
 
-FeiSaMa 可兼管凭据、停机、撤销及保管。离线单元只运行私网回环 mock，未加载任何凭据。将来另审 LoadCredential=provider:/etc/molt-egress/provider 或受保护 fd；目录 root 0700、文件 0600，只允许出口短时读取，禁止环境继承、日志、沙箱和归档，Python 内存擦除不可证。受理后的撤销不能取消已外发请求。
+FeiSaMa 可兼管凭据、停机、撤销及保管。离线单元只运行私网回环 mock，未加载任何凭据。生产模板使用 LoadCredential=provider:/etc/molt-egress/provider；源目录 root 0700、文件 root 0400，只允许出口短时读取，禁止环境继承、日志、沙箱和归档，Python 内存擦除不可证。受理后的撤销不能取消已外发请求。
 
 保管人经 socket 领取合成摘要清单，自写 /var/lib/molt-custody（属保管人，0700），校验副本，另存摘要锚点，私存 30 天后按 .review UTC 复审，争议续封。保管人与发起人同 UID 时沙箱仅挂 socket，仍有同 UID 领取及伪造风险。清单仅供本地一致性核对。完整账本由服务封存。命令见[执行单](FINAL-EXECUTABLE-AUTHORIZATION.md)。
+
+## 首次 Run
+
+接线、root 命令、停机与单次审批集中在[执行单](FINAL-EXECUTABLE-AUTHORIZATION.md)。旧 preflight 只做离线盘点。真实入口默认关闭。事先准备账单基线和复核手段，执行时记录单次尝试，完成后核对实际响应、模型、用量、费用及吊销。共享账户与同人审批风险待维护者分别裁决。
