@@ -1,112 +1,138 @@
 ```yaml
-as_of: 2026-12-30
-baseline: eea3ab3
-branch: work/m4-run-binding
-pr: 176
-ci_run: 52767152372
-scope: M4 Run–Snapshot binding acceptance evidence inventory across R1–R16, five descriptor invariants, ADR-0036 limits and ADR-0037 limited closure verification
+as_of: 2027-01-01
+baseline: fbf5589
+branch: work/p2-1-m4-reacceptance
+scope: P2-1 M4 re-evaluation of R1–R16, ADR-0035 invariants and ADR-0036/0037 limits against S3b–S3d evidence, with remaining gaps for maintainer review
 does_not_own: Gate definitions — long-term-architecture.md; phase/status tokens — docs/roadmap.md; acceptance ledger — maintainer-held outside the repository; ADR decisions — docs/decisions/
 ```
 
-# M4 验收矩阵（2026-12-30）
+# M4 验收矩阵（2027-01-01 重评）
 
-本矩阵按 [long-term-architecture](../roadmap/long-term-architecture.md)、[Run Contract 研究草案](../research/run-contract.md) 与已接受 ADR（[ADR-0029](../decisions/0029-run-snapshot-binding.md)、[ADR-0033](../decisions/0033-m4-run-binding-minimal-slice.md)、[ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md)、[ADR-0035](../decisions/0035-execution-descriptor.md)、[ADR-0036](../decisions/0036-dispatch-intent-recovery.md)、[ADR-0037](../decisions/0037-real-closure-verification.md)）整理当前证据与缺口。**本矩阵不声明 M4 或 Phase 2 完成，不修改任何 gate 定义或状态 token，不替代维护者裁决台账。**
+**建议暂不关闭 M4，待维护者裁决。** 5 项本地实现、10 项部分覆盖、1 项非声明、0 项 `OPEN`。仍缺少非实现方可据以确认**同一首条绑定及其 Snapshot 当时已提交**的材料。M5-S3 的关闭结论仅适用于该切片。Phase 2 仍在进行中。
 
-- 基线：`eea3ab3`（分支 `work/m4-run-binding`，PR #176；依赖 PR #175 `work/docs-m4-m6m7-route`）
-- CI：run [52767152372](https://github.com/FeiSaMa/molt/actions/runs/52767152372) 全部 checks 通过（lint/schema/boundary/audit/kernel/full-suite/secret-scan 与 native packages 3 个 distro build/install checks）
-- 证据边界：本矩阵中的本地记录层测试证据 ≠ 真实执行证明，也 ≠ 独立复核或 Phase 2 完成。没有任何一行是 `INDEPENDENTLY_VERIFIED`。
+## M4 门槛与证据口径
 
-## 证据等级 / 状态图例
+[长期架构 M4](../roadmap/long-term-architecture.md) 与 [ADR-0029 D1–D3](../decisions/0029-run-snapshot-binding.md) 规定最低语义。[Run Contract 核心不变量](../research/run-contract.md#核心不变量) 是逐项比对的研究草案，不把全部研究要求升级为关闭条件。
 
-| 标签 | 含义 |
+| 门槛 | 本次判断 | 证据边界 |
+| --- | --- | --- |
+| 启动时固定确定且已提交的 Snapshot | 真实 kernel 测试路径已验证，通用记录层部分验证 | 保存 A 后取提交回执和 `show`，绑定具体摘要。直接 `bind` 仍信任调用方（R1、R4、R10）。 |
+| 活动指针变化不漂移 | 本地已验证 | 保存 B、回退 A 后核对 A 的清单和导出内容。V2 另测旧 Run 拒绝改绑、源树漂移阻断（R2、R3、R9）。 |
+| 首条绑定可由独立一方复核 | **证据不足，不能判通过** | 真实 kernel 测试与 V8 的合成工作区属于不同 Run 和摘要域。后者可复算首行及其内容关联，未核对前者的提交事实（R1、R10，见差集 A）。 |
+
+### 状态与验证等级
+
+- 行状态沿用四个标签。`LOCAL-IMPLEMENTED` 限本地层已实现且有测试的语义，`PARTIAL` 仅覆盖部分子句，`OPEN` 缺实现或证据，`NONCLAIM` 记录明确不主张的能力。
+- **已验证**指 `EXECUTED` 且仅限所列环境和路径。**部分验证**指只覆盖部分子句或环境。**未验证**包括 `NOT-RUN`、跳过、Router 真实沙箱不可用、真实模型和外部服务未执行。**明确非目标/非声明**用 `NONCLAIM` 标记。源码阅读（`SOURCE-READ`）、自报或转述摘要都不单独计为实跑。
+- `EXECUTED` 引用下列历史验收记录，本文按 `main@fbf5589` 核对源码与测试。V8 使用生产者之外的[复算器](../../scripts/s3d_independent_verify.py)，由[矩阵脚本](../../scripts/s3d_acceptance.py)的 `independent` 以 `-I -S -B` 启动独立解释器，只用标准库，不采信既有报告。两者同仓库，**没有一行经过第三方独立复核**。
+
+### 证据索引
+
+| 范围 | 记录与可引用结论 |
 | --- | --- |
-| `LOCAL-IMPLEMENTED` | 本地应用层记录/校验/查询语义已实现并有本地测试；不等同于真实外部核验、独立复核或执行证明。 |
-| `PARTIAL` | 只覆盖要求的一部分子句；明确列出未覆盖的限制或缺口。 |
-| `OPEN` | 尚未实现或没有足够证据；不得按已完成引用。 |
-| `NONCLAIM` | 作为非声明/边界记录，明确不主张相关能力。 |
+| 2026-12-30 M4 | 旧矩阵基线 `eea3ab3`，`work/m4-run-binding`，依赖 PR #175，PR #176 合入 `d0de200`。真实 `MOLT_KERNEL_BIN` 和 `opencode` 环境下 122 passed / 0 skipped，持久化故障注入 45 cases，本地 ruff clean。[CI 52767152372](https://github.com/FeiSaMa/molt/actions/runs/52767152372) 12 checks 通过，含 3 个发行版构建安装。DSH/OpenCode critic 发现的 4 HIGH 和 adapter `artifact_digest` 阻塞已修（`13bd41a`、`eae0895`）。历史本机索引 `~/.local/state/molt/work/2026-12-30-m4-*`、harness-bridge `tasks/m4-step45-matrix-01`。 |
+| S3b / S3c | [M5-S3 关闭记录](m5-s3-closure-2026-12-31.md)与[无模型四步矩阵](../operations/opencode-wiring.md)。S3b 只验证合成执行边界。S3c 在 ThinkPad 真实 bwrap + OpenCode 2.6.7 上读通过、越权读拒绝、批准写通过、中断未知。Router 四项均停在沙箱预检。 |
+| S3d ThinkPad | [修复后 `6c2ad86`](../operations/s3d-acceptance.md)，七文件 325 passed / 0 skipped，矩阵 8/8 符合预期，退出 0。归档 `~/.local/state/molt/work/2026-12-31-s3d-thinkpad/matrix-final.json`。与修复前 `c927868` 的 `matrix.json` 分开。 |
+| S3d Router | 修复后七文件 319 passed / 6 skipped，矩阵退出 1。V1–V4、V6、V7 仅 `GOVERNANCE_PASS`。bwrap 自检 `backend_setup_failed`，V5/V8 为 `SANDBOX_UNAVAILABLE`，真实路径未验证。合成单测及 ThinkPad 结果均不能替代。 |
 
-证据层级沿用 `docs/` 树既有词汇：`EXECUTED`（本机实跑）、`SOURCE-READ`（源码阅读）、`SELF-REPORTED`、`NOT-RUN`、`DIGEST-REPORTED`。本地测试证据（`EXECUTED`）只证明所执行的本地代码路径，不是第三方独立复核。
-
-本地测试证据摘要：M4 相关测试在真实 `MOLT_KERNEL_BIN` 与真实 `opencode` 下 **122 passed，0 skipped**；持久化边界故障注入 **45 cases**。历史审查由 DSH/OpenCode critic 发现并修复 **4 HIGH** 与 adapter `artifact_digest` 阻塞（提交 `13bd41a`、`eae0895`）；这些修复已纳入当前基线，但审查本身不是独立验收。
+历史路径供授权复核定位，本次未读取仓外原始归档或重跑真实集成矩阵。下文 V 编号、变体及测试均见 [S3d 验收](../operations/s3d-acceptance.md)及[组合测试](../../tests/test_s3d_acceptance.py)。真实 CLI 使用 `synthetic` 工作区和审批。V3/V4 使用合成副作用。V8 仅覆盖各含单个 Run 的完成读、写两例，V5 的未知回执不在其内。
 
 ## R1–R16 矩阵
 
-要求来源：[Run Contract 核心不变量](../research/run-contract.md) 与 [invariant-map §Run Contract R1-R16](../architecture/invariant-map.md#run-contract-r1-r16)。
+模块位于 `molt/`，测试名链接到基线对应的用例。差集字母按下文分类，可按不同子句并列。
 
-| 要求 | 要求摘要 | 状态 | 实现与测试证据 | 限制或缺口 |
-| --- | --- | --- | --- | --- |
-| **R1** | 一个 Run 在启动时绑定恰好一个已提交 Snapshot。 | `PARTIAL` | `molt/run_binding.py` 记录/查询；`molt/run_integration.py` 通过真实 kernel `show`/material 派生（`read_kernel_material`、`verify_kernel_material`）；`tests/test_run_binding.py`、`tests/test_run_integration.py`（真实 kernel 闭环与 rollback 不变性）。 | `bind` 信任调用方声明的已提交 Snapshot，本身不强制 kernel 查询；`generation` 仅来自提交回执且 `show` 不携带 generation；本地 store 不强制 kernel 查询，独立提交证明尚未实现（ADR-0029 D3 独立复核未完成）。 |
-| **R2** | 绑定在 Run 生命周期内不可变，活动指针/分支/rollback 不改变该 Run 输入。 | `LOCAL-IMPLEMENTED` | `molt/run_binding.py`：同 `run_id` 不可改绑，异载荷冲突、不追加不改写；`tests/test_run_binding.py`；`tests/test_run_integration.py` 真实 integration 中保存 B 并 rollback 到 A 后，A 的 material 与导出树不变、B material 不同。 | 本地哈希链不能检测整链重写/整文件删除/尾截断；不撤销已发生的外部副作用。 |
-| **R3** | Run 身份稳定，同一 Run 重复查询返回同一绑定，不静默改绑。 | `LOCAL-IMPLEMENTED` | `molt/run_binding.py`：同 `run_id` 幂等返回原记录、异载荷冲突、重开 store 读取结果稳定；`molt/run_intent.py` 确定性 `dispatch_request_id`；`tests/test_run_binding.py`、`tests/test_run_intent.py`。 | 稳定身份限于本地记录层；崩溃/备份恢复后的对账仍需可信覆盖证据。 |
-| **R4** | “最新版本”不能作为 Run 输入；必须在启动前解析为确定 Snapshot。 | `LOCAL-IMPLEMENTED` | `molt/run_binding.py` 拒绝 `latest`/分支/非法 digest；`molt/run_integration.py` `normalize_snapshot` 拒绝可变引用、`latest`/`active`/`HEAD`/分支名/非法 hex；`molt/run_descriptor.py` 检测 `config_ref` 字面 `latest`/`head` 词元与可变 URL（shape-based）；测试 `tests/test_run_binding.py`、`tests/test_run_integration.py`、`tests/test_run_descriptor.py`。 | 检测是 shape/字面规则，不能识别所有被误声明为固定 shape 的可变引用；真实外部配置服务内容核验未实现。 |
-| **R5** | 结果未知或启动失败不得静默创建第二次绑定；必须按原 Run 标识查询或恢复。 | `PARTIAL` | `molt/run_intent.py`：确定性 `(scope, run_id)` 派生 `dispatch_request_id`，无二次绑定/新 intent，保守 `possibly_sent`，终态后禁止新身份；`tests/test_run_intent.py`、`tests/test_run_fault_injection.py`。 | 无 adapter `query_by_request_id`/`replay`/`confirm_not_dispatched`；重启后无进程内 `IntentHandle` 无法记录 `completed`，状态停在 `unknown`/`possibly_sent`；真实派发未实现。 |
-| **R6** | 执行端与配置只以不透明引用记录，本层不解释、不推断其业务语义。 | `LOCAL-IMPLEMENTED` | `molt/run_descriptor.py` 与 `molt/run_integration.py` 仅存不透明引用/摘要（`config_ref`、`executor`、`adapter`、`model`、`provider`）；`tests/test_run_descriptor.py`、`tests/test_run_integration.py`。 | 不解析配置语义、不验证外部服务声明真实性；`version_binding_verified` 等仍为调用方声明。 |
-| **R7** | Evidence 与 Artifact 可选且须显式关联；查询区分未关联/可用/缺失；必需材料缺失时验收记为不完整。 | `OPEN` | 无。当前仅 `run-contract.md` 语义描述；尚无 Evidence/Artifact 显式关联或缺失/不完整判定实现。 | 未实现，不得当作已覆盖。 |
-| **R8** | 本地绑定只证明本地记录了绑定关系，不证明外部执行真实发生或按记录执行。 | `NONCLAIM` | 多处显式非声明：`molt/run_binding.py` `verify`、`molt/run_descriptor.py` `evaluate`、`molt/run_intent.py` `evaluate_dispatch_ready`/`recover` 恒返回 `dispatch_authorized=False`、`execution_authorized=False`、`execution_proof=False`；ADR-0033/0035/0036/0037 非声明。 | 作为非声明/边界记录；不是可升级的能力行。 |
-| **R9** | 同一作用域内一个 Run 标识只能原子建立一次 Run Binding；并发/重复只能观察同一成功绑定，冲突必须报告。 | `LOCAL-IMPLEMENTED`（协作锁） | `molt/run_binding.py`：`flock` 排他/共享、hash chain、幂等/冲突语义；`tests/test_run_binding.py`；`tests/test_run_fault_injection.py` 多进程故障注入验证崩溃窗口与锁争用；`RunBindingBusy`/`RunIntent...` 冲突语义。 | 协作锁非防篡改；整文件删除/重写不可本地检测；错误 owner 检查在常规非 root 测试不可构造。 |
-| **R10** | Snapshot 身份必须对应不可变、可验证的内容；同身份内容变化或摘要不匹配为完整性失败。 | `PARTIAL` | 本地摘要 + 哈希链；`molt/run_integration.py` 真实 kernel material `molt.snapshot-content/1` 内容摘要重算与导出树逐文件精确核验（`verify_export_tree`）；`tests/test_run_integration.py`。 | 无外部可信检查点、独立提交证明或第三方复核；`content_digest` 由 kernel `show` 文件清单派生，本地链不证明 tamper-proof。 |
-| **R11** | 持久确认顺序：Binding（含引用）→ Descriptor → Dispatch Intent 之后才可向执行端发出；恢复沿用原身份。 | `PARTIAL` | `molt/run_intent.py` 创建 intent 前验证 binding/descriptor/引用 `referenced` 且 `input_status=available`；`mark_send_started` 前重新核验；本地前置强制 binding→descriptor→intent→send_started；`tests/test_run_intent.py`、`tests/test_run_fault_injection.py` 故障注入覆盖崩溃窗口。 | 无统一 journal/跨文件原子性；真实派发未实现；跨文件关联校验是读取时 fail-closed，不构成跨文件原子提交。 |
-| **R12** | 输入绑定声明与执行端实际消费证明必须分别复核；实际消费需独立可信执行证据。 | `OPEN` | 无实际执行端消费证明；`execution_proof=False` 恒成立；`tests/test_run_integration_harness.py` 中真实 `opencode debug agents` 仅做 pinned read 验证，不是模型执行或消费证明。 | 未实现，不得当作已覆盖。 |
-| **R13** | 生命周期/引用管理层能识别每个有效 Run Binding 对目标 Snapshot 的有效引用；绑定与引用登记一致且可恢复；回收边界沿用 kernel 契约。 | `PARTIAL` | `molt/run_reference.py`：只读派生引用投影/保护（`lookup` 三值、`assert_reclaimable` active-only）；`tests/test_run_reference.py`；`run_integration` 使用引用 `referenced` 前置。 | 无 release/tombstone/GC；kernel gc 未接入强制，未来回收须把 `assert_reclaimable`/`lookup` 作为前置条件之一；整文件缺失时 `unreferenced` 不是删除授权。 |
-| **R14** | Event History 顺序与一致性可独立验证；哈希链无法识别整链重写/尾截断，覆盖须由可信检查点或独立证据确认。 | `PARTIAL` | 本地 `seq`/`prev` 链校验与保守 `recover`（`molt/run_intent.py`）；`tests/test_run_intent.py`、`tests/test_run_fault_injection.py`。 | 无可信检查点/覆盖验证器；整链重写、整文件删除、尾截断不可本地检测；无法确认覆盖时为 `INDETERMINATE`/`unknown`。 |
-| **R15** | Run 恢复不得超出所用 Adapter 已声明且验证的能力；能力不足须 fail closed，禁止换新身份绕过。 | `OPEN` | 无 adapter 能力声明/验证；`evaluate_dispatch_ready.ready` 恒为 `False`；不支持的恢复能力保持不可用（按维护者指令不为全能力矩阵长期阻塞）。 | 未实现能力声明与验证；`query/replay/confirm_not_dispatched/cancel` 保持不可用。 |
-| **R16** | Run 绑定除固定 Snapshot 外，还须固定配置、执行端身份/版本、Adapter 修订等执行输入描述；缺失/可变/无法核验须显式 `unavailable` 并 fail closed。 | `PARTIAL`（本地固定性已实现） | `molt/run_descriptor.py`：descriptor 字段 + `evaluate` 五项不变量；`external_service` 必须有 `content_digest`，`executor`/`adapter`/`model`/`provider` 必须有 tagged `artifact_digest`（`eae0895`），检测 `latest`/可变引用；`tests/test_run_descriptor.py`、`tests/test_run_integration.py` `descriptor_inputs`。 | 真实外部服务/构建核验未做，仅本地声明层；shape-based 检测不覆盖所有可变引用；独立来源验证缺失。 |
+| 要求摘要 | 2026-12-30 | 本次重评 | 实现、测试与 S3b–S3d 增量 | 剩余限制 | 分类 |
+| --- | --- | --- | --- | --- | --- |
+| **R1** 启动时恰好绑定一个已提交 Snapshot | `PARTIAL` | `PARTIAL` | `run_integration.read_kernel_material`、`verify_kernel_material` 对照 `show`。S3b `SessionRunBindingStore.verify` 检查关联。S3c `opencode_wiring._checked_pin` 消费前复查源树和副本，V2 [`test_v2_silent_drift`](../../tests/test_s3d_acceptance.py#L35)。 | `RunBindingStore.bind` 不查询提交，`verify` 的 `snapshot_committed` 由调用方提供。`show` 不含 `generation`，树相符不能补足提交证明。 | A |
+| **R2** 生命周期内绑定不可变，活动指针、切分支和 rollback 不改变输入 | `LOCAL-IMPLEMENTED` | `LOCAL-IMPLEMENTED` | [`test_real_kernel_binding_descriptor_intent_closed_loop`](../../tests/test_run_integration.py#L152) 核对 A → B → rollback A。V2 [`test_v2_rebind`](../../tests/test_s3d_acceptance.py#L41) 检查旧 Run 冲突且无写入，新 Run 可绑定变更后的 Snapshot，旧绑定不变。 | 仅覆盖本地绑定与固定副本。Session 分叉恢复未验，无法防整链替换或撤销外部副作用。 | B、D |
+| **R3** Run 身份稳定，重复查询返回原绑定 | `LOCAL-IMPLEMENTED` | `LOCAL-IMPLEMENTED` | [`test_get_stable_after_workspace_changes_and_reopen`](../../tests/test_run_binding.py#L268)。S3b `session_run` 的 [`test_bind_idempotent_same_payload_and_conflicts`](../../tests/test_session_run.py#L138)，V4 `recover_authorization` 按原 Run 核对 `derive_dispatch_request_id`。 | 同一 state 作用域内成立，未覆盖 Session fork/restore 与备份点后历史对账。 | B、D |
+| **R4** 最新版本须先解析，不能直接用作 Run 输入 | `LOCAL-IMPLEMENTED` | `LOCAL-IMPLEMENTED` | `normalize_snapshot`、[`test_rejects_mutable_references_and_invalid_fields`](../../tests/test_run_binding.py#L138) 拒绝可变引用。S3c `descriptor_inputs` 固定任务摘要，V2 [`test_v2_snapshot_drift`](../../tests/test_s3d_acceptance.py#L31) 检查绑定材料错配。 | 拒绝未解析输入。字面及格式检查不能识别所有伪装引用，外部配置内容未核验。 | C、D |
+| **R5** 未知或启动失败不得二次绑定，沿原身份查询或恢复 | `PARTIAL` | `PARTIAL` | `DispatchIntentStore.recover` 保留原 ID。V4 检查六个崩溃窗口。V5 `harness` / `unknown` 与 [`test_v5_v8_real_opencode`](../../tests/test_s3d_acceptance.py#L410) 在真实 CLI 连接事件流后中断，回执 `unknown`、`possibly_sent`、无终态、不重放。 | 只读恢复无法消除外部未知，四项能力见 R15。真实模型中断未验，回执写失败也不能换 ID。 | C、D |
+| **R6** 执行端和配置只记不透明引用，不推断业务语义 | `LOCAL-IMPLEMENTED` | `LOCAL-IMPLEMENTED` | `run_descriptor` 保存引用。S3b `permissions.compute_execution_object_digest` 绑定具体对象，S3c [`test_tagged_artifacts`](../../tests/test_opencode_wiring.py#L41) 与 V8 核对摘要。 | 解释任务的是接线层。记录层不证明服务或 `version_binding_verified` 声明真实。 | D |
+| **R7** 可选 Evidence/Artifact 显式关联，查询区分未关联、可用、缺失，缺少必需材料判不完整 | `OPEN` | `PARTIAL` | S3c [`opencode_wiring._record`](../../molt/opencode_wiring.py) 写 `execution-evidence.jsonl`、`execution-receipts.jsonl`。`evidence_refs` 关联 Intent、消费行、任务和观察。[`verify_receipt_consistency`](../../molt/execution_receipt.py) 在材料缺失或损坏时拒绝，观察不全可报 `incomplete_observation`。[`test_evidence_required_and_rehashed`](../../tests/test_execution_receipt.py#L295)、V8 [`test_v8_missing_or_truncated`](../../tests/test_s3d_acceptance.py#L354)。 | 仅回执及其必需引用。`get_evidence` 查无记录不能表达通用三态，无通用可选 Artifact 模型和完整性查询。 | D |
+| **R8** 本地绑定不证明实际执行或按记录执行，不撤销外部副作用 | `NONCLAIM` | `NONCLAIM` | `RunBindingStore.verify`、`verify_receipt_consistency` 保持 `execution_proof=False`。V8 [`test_v8_standalone`](../../tests/test_s3d_acceptance.py#L210) 可对合成观察做复算。 | 回执是可核验的观察记录，不是独立真实性证明。即使关联一致也不改变该边界。 | D |
+| **R9** 同作用域同 Run 只能原子绑定一次，并发幂等、冲突报告 | `LOCAL-IMPLEMENTED` | `LOCAL-IMPLEMENTED` | `run_binding` 的 `flock`、[`test_concurrent_bind_same_run_produces_one_record`](../../tests/test_run_binding.py#L314) 和 [`test_multiprocess_bind_descriptor_intent_no_lost_updates`](../../tests/test_run_fault_injection.py#L932)。V2 验改绑冲突，V3 [`test_v3_competing_consumers`](../../tests/test_s3d_acceptance.py#L48) 另验每组四方竞争仅一次消费。 | V3 不替代 Binding 并发测试。协作锁不抵抗恶意重写，原 Binding 错误属主分支常规非 root 难构造。 | D |
+| **R10** Snapshot 身份对应不可变内容，内容变化或摘要不符判完整性失败 | `PARTIAL` | `PARTIAL` | `verify_export_tree` 按 kernel 清单逐文件核验。S3b `isolated_executor.compute_snapshot_tree_digest` 与 S3c `_checked_pin` 检测实际树漂移。V2 `silent_drift` 门禁仍允许，导出报 `resource_mismatch / source_changed`，未产生消费、Intent 或工作区写入。V8 重算合成树摘要。 | 采样只能发现检查时可见的漂移。合成摘要不能独立确认 kernel 已提交内容，缺外部可信检查点。 | A、D |
+| **R11** 先持久确认 Binding 与引用，再 Descriptor、Intent，最后发送，恢复沿用原身份 | `PARTIAL` | `PARTIAL` | [`test_create_intent_requires_binding_descriptor_reference_and_input`](../../tests/test_run_intent.py#L212)。S3b `AuthorizationCoordinator.authorize_and_begin` 复核门禁 → Intent → consumed → send_started。S3c `execute_controlled_task` 再进入沙箱 OpenCode，完成时先终态再证据与回执。V1 [`test_v1_replaced_ask_policy`](../../tests/test_s3d_acceptance.py#L23)、V4 [`test_v4_crash_windows`](../../tests/test_s3d_acceptance.py#L63)、V8 核对拒绝、恢复与完成顺序。 | 分文件持久化和读回，无共同原子提交。V4 为合成故障，V8 为无模型实跑，新增动作及真实模型链路未验。 | B、C、D |
+| **R12** 分别复核输入绑定与执行端实际消费，后者需独立可信证据 | `OPEN` | `PARTIAL` | S3c `_verify_output` 比对读字节或写入结果，`record_evidence` 持久化沙箱回执和输出摘要，`sandbox_receipt_ref` 关联执行回执。V8 [`test_v5_v8_real_opencode`](../../tests/test_s3d_acceptance.py#L410) 验 `read_snapshot_digest`、`approved_write` 均 `completed`，`Audit.verify_observation` 核对读输出，验证器从流摘要复算 `output_digest`。 | 已能分开检查声明与观察。回执由 molt 侧产生，未获执行端签名或其他独立消费证明。写任务 stdout 等仅核对关联，真实模型与外部服务未验。 | C、D |
+| **R13** 有效绑定的 Snapshot 引用一致、可恢复，回收沿用 kernel 契约 | `PARTIAL` | `PARTIAL` | `SnapshotReferenceManager.lookup` 从绑定派生三值投影，`assert_reclaimable` 保护 active 引用，[`test_aggregates_references_across_runs_and_record_digest`](../../tests/test_run_reference.py#L122)。S3b `SessionRunBindingStore.bind` 检查引用材料，[`test_bind_validates_referenced_materials_fail_closed`](../../tests/test_session_run.py#L176)。 | Session 关联未增加 GC 保护。无 release、tombstone 或 kernel GC 强制接入，整文件缺失时 `unreferenced` 也不授权删除。 | B、D |
+| **R14** 事件顺序与一致性可独立核验，覆盖不明须判未决 | `PARTIAL` | `PARTIAL` | S3b [`test_anchor_identity_bound_to_genesis_and_tail`](../../tests/test_consumption.py#L712)。V8 从 `consumption-anchor.json` 的 `ledger_id` 重算 genesis，`Audit.chain` 查首行 `prev`、序号和链接，再核对尾摘要与派发事件。[`test_v8_reanchored_consumption_still_bound_by_receipt`](../../tests/test_s3d_acceptance.py#L372)。 | 消费锚点是本地 sidecar。无法排除账本和锚点整体回退或一致替换，无外部检查点。依赖未证实区间覆盖的结论仍为 `INDETERMINATE`。 | D |
+| **R15** 恢复限已声明且验证的 Adapter 能力，不足时拒绝且不换身份 | `OPEN` | `PARTIAL` | S3c `_preflight_task` 拒绝 `query_by_request_id`、`idempotent_replay`、`confirm_not_dispatched`、`cancel`。V6 `negative` / [`test_v6_unverified_capabilities`](../../tests/test_s3d_acceptance.py#L126) 逐项核对 `capability_unverified`，V5 未知不重发。 | 仅验证预检拒绝和保守恢复。没有已验证的正向恢复能力，也没有按 Adapter 版本及场景验证的能力矩阵。 | D |
+| **R16** 固定配置、执行端身份与版本、Adapter 修订等声明输入，缺失、可变或无法核验须报告 `unavailable`、分类并拒绝派发 | `PARTIAL` | `PARTIAL` | `ExecutionDescriptorStore.evaluate`、[`test_provider_artifact_digest_and_shape_rules`](../../tests/test_run_descriptor.py#L805)。S3c `adapter_ref`、`executor_ref` 生成带 `sha256:` 前缀的 `artifact_digest`，V8 `Audit.artifacts` 从受信源码根复算 Adapter 的 Python 文件与 `opencode_wiring.py`、`os_sandbox.py` 两个执行模块的摘要，[`test_v8_coordinated_artifact_forgery`](../../tests/test_s3d_acceptance.py#L236) 验联动改写。 | 调用方须确认源码版本，二进制只对允许列表。模型和 provider 为 null，外部配置、真实构建来源和服务未核验。 | B、C、D |
+
+## 与 2026-12-30 基线的差异
+
+| 新增证据 | 对重评的影响 |
+| --- | --- |
+| S3b `4050b4b`（#182） | 在 S3a `19c28c7` 的只读门禁上增加 Session–Run 关联、审批 v2、消费锚点和合成隔离。增强 R1、R3、R5、R6、R9–R11、R13–R14 的关联与恢复证据，未改变这些行的状态。 |
+| S3c `0e18434`（#183） | 单一 OpenCode 无模型接线提供持久化回执、输出观察和能力拒绝路径。R5、R11 不再只有记录层证据。R8 的非声明仍适用。 |
+| S3d `89388cd`（#184） | 结合 S3c，**R7、R12、R15 从 `OPEN` 升为 `PARTIAL`**。依据依次为 V8 引用与损坏负例、V8 真实读写观察复算、V6 四项拒绝及 V5 不重放。V2、V7、V8 增强内容和制品核验。其他 13 行状态不变。 |
+
+[ADR-0040](../decisions/0040-permission-evaluator-approval-store.md) 与 [ADR-0041](../decisions/0041-m5-s3-runtime-enforcement.md) 区分[权限判定与审批](../operations/permission-state.md)、[只读门禁](../operations/authorization-gate.md)和实际派发。`allowed=True` 仅允许进入下一步。
+
+- S3b 用 [`test_compute_execution_object_digest_is_canonical_and_field_sensitive`](../../tests/test_permissions.py#L1495) 检查审批对象摘要，用 [`test_snapshot_view_is_read_only_and_exported_with_private_permissions`](../../tests/test_isolated_executor.py#L268) 检查[合成隔离](../operations/isolated-executor.md)中的私有副本。
+- S3c 的 [OS 沙箱](../operations/os-sandbox.md)要求自检与子进程隔离都通过。[`test_probe_requires_both_checks`](../../tests/test_os_sandbox.py#L141) 验预检条件，[`test_bwrap_boundaries`](../../tests/test_os_sandbox.py#L116) 检查真实边界。`probe_sandbox_capabilities` 失败即停止，无宿主裸执行。
+- V7 [`test_v7_replacement_at_pin`](../../tests/test_s3d_acceptance.py#L145) 在消费前检查导出过程中的源、私有副本与工作目录替换。另有两项接线测试 [`test_wiring_requires_task_and_observation_refs`](../../tests/test_opencode_wiring.py#L566) 与 [`test_no_retry_after_receipt_failure`](../../tests/test_opencode_wiring.py#L325)，分别检查引用缺失和执行后回执持久化失败。
 
 ## 五项不变量矩阵（ADR-0035）
 
-| 不变量 | 状态 | 实现与测试 | 仍有限制 |
+[ADR-0035](../decisions/0035-execution-descriptor.md) 的五项判定保持原范围，新增消费和复算证据如下。
+
+| 不变量 | 状态 | 已覆盖 | 仍有限制 |
 | --- | --- | --- | --- |
-| 身份关联：Descriptor 必须关联唯一且有效的 Binding | `LOCAL-IMPLEMENTED` | `ExecutionDescriptorStore.register` 先取得同 `run_id` 有效 binding 并绑定 `binding_record_digest`/`binding_seq`；读取时校验一致性；`tests/test_run_descriptor.py`。 | 单向关联（binding 不含逆向字段）；整链重写或成对替换不可本地检测。 |
-| 不可变性：同一 Run 不允许静默替换已登记的 Descriptor | `LOCAL-IMPLEMENTED` | 同 `run_id` 同载荷幂等，异载荷冲突不覆盖；hash chain；`tests/test_run_descriptor.py`、`tests/test_run_fault_injection.py`。 | 本地哈希链非防篡改；整文件删除/重写不可本地检测。 |
-| 内容身份：版本字符串、可变路径或 `latest` 不能独立证明输入固定 | `PARTIAL` | `config_ref` `external_service` 要求 `content_digest`；executor/adapter/model/provider 缺 `artifact_digest` 或为 `null` 判 `unavailable`；检测字面 `latest`/`head` 或可变 URL；`tests/test_run_descriptor.py`、`tests/test_run_integration.py`。 | 仅本地声明层，未验证真实外部服务、真实构建制品或内容真实性；shape-based 规则有盲区。 |
-| 缺失语义：缺失或无法核验的必要输入明确为 `unavailable` | `LOCAL-IMPLEMENTED` | `evaluate` 三值 `available`/`unavailable`/`indeterminate` 与稳定 reason/category；`tests/test_run_descriptor.py`。 | 不校验声明摘要的真实性；`version_binding_verified` 只是调用方声明。 |
-| 派发边界：不可用输入不得进入真实 Dispatch | `PARTIAL` | `evaluate` 恒 `dispatch_authorized=False`/`execution_authorized=False`/`execution_proof=False`；`create_intent` 要求引用 `referenced` 且 `input_status=available`；`evaluate_dispatch_ready.ready` 恒 `False`；`tests/test_run_intent.py`、`tests/test_run_integration.py`。 | 真实派发与 adapter 调用未实现；无法声称真实 Dispatch 边界已端到端验证。 |
+| 身份关联 | `LOCAL-IMPLEMENTED` | `register` 要求有效 Binding，写 `binding_seq` 和 `binding_record_digest`。[`test_binding_tamper_or_missing_fails_closed`](../../tests/test_run_descriptor.py#L444)、S3b [`test_session_run_binding_missing_corrupt_and_mismatch`](../../tests/test_authorization_gate.py#L1405)。 | Descriptor 单向引用 Binding，成对替换仍可能逃过本地校验。 |
+| 不可变性 | `LOCAL-IMPLEMENTED` | [`test_idempotent_register_and_conflict_do_not_overwrite`](../../tests/test_run_descriptor.py#L302) 验同载荷幂等、异载荷冲突。[`test_execution_object_mismatch_when_materials_change`](../../tests/test_authorization_gate.py#L1491) 验旧审批不能沿用。 | 整文件删除、重写或完整尾截断不能靠本地链排除。 |
+| 内容身份 | `PARTIAL` | 拒字面 `latest`、`head` 和可变 URL。外部配置需 `content_digest`，执行端、Adapter 和已声明的模型、provider 需 `artifact_digest`。V8 复算任务和两项源码制品。 | 版本字符串不足以证明固定性。格式检测有盲区，外部内容来源未验。 |
+| 缺失语义 | `LOCAL-IMPLEMENTED` | [`test_evaluate_unavailable_branches`](../../tests/test_run_descriptor.py#L700) 覆盖必要输入缺失时的 `unavailable`、原因和类别。`evaluate` 区分 `available`、`unavailable` 和存储未决 `indeterminate`。 | `available` 仅依赖可见材料，不认证摘要来源。 |
+| 派发边界 | `PARTIAL` | `create_intent` 要求 `referenced` 且 `input_status=available`，`mark_send_started` 再验。[`test_descriptor_missing_unavailable_and_binding_conflict`](../../tests/test_authorization_gate.py#L894)、V2/V7 在无模型路径拒绝不匹配输入。 | `evaluate_dispatch_ready.ready` 恒为 `False`。只有独立的受控接线可执行，未验通用真实派发。 |
 
-## ADR-0036 两项限制与已知限制
+## ADR-0036 两项限制
 
-维护者接受的 [ADR-0036](../decisions/0036-dispatch-intent-recovery.md) 两项限制继续生效：
+[ADR-0036](../decisions/0036-dispatch-intent-recovery.md) 的限制继续生效。
 
-1. **进程内一次性 `IntentHandle` 不构成跨进程的恰好一次执行保证。** 句柄只在创建它的 store 实例内有效且一次性；重启后无句柄。
-2. **确定性 `dispatch_request_id` 不等于外部 Harness 已经支持幂等执行。** 原身份稳定只是本地身份语义，不能证明外部执行端会去重或幂等执行。
+1. 进程内一次性 `IntentHandle` 仅在创建它的 store 有效，不能保证跨进程恰好执行一次。
+2. 确定性 `dispatch_request_id` 保持本地请求身份，不能保证外部 Harness 去重或幂等执行。
 
-已知限制：
+**更正旧矩阵的重启描述。** 重启后没有句柄可重新标记发送。已有持久化 `send_started` 时，`record_terminal(run_id, "completed")` 仍可登记已观察到的终态，见 [test_crash_after_send_started_then_terminal_completed](../../tests/test_run_fault_injection.py)。恢复不得自行推断完成。[Intent 记录层](../../molt/run_intent.py)无 Intent 时报告 `unknown/unknown` 和 `DISPATCH_STATUS_UNVERIFIED`，不推断 `bound/not_sent`。有 Intent 无终态时保留 `unknown/possibly_sent`。Intent 层不派发，`dispatch_authorized` 和 `execution_proof` 恒为 false。Binding 的 `verify` 与 Descriptor 的 `evaluate` 均保持 `execution_authorized=False`。
 
-- 重启后无 `IntentHandle`，无法通过 `record_terminal` 记录 `completed`；有 intent 无终态时保持 `unknown`/`possibly_sent`。
-- `recover` 不报告 `bound`/`not_sent`；无 intent 报 `unknown`/`unknown` + `DISPATCH_STATUS_UNVERIFIED`。
-- 整文件删除、整链重写、尾截断本地不可检测；需要外部可信检查点或独立覆盖证据。
-- 不实现 adapter query/replay/confirm_not_dispatched/cancel；不实现真实派发。
-- `evaluate_dispatch_ready.ready` 恒为 `False`，`dispatch_authorized`/`execution_authorized`/`execution_proof` 恒为 `False`。
+[消费协调器](../operations/consumption.md)另分六个 V4 窗口。Intent 前、Intent 后、消费后分别为 `no_intent`、`intent_unconsumed`、`consumed_not_started`。标记发送后和终态前均为 `possibly_sent_unknown`，终态后保留 `terminal`。不自动续发、释放审批或补造回执。`intent_unconsumed` 拒绝重开，需人工处置。跨文件关联检查限当前 Run，见 [ADR-0042 已知限制](../decisions/0042-m5-s3b-consumption-isolation.md)。
 
 ## ADR-0037 有限验证结论
 
-[ADR-0037](../decisions/0037-real-closure-verification.md) 接受的是**有限验证结论**：
+[ADR-0037 D7](../decisions/0037-real-closure-verification.md) 接受的范围仍是[真实 kernel](../../tests/test_run_integration.py)和[真实 OpenCode 无模型 pinned read](../../tests/test_run_integration_harness.py)。`scope` 取 `state_id`，`generation` 取提交回执，`content_digest` 按 `molt.snapshot-content/1` 和 `show.files` 重算。`opencode debug agents` 读固定导出树，未保存编辑不进入该读路径。
 
-- 真实 kernel + 真实 `opencode debug agents` 的无模型 pinned read 闭环在本地通过（`tests/test_run_integration.py`、`tests/test_run_integration_harness.py`）。
-- 无模型/网络限制是**环境控制**（临时 HOME/XDG、`OPENCODE_DISABLE_AUTOUPDATE=true`、`OPENCODE_DISABLE_MODELS_FETCH=true`），不是对后代进程零流量的观测证明。
-- 缺少真实二进制或环境无法安全运行时显式 `pytest.skip`；**skip 不算通过**，报告必须列出 skip 原因。本次本地证据为 122 passed / 0 skipped。
-- 不能证明真实派发、模型执行、执行端消费或外部副作用；不验证 adapter 能力。
+临时 HOME/XDG、`OPENCODE_DISABLE_AUTOUPDATE=true`、`OPENCODE_DISABLE_MODELS_FETCH=true` 是环境控制，无法证明后代进程零流量。缺二进制或不能安全运行时显式跳过，跳过不算通过。该历史闭环不证明派发、模型执行、执行端实际消费、外部副作用或恢复能力。S3c/S3d 的沙箱接线另计。
 
-## CI / 测试证据
+## 剩余差集分类
 
-| 证据 | 结果 | 层级/备注 |
-| --- | --- | --- |
-| 本地 M4 测试（真实 `MOLT_KERNEL_BIN` + 真实 `opencode`） | **122 passed，0 skipped** | `EXECUTED`；本地实现者侧运行，非独立复核 |
-| 本地持久化边界故障注入 | **45 cases** | `EXECUTED`；多进程锁/崩溃窗口/回滚 |
-| 本地 ruff | clean | `EXECUTED` |
-| PR #176 CI run [52767152372](https://github.com/FeiSaMa/molt/actions/runs/52767152372) | 12 checks pass（lint/schema/boundary/audit/kernel/full-suite/secret-scan 等） | `EXECUTED`（GitHub-hosted CI） |
-| Native packages | 3 个 distro build/install checks pass | `EXECUTED`（GitHub-hosted CI） |
-| 历史审查（DSH/OpenCode critic） | 4 HIGH 修复 + adapter `artifact_digest` 阻塞修复 | 提交 `13bd41a`、`eae0895`；审查发现不等同独立验收 |
+### A. 当前必须修复
 
-历史本地证据路径（供本机复核）：`~/.local/state/molt/work/2026-12-30-m4-*` 以及 harness-bridge 对应的 `tasks/m4-step45-matrix-01` 等任务目录。这些是本地运行记录，不在仓库内，不作为可公开复核的独立证据。
+**R1、R10 共用一项验收证据缺口，建议在 M4 关闭前补齐。** [ADR-0033 D5](../decisions/0033-m4-run-binding-minimal-slice.md) 的 `PASS` 仅表明调用方提供的身份、摘要及提交断言匹配。V8 按 `molt.synthetic-snapshot-tree/1` 重算树，按 `{"synthetic": content}` 派生 Snapshot，检查 `generation=1`，未读取 kernel 提交记录。不能把两个工作区的局部通过拼成一次 D3 复核。
 
-## 结论
+解除条件沿用 ADR-0029 D3，材料范围参见 [Run Contract 独立复核](../research/run-contract.md#独立复核)。让非实现方能在同一受控样本上取得并核对首条绑定（作用域、Run、Snapshot）、该版本在绑定时已提交的可信材料，以及身份对应的清单与内容。例如对照原始绑定行、同一 state 的提交回执与可核对的 kernel 记录，再以 `show` 清单和导出字节重算内容。kernel audit 只覆盖 kernel 侧，不能替代应用层的首条绑定。材料不足维持未决。此处不指定新存储、签名或协议，也不要求先运行模型。
 
-- **M4 完成条件未全部满足。** R7、R12、R15 为 `OPEN`；R1、R5、R10、R11、R13、R14、R16 为 `PARTIAL`（仅有本地实现或部分证据）；R2、R3、R4、R6、R9 为本地层 `LOCAL-IMPLEMENTED`；R8 为 `NONCLAIM`。
-- **不声明 M4 完成，也不声明 Phase 2 完成。**
-- Phase 2 进入条件另见 [ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md)（Proposed，待维护者裁决）；即使进入资格裁决通过，也不自动宣称 M4/Phase 2 完成。
+### B. 后续 P2 切片覆盖
 
-## 明确不拥有
+- **R2、R3、R13** 对应 P2-2 Session 最小 fork/restore。[Session 状态](../operations/session-state.md)仅支持线性 checkpoint，恢复只返回材料。[Session–Run 关联](../operations/session-run-binding.md)已显式记录，后续需在分叉恢复场景核对旧绑定、身份及引用不漂移。此场景超出当前单 Run 证据。
+- **R11、R16** 对应 P2-3 `proc.exec` 和受控 `model.invoke`。按 [ADR-0043](../decisions/0043-m5-s3c-opencode-wiring.md) 现有接线仅覆盖无模型固定任务，后续动作的输入固定、门禁拒绝和持久化顺序须分别验证。归类依据为[冻结路线](../roadmap.md)，不预判设计或授权。
 
-- 不修改 gate 定义、路线图阶段条件或任何 status token（以 [docs/roadmap.md](../roadmap.md) 与 [long-term-architecture](../roadmap/long-term-architecture.md) 为准）。
-- 不替代维护者自持的裁决台账；本矩阵只是带日期的证据清单。
-- 不修改已接受 ADR 的结论正文、冻结 schema/kernel/protocol、实现代码或测试。
+### C. 需要真实 Run 验证
+
+- **R4、R16** 的实际外部配置、模型、provider、服务版本和运行制品需要真实来源对照，合成 `task.json` 无法给出这些事实。
+- **R5、R11、R12** 的真实模型中断、派发时序和执行端实际消费需要相应运行环境及独立可信材料。[执行回执](../operations/execution-receipt.md)只能记录本地观察。即便真实 Run 完成，缺少执行端证据仍不得确认消费。
+
+以上按 [ADR-0043 D5](../decisions/0043-m5-s3c-opencode-wiring.md) 和路线留给需单独授权的 P2-4 有界真实 Run 按获准范围验证。未授权的外部服务或副作用不执行。它们不决定首条本地绑定是否成立。
+
+### D. 明确延期 / 非目标
+
+| 涉及要求 | 限制、理由和来源 |
+| --- | --- |
+| R2、R3、R9、R10、R14 | [ADR-0033](../decisions/0033-m4-run-binding-minimal-slice.md)、[ADR-0042](../decisions/0042-m5-s3b-consumption-isolation.md) 限本地协作写入。完整历史覆盖、备份对账、恶意整体重写防护及外部检查点超出首条事实核对。R9 的属主测试限制保留。 |
+| R4、R6、R8、R16 | [ADR-0035](../decisions/0035-execution-descriptor.md) 限不透明声明及格式检测，不做通用引用解析和业务真实性认证。[ADR-0029](../decisions/0029-run-snapshot-binding.md) 不承诺外部执行证明或副作用撤销。 |
+| R5、R11、R15 | [ADR-0036](../decisions/0036-dispatch-intent-recovery.md)、ADR-0037 D7 和 ADR-0042 保留未验证能力不可用、分文件保守恢复。全能力矩阵、跨文件原子事务和跨系统恰好一次不作为 M4 新要求。 |
+| R7、R12 | [ADR-0044 V8](../decisions/0044-m5-s3d-acceptance.md) 只验所给材料的关联。临时路径和沙箱选项、原始流未完整保存，`config_digest`、`stderr_digest` 及写任务 `stdout_digest` 为 `linked_only`。通用 Evidence/Artifact 查询超出本次回执范围。Router 真实 V5/V8 仍未验证，不承诺该宿主可部署。 |
+| R13 | [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md) 以 Binding 的 fsync 为唯一提交点。释放、墓碑和回收强制接入另议。若回收依赖该投影，`lookup` 或 `assert_reclaimable` 只是前置条件之一。 |
+
+## 结论与 M4 重评建议
+
+建议维护者接受上述三项证据升级，**暂不关闭 M4**。`OPEN` 归零不代表全部子句通过。优先复核 A 中同一首条绑定的提交事实与内容，证据充分后再由维护者裁决。B、C 按既有路线和授权处理，D 保留边界。[ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md) 已接受 Phase 2 进入资格，[ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) 与 [ADR-0046](../decisions/0046-architecture-principles.md) 未扩大本次验收范围。本文不改变阶段门槛、不替代维护者台账，也不声明 M4 或 Phase 2 完成。
