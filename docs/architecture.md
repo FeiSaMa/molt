@@ -4,6 +4,11 @@ molt 为使用 Agent 的本地工作流提供状态事务、版本管理与审�
 工具文件保存为一组快照。新作业在启动时取得一棵只读文件树，按相对路径读取同一版文件。
 kernel 持久化不透明状态，Python 应用层管理文件工作流与证据。
 
+**实现可以更换，证据要能追溯到产生它的版本。** 生成候选、执行任务、验证结果和反思
+可以由不同的人或程序承担。提示词和 Token 用量只在相关工作流中有意义，kernel 无需理解
+它们。现有执行路径仍须满足各自的 Session、权限、审批和副作用约束。更换实现时如何判断
+历史结论能否沿用，见[更换实现与历史复用](roadmap/long-term-architecture.md#更换实现与历史复用)。
+
 接入现有程序可以从[项目级 CLI](operations/version-cli.md#项目级-cli) 开始。直接提交状态的
 应用见[外部集成契约](operations/external-integration.md)，维护 kernel 状态见 [kernel CLI](operations/kernel-cli.md)。
 第三方接入、回归与公开分发的建议见[发展路线](roadmap.md)。文档总导航见 [docs/README.md](README.md)；长期架构原则见[长期架构](roadmap/long-term-architecture.md)与 [ADR-0046（Accepted）](decisions/0046-architecture-principles.md)。
