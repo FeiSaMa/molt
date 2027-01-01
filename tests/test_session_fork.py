@@ -324,6 +324,39 @@ def test_limit(case, monkeypatch, tmp_path):
     assert before == tree(tmp_path)
 
 
+def test_capacity_byte_limits(case, monkeypatch):
+    record = {"seq": 1}
+    monkeypatch.setattr(s, "MAX_JSON_BYTES", 2)
+    with pytest.raises(s.SessionLimit):
+        f._capacity(b"", record)
+    monkeypatch.setattr(s, "MAX_JSON_BYTES", 64 * 1024)
+    monkeypatch.setattr(s, "MAX_STATE_BYTES", 2)
+    with pytest.raises(s.SessionLimit):
+        f._capacity(b"", record)
+
+
+@pytest.mark.parametrize("name", [f.F, f.TEMP])
+def test_origin_file_create_failure(case, monkeypatch, tmp_path, name):
+    store, a, x, b = case
+    real_open = os.open
+
+    def failing(path, flags, *args, **kwargs):
+        if path == name and flags & os.O_CREAT:
+            raise PermissionError("simulated create failure")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(f.os, "open", failing)
+    with pytest.raises(PermissionError):
+        store.fork_session(a, x, b)
+    assert not (tmp_path / s.STATE_NAME / name).exists()
+    if name == f.TEMP:
+        with pytest.raises(s.SessionCorrupt):
+            store.get_fork(b)
+    else:
+        with pytest.raises(s.SessionNotFound):
+            store.get_fork(b)
+
+
 def test_workspace_and_read_only(tmp_path):
     root = tmp_path / "new"
     root.mkdir()
@@ -455,6 +488,9 @@ def test_interleaved_old_apis(case):
             lambda: store.get_fork(sid),
             lambda: store.fork_session(source, point, sid),
             lambda: store.plan_restore(source, point),
+            lambda: store.restore_session(source, point),
+            lambda: store.list_sessions(),
+            lambda: store.list_checkpoints(source),
         ):
             with pytest.raises(s.SessionBusy):
                 operation()
