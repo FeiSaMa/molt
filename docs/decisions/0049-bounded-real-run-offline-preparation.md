@@ -12,7 +12,7 @@
 |Q1|固定 synthetic Snapshot 单文件整数数组，独立本地升序验证，保留重复值。|
 |Q2|候选 DeepSeek 官方 deepseek-flash，thinking disabled、非流式、128 tokens。实际版本 unknown，固定能力 unverified，别名漂移 high。同名响应无法证明版本，无法固定则保持关闭并单独裁决。|
 |Q3|ThinkPad 独立短期实验凭据，仅受保护注入。离线仅有来源引用或合成占位，禁止凭据进入上下文、Snapshot、日志和证据。|
-|Q4|输入 ≤1 KiB，JSON body ≤8192 B，估算输入 ≤1024 tokens，输出 ≤128 tokens。只接受固定 system、user 和输入，逐字节检查最终序列化。|
+|Q4|输入 ≤1 KiB，完整 JSON body ≤1024 B（更保守的硬上限），字节级输入估算 ≤1024 tokens，输出 ≤128 tokens。只接受固定 system、user 和输入，逐字节检查最终序列化。|
 |Q5|唯一外部 Harness 为 OpenCode。仅候选 HTTPS api.deepseek.com:443 POST /chat/completions。禁重定向、重试、路由、后台请求、遥测、工具与其他外联。|
 |Q6|每 Run 全额预留 100 分，最多一次请求，零重试。价格未知，真实硬预算无保证，离线价格仅合成。|
 |Q7|优先 ThinkPad，独立临时目录、只读 Snapshot、实测 bwrap 与出口。缺任一控制即拒绝，禁止宿主降级。|

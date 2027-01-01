@@ -30,6 +30,11 @@ FAULTS = (
     "missing_credential",
     "thinking",
     "extra_context",
+    "finish_reason",
+    "extra_field",
+    "missing_choice",
+    "bad_role",
+    "prompt_tokens",
 )
 
 
@@ -115,9 +120,21 @@ def _fixture(fault):
         answer = "[]"
     response = {
         "model": MODEL if fault != "model_mismatch" else "other",
-        "choices": [{"message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 64, "completion_tokens": 129 if fault == "excess_usage" else 12},
+        "choices": [
+            {
+                "message": {"role": "user" if fault == "bad_role" else "assistant", "content": answer},
+                "finish_reason": "length" if fault == "finish_reason" else "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 1025 if fault == "prompt_tokens" else 64,
+            "completion_tokens": 129 if fault == "excess_usage" else 12,
+        },
     }
+    if fault == "missing_choice":
+        response["choices"] = []
+    if fault == "extra_field":
+        response["extra"] = True
     if fault == "missing_usage":
         del response["usage"]
     return 200, _encode(response)
@@ -173,7 +190,11 @@ def _simulate(fault, price, present, replay):
         stage="credential",
         unknown=["actual_model_version", "actual_cost", "remote_requests", "input_consumption"],
     )
+    if fault == "missing_credential":
+        _require(not present)
+        return row
     if not present:
+        _require(fault == "missing_credential")
         return row
     row["stage"] = "budget"
     if not 0 <= price <= 100:
@@ -229,6 +250,7 @@ def _simulate(fault, price, present, replay):
 def _canonical(fault, price, present, *, replay=False):
     _require(type(fault) is str and fault in FAULTS)
     _require(type(price) is int and type(present) is bool)
+    _require((fault == "missing_credential") == (not present))
     return _encode(_simulate(fault, price, present, replay))
 
 
@@ -240,6 +262,7 @@ def _private(path):
 
 def review(run: Path):
     _private(run)
+    _require(list(run.iterdir()) == [run / "evidence.json"])
     raw = _file(run / "evidence.json", 8192, True)
     row = json.loads(raw)
     _require(
@@ -262,6 +285,8 @@ def rehearse(snapshot_dir: Path, run: Path, *, credential=REFERENCE, fault="none
     snapshot(snapshot_dir)
     _private(run.parent)
     _require(run.is_absolute() and run.name not in ("", ".."))
+    _require(type(fault) is str and fault in FAULTS)
+    _require(type(price_fen) is int)
     present = (type(credential) is bytes and bool(credential)) or (
         type(credential) is str and credential == REFERENCE
     )

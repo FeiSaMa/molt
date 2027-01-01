@@ -110,6 +110,10 @@ def test_run(fault, isolated, capsys, caplog):
     assert row["attempts"] == int(not denied)
     assert row["reserved_fen"] == (100 if row["status"] in ("unknown", "failed") else 0)
     assert row["retries"] == 0 and not row["real_entry_enabled"]
+    assert row["model_version_pinning"] == "unverified"
+    assert row["alias_drift_risk"] == "high"
+    assert "actual_model_version" in row["unknown"]
+    assert row["request_bytes"] <= 1024 and row["input_token_estimate"] == row["request_bytes"]
     if fault == "none":
         assert row["verified"] and row["expected_hash"] == row["actual_hash"]
         assert row["actual_cost"] == "unknown" and not row["real_hard_budget_guaranteed"]
@@ -141,6 +145,21 @@ def test_budget(price, isolated):
     else:
         with pytest.raises(ValueError):
             b.rehearse(*isolated, price_fen=price)
+        assert not isolated[1].exists()
+
+
+def test_invalid_fault_does_not_consume(isolated):
+    with pytest.raises(ValueError):
+        b.rehearse(*isolated, fault="not-a-fault")
+    assert not isolated[1].exists()
+
+
+def test_denied_does_not_dispatch(isolated, monkeypatch):
+    calls = []
+    monkeypatch.setattr(b, "_mock", lambda *args: calls.append(1) or (200, b"{}"))
+    row = b.rehearse(*isolated, fault="thinking")
+    assert row["status"] == "denied" and row["attempts"] == 0 and row["reserved_fen"] == 0
+    assert calls == []
 
 
 def test_concurrent(isolated):
@@ -163,6 +182,7 @@ def test_publish_failure(isolated, monkeypatch):
     with pytest.raises(OSError):
         b.rehearse(*isolated)
     assert not (isolated[1] / "evidence.json").exists()
+    assert len(list(isolated[1].iterdir())) == 1
     with pytest.raises(FileExistsError):
         b.rehearse(*isolated)
 
@@ -178,6 +198,9 @@ def test_old_reader(isolated):
 
     before = tree()
     assert b.rehearse(snap, run, credential=None)["status"] == "denied"
+    second = run.parent / "bounded-mock-v1-2"
+    assert b.rehearse(snap, second, fault="none")["status"] == "mock_verified"
+    assert b.review(second)["status"] == "mock_verified"
     assert list_receipts(run.parent) == []
     assert before == tree()
 
@@ -217,5 +240,12 @@ def test_evidence_permission(isolated):
     b.rehearse(*isolated)
     path = isolated[1] / "evidence.json"
     path.chmod(0o644)
+    with pytest.raises(ValueError):
+        b.review(isolated[1])
+
+
+def test_extra_files_rejected(isolated):
+    b.rehearse(*isolated)
+    (isolated[1] / "stray").write_bytes(b"x")
     with pytest.raises(ValueError):
         b.review(isolated[1])
