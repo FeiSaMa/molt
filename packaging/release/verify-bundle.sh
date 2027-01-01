@@ -41,7 +41,7 @@ for name in ("molt", "attic", "bench", "shells", "scenarios", "schemas", "tests"
 runtime = {
     "molt/__init__.py", "molt/__main__.py", "molt/authorization_gate.py",
     "molt/cli.py", "molt/consumption.py", "molt/execution_receipt.py",
-    "molt/isolated_executor.py", "molt/kernel_client.py", "molt/offline_actions.py", "molt/os_sandbox.py",
+    "molt/bounded_run.py", "molt/isolated_executor.py", "molt/kernel_client.py", "molt/offline_actions.py", "molt/os_sandbox.py",
     "molt/opencode_wiring.py",
     "molt/project_advise.py", "molt/project_cli.py", "molt/project_state.py",
     "molt/run_binding.py", "molt/run_descriptor.py", "molt/run_integration.py",
