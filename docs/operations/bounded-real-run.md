@@ -117,8 +117,25 @@ limit 字段，不读取 `DEEPSEEK_API_TEST_KEY` 或任何真实凭据。
 
 [ADR-0051](../decisions/0051-bounded-execution-path-integration.md) 采用一个合成槽。
 prepare → approve → dispatch → recover → verify 使用同一实验根和原始决定引用。
-旧接线通过记录只覆盖此前的探针。集成脚本的 ThinkPad 正向和故障实跑待回填。
-真实入口关闭，真实版本、费用、供应商接受度、身份真实性、外部出口强制性均待验证。
+旧接线通过记录只覆盖此前的探针。
+
+2027-01-01 在 ThinkPad（OpenCode v2.6.7、bwrap 0.13.1，`--unshare-net` 仅 `lo`、空 `/workspace`、
+清空环境、只读源码/依赖）用 `scripts/verify_bounded_execution_mock.py` 实跑 14 模式，
+证据 `~/.local/state/molt/work/2027-01-01-p2-4/thinkpad-evidence/bounded-execution-verification.jsonl`、
+`bounded-execution-index.jsonl`（全部 wrapper rc=0）、`environment-integration.txt` 与
+`bounded-execution-bwrap-argv.txt`：
+
+- `normal` / `fixture`：`passed=true`、实际 OpenCode 请求 1 次、`blocked=0`、`trap=0`、
+  上游 Provider 接收 1 次、OpenCode 输出验证通过、`independent_review=true`、
+  恢复状态 `synthetic_verified`、预算 `reserved_fen=100/retained_fen=100`、`real_cost=0`、
+  `provider_cost=unknown`；完整阶段含审批、预留、Intent、消费、发送标记、响应、终态、Receipt。
+- 12 个故障模式（500/429/close/invalid_json/truncated/timeout/crash/unknown/wrong_model/
+  missing_usage/bad_answer/redirect）：`passed=true`、实际 OpenCode 首请求后自动重试的第二请求
+  被 403 阻断（`requests=2, blocked=1, trap=0`）、上游最多 1 次（`crash` 为 0 次）、
+  未验证、只读恢复 `unknown` 且 `retained_fen=100`、重复派发拒绝、无重放；
+  所有模式均复算双侧摘要/转换/行链/协调器/费用上限。
+- 真实入口、真实 Provider/凭据/费用仍未授权；上游仅是本地模拟 Provider；审批者为合成角色，
+  真实身份认证、真实出口强制性与 Provider 版本/费用/服务端硬预算仍未知。
 
 在 ThinkPad 用已核对的源码副本、空环境、只读依赖，每个模式一次新命名空间。
 将下面的 repo、work、evidence 设为宿主绝对路径，work 为空目录，evidence 在仓库外。

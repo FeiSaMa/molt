@@ -1,6 +1,6 @@
 # ADR-0051：有界调用离线执行路径整合
 
-状态：Accepted for offline integration / real call separately authorized（2027-01-01，真实入口关闭，集成证据待独立评审）。
+状态：Accepted for offline integration / real call separately authorized（2027-01-01，真实入口关闭，独立评审进行中；2027-01-01 ThinkPad 真实 OpenCode + 本地模拟 Provider 14 模式实跑通过，详见操作手册与 `thinkpad-evidence/bounded-execution-*`）。
 
 ## 裁决与信任边界
 
