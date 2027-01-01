@@ -941,6 +941,12 @@ def _real_kernel_restore(root: Path, monkeypatch):
                 session["session_id"], cp_a["checkpoint_id"],
             )
             latest = store.restore_session(session["session_id"])
+            child = "sess-00000000-0000-4000-8000-000000000001"
+            store.fork_session(session["session_id"], cp_a["checkpoint_id"], child)
+            target = store.create_checkpoint(child, workspace_snapshot=cp_a["workspace_snapshot"])
+            plan = store.plan_restore(child, target["checkpoint_id"])
+            assert plan["snapshot_status"] == "unavailable"
+            assert plan["applied"] is False
         assert restored["checkpoint_id"] == cp_a["checkpoint_id"]
         assert restored["workspace_snapshot"] == "sha256:" + snap_a["snapshot"]
         assert restored["snapshot_switched"] is False

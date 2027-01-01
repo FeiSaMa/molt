@@ -377,3 +377,19 @@ def test_invalid_inputs_busy_limits_and_rollback(tmp_path, monkeypatch):
     assert not (empty / "run-state").exists()
     with pytest.raises(SessionRunCorrupt):
         SessionRunBindingStore(tmp_path / "absent", SCOPE).get(RUN1)
+
+
+def test_fork_cannot_reuse_origin_run(tmp_path):
+    workspace = _workspace(tmp_path)
+    bindings = _setup(workspace)
+    original = bindings.bind(SESSION1, CHK1, RUN1)
+    raw = bindings.bindings_path.read_bytes()
+    sessions = SessionStore(workspace, provenance="synthetic")
+    sessions.fork_session(SESSION1, CHK1, SESSION2)
+    sessions.create_checkpoint(SESSION2, CHK2, workspace_snapshot=SNAP)
+    sessions.plan_restore(SESSION2, CHK2)
+    assert bindings.verify(SESSION2, CHK2, RUN1)["verdict"] == session_run.VERDICT_FAIL
+    with pytest.raises(SessionRunConflict):
+        bindings.bind(SESSION2, CHK2, RUN1)
+    assert bindings.bindings_path.read_bytes() == raw
+    assert bindings.verify(SESSION1, CHK1, RUN1)["record"] == original

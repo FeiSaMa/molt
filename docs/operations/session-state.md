@@ -7,7 +7,7 @@
 - `<workspace>/session-state/checkpoints.jsonl`
 
 状态为 Accepted（设计方向接受）；M5-S1 实现已随 PR #177 合并为 `1091529`（合并前曾暂缓），见 [ADR-0039](../decisions/0039-session-metadata-checkpoint.md)
-（2026-12-31）。本切片只实现本地记录、校验与只读恢复报告；不实现完整
+（2026-12-31）。M5-S1 只实现本地记录、校验与只读恢复报告；不实现完整
 Session Tree/fork、Memory、模型路由、Runtime、权限/审批、Run 派发，也不修改
 kernel、schema 或 protocol。`restore_session` 严格只读，**不切换 Workspace
 Snapshot**，也不执行文件回退。
@@ -184,7 +184,13 @@ python -m pytest -q -rs tests/test_session_state.py \
   tests/test_project_state.py::test_project_rejects_reserved_managed_path
 ```
 
-## 限制
+## P2-2 扩展
+
+显式点分叉、按子 ID 查询来源及只读恢复准备见[操作与故障核查](session-fork-restore.md)。
+首次分叉增加独立的 `forks.jsonl` 与 `fork-head.json`，备份时成套保留。
+原有入口只校验其原有文件。来源故障期间应暂停所有写者。
+
+## M5-S1 切片限制
 
 - 只实现最小 Session 元数据与线性 checkpoint；不实现完整 Session Tree/fork、
   leaf 指针、Memory、模型路由、Runtime、权限/审批、Run 派发或真实文件恢复。
