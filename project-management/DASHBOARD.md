@@ -1,4 +1,5 @@
 # Dashboard
+P2-4 剩余工程准备待独立评审，真实入口关闭，M4 开放，Windows/KVM 延期至 Phase 2 完成。[执行单](../docs/operations/FINAL-EXECUTABLE-AUTHORIZATION.md)
 
 as_of: 2027-01-01
 baseline: 6c66a63 (main; P2-2 merged; P2-1 R1/R10 independent recomputation recorded)

@@ -6,6 +6,7 @@ import re
 import ssl
 from datetime import date
 from threading import Lock
+from time import monotonic
 
 from molt.bounded_mock import HOST, LocalProvider
 from molt.bounded_run import REFERENCE, TARGET, _require
@@ -80,21 +81,39 @@ class DeepSeekTransport:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_verify_locations(cafile="/etc/ssl/certs/ca-certificates.crt")
         _require(context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED)
-        with self._connector(host, 443, timeout=10) as sock:
-            sock.settimeout(10)
+        deadline = monotonic() + 10
+
+        def remaining():
+            seconds = deadline - monotonic()
+            if seconds <= 0:
+                raise TimeoutError
+            return seconds
+
+        with self._connector(host, 443, timeout=remaining()) as sock:
+            sock.settimeout(remaining())
             with context.wrap_socket(sock, server_hostname=host) as tls:
                 secret = self._credential()
                 _require(type(secret) is bytes and re.fullmatch(rb"[A-Za-z0-9_-]{16,256}", secret))
                 headers = (
                     b"POST /chat/completions HTTP/1.1\r\nHost: api.deepseek.com:443\r\n"
                     b"Content-Type: application/json\r\nAccept: application/json\r\n"
-                    b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+                    b"Connection: close\r\nContent-Length: " + str(len(body)).encode() + b"\r\n"
                     b"Authorization: Bearer " + secret + b"\r\n\r\n"
                 )
                 _require(len(headers) + len(body) <= 4096)
+                tls.settimeout(remaining())
                 tls.sendall(headers + body)
-                with tls.makefile("rb") as source:
-                    raw = _read_json(source)
+                # A buffered readline can perform many socket reads per timeout.
+                data = bytearray()
+                while True:
+                    tls.settimeout(remaining())
+                    part = tls.recv(4096)
+                    if not part:
+                        break
+                    data.extend(part)
+                    _require(len(data) <= 65536)
+                remaining()
+                raw = _read_json(io.BytesIO(data))
                 _require(secret not in raw)
                 stream = to_sse(raw)
                 _require(secret not in stream and from_sse(stream) == completion(raw))
@@ -104,6 +123,10 @@ class DeepSeekTransport:
 def _read_json(source):
     # Bound the entire header section and reject interim responses.
     status = source.readline(8193)
+    for _ in range(4):
+        if status != b"\r\n":
+            break
+        status = source.readline(8193)
     _require(re.fullmatch(rb"HTTP/1\.[01] 200 [ -~]*\r\n", status))
     block = bytearray()
     while True:
@@ -112,16 +135,32 @@ def _read_json(source):
         block.extend(line)
         if line == b"\r\n":
             break
-        _require(line[:1] not in (b" ", b"\t"))
+        _require(re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t -~]*\r\n", line))
     headers = http.client.parse_headers(io.BytesIO(block))
-    _require(not headers.defects and not headers.get_all("Transfer-Encoding"))
+    _require(not headers.defects)
     _require(not headers.get_all("Content-Encoding"))
+    _require(not headers.get_all("Trailer"))
     _require(len(headers.get_all("Content-Type", [])) == 1)
     _require(headers.get_content_type() == "application/json")
     lengths = headers.get_all("Content-Length", [])
+    transfer = headers.get_all("Transfer-Encoding", [])
+    if transfer:
+        _require(status.startswith(b"HTTP/1.1 ") and not lengths)
+        _require(len(transfer) == 1 and transfer[0].lower() == "chunked")
+        decoded = bytearray()
+        while True:
+            line = source.readline(11)
+            _require(re.fullmatch(rb"[0-9a-fA-F]{1,8}\r\n", line))
+            size = int(line, 16)
+            _require(len(decoded) + size <= 8192)
+            decoded.extend(source.read(size))
+            _require(source.read(2) == b"\r\n")
+            if not size:
+                _require(source.read(1) == b"")
+                return bytes(decoded)
     _require(len(lengths) == 1 and re.fullmatch("[1-9][0-9]{0,3}", lengths[0]))
     size = int(lengths[0])
     _require(size <= 8192)
     raw = source.read(size)
-    _require(len(raw) == size)
+    _require(len(raw) == size and source.read(1) == b"")
     return raw

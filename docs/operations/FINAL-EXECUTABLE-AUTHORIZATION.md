@@ -1,8 +1,65 @@
-# FeiSaMa 单次执行待办单
+# FeiSaMa 单次执行单
 
-真实入口关闭；真实模型 Run 暂未授权。已裁决事项（PR #198 CI/Critic 后合并、身份 A、短期凭据/受保护注入、证据 30 天后复审）不重复要求确认。以下仅列仍需你本人决定、授权或执行的事项，全部当前未执行。
+## ThinkPad 一次性离线验收
 
-- [ ] **执行 A 方案的一次性主机准备（在你批准后由你执行）**：确认并执行创建独立系统用户 `molt-egress` 及目录的模板命令；当前 `bounded_gate` 仍是同 UID 逻辑，跨 UID 审批/出口/证据 socket 适配与服务安装须先完成并验收后才启用服务。推荐默认：A + 专用 UID（需你执行 `sudo` 创建用户/目录，模板见 `bounded-budget-identity-plan.md`）；风险：服务/桥漏洞、宿主管理员与同 UID 替换无法由摘要防止。
-- [ ] **提供 ¥1 最大暴露证明（修订验收定义）**：推荐默认：专用预付账户总余额（含赠金，CNY）≤100 分，无透支/负余额、无自动充值、无共享 API Key/共享扣款；窗口前后由你提供带时间的官方 `/user/balance` 或控制台证明并确认条款不允许超额结算。风险：公开文档未见 API 金额硬限额开关；延迟结算/条款/价格变更无法由本地证明；任何一项无法证明则保持关闭，不调用 Provider。
-- [ ] **指定责任人与交接**：凭据创建与受保护注入人 ___（短期专用 key，systemd credential/受保护 fd，仅宿主出口内存使用，不进沙箱/日志/证据）；停机与撤销人 ___（结束/异常/超时立即阻断并吊销、销毁）；只读对账人 ___；证据保管人 ___、库址（仓库外 0700）___、独立摘要锚点渠道 ___。推荐默认：单独实验 key + 30 天后保管人复审、争议续封。风险：Python 内存无法保证擦除、Provider 撤销能力需执行时核验、同 UID 整包来源不可由摘要认证。
-- [ ] **待生产接线与宿主演收后签发单次字段**：最短 UTC 起止窗口 ___、Run ___、请求键 ___、对象摘要 ___；独立审批人核对计划并签署决定 ___；FeiSaMa 明确发出单次开始指令 ___。推荐默认：全部前置证明和跨 UID 服务验收通过后才签发；风险：过早开放会触发不可撤回的第三方外发与真实费用；未签发前真实入口保持关闭。停止后记录停止时刻 ___、撤销凭证 ___、未知冻结记录 ___、交接时间 ___与签收 ___。
+从已复核、不可被非授权用户改写的仓库根执行。核对脚本 owner 和账户、空目标、专组及 systemd 单元。仅安装 mock。异常即停，保留原根。
+
+```bash
+umask 077
+work=$(mktemp -d)
+vault=$(mktemp -d)
+PYTHONDONTWRITEBYTECODE=1 uv run --offline --no-project --python 3.12.13 python -I -B scripts/bounded_host_preflight.py --work "$work" --vault "$vault"
+bash scripts/bounded_host_setup.sh --dry-run
+sudo /usr/bin/bash scripts/bounded_host_setup.sh --apply
+sudo systemctl cat molt-egress.service
+```
+
+重新登录使组生效，当日执行。独立审批人亲自操作两条 sudo 审批命令，核对两侧计划及可信摘要后输入 confirm。
+
+```bash
+set -eu
+umask 077
+id
+repo=/opt/molt-egress
+cd "$repo"
+sudo systemctl start molt-egress.service
+sudo systemctl status --no-pager molt-egress.service
+ctl=(/usr/bin/python3 -B -E -s -S -m scripts.bounded_egress_service)
+export PYTHONDONTWRITEBYTECODE=1
+"${ctl[@]}" prepare
+sudo "${ctl[@]}" preview
+read -r -p 'confirm digest: ' digest
+sudo "${ctl[@]}" approve --confirm "$digest"
+work=$(mktemp -d)
+bwrap --die-with-parent --new-session --unshare-user --disable-userns --unshare-pid \
+  --unshare-ipc --unshare-uts --unshare-cgroup --unshare-net --cap-drop ALL \
+  --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+  --ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind "$repo" /repo \
+  --ro-bind /run/molt-egress/control /run/molt-egress/control \
+  --bind "$work" /workspace --dev /dev --proc /proc --tmpfs /tmp --clearenv \
+  --setenv PATH /usr/bin:/bin --setenv PYTHONPATH /repo --setenv HOME /tmp \
+  --setenv PYTHONDONTWRITEBYTECODE 1 --chdir /repo -- \
+  /usr/bin/python3 -B /repo/scripts/bounded_bridge_probe.py
+```
+
+审批人撤销，保管人另存摘要，停机。紧急停机直接执行最后一条。
+
+```bash
+sudo "${ctl[@]}" revoke
+"${ctl[@]}" collect --vault /var/lib/molt-custody
+sudo systemctl stop molt-egress.service
+```
+
+## 共享账户单次风险裁决
+
+- [ ] 已读[账户风险与保管方案](bounded-budget-identity-plan.md)。接受现有共享账户单次暴露（缓存约 ¥14.36 可能全部损失，额外扣款上界未知）___ / 拒绝并保持关闭 ___ / 专户另议 ___。签名与 UTC ___。
+
+## 真实单次签令（当前关闭，真实接线与独立验收后填写）
+
+按 [ADR-0053](../decisions/0053-bounded-real-transport-and-isolation-preparation.md) 执行。合成摘要和命令仅限演练。
+
+- [ ] 宿主、网络、凭据、计费及回执复核证据 ___，独立复核人及可信渠道 ___，执行前余额与账单时间 ___。
+- [ ] UTC 起止 ___，版本 ___，Run ___，原请求键 ___，对象、输入和双侧请求摘要 ___。
+- [ ] 独立审批人姓名、UID、确认摘要、决定与 UTC ___。FeiSaMa 明示单次开始指令及 UTC ___。
+- [ ] 停机人及 UTC ___，吊销凭证 ___，执行后余额与逐笔核账 ___，未知冻结与原键 ___。
+- [ ] 保管人、私库、独立锚点及交接签收时间 ___，复审日期 ___。

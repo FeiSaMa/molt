@@ -205,4 +205,8 @@ PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I -B scripts/bounded_host_preflight.
 
 JSON 的 offline_missing 为空时返回 0，缺工具、包版本或目录条件返回 1。附加 `--real` 恒返回 2。只查系统路径、pacman 本地归属版本、可执行文件摘要、本机 UID、systemd 用户状态、代理变量名存在性、本机 443 监听和防火墙工具。凭据字段固定为引用。工具存在、包版本与监听观察无法证明 sudo 权限、二进制真实性、规则生效或远端可达。另核对可信摘要与版本，按上文复验隔离。真实保管目录由独立保管人核查。
 
-本轮测试以合成连接器替换 TCP 和 TLS 流，使用实际 HTTP 解析与 wire 校验。仅接受已知 Content-Length 的未压缩 JSON，正文上限 8192 B，操作超时 10 秒；不支持分块传输。证书链、主机名真实握手、生产连接器、桥、服务、实际 key 格式、费用及远端兼容均待验。无脚本构造 HTTPS 出口。固定 fixture 的验收和复核继续用于 synthetic。关闭真实入口，任何失败按原 Run 键只读核账。
+当前 HTTPS 限制见 ADR-0053 补充。固定捕获请求 1829 B → 非流式 1790 B → 经校验 SSE。非流式样例含 logprobs:null 与 cached_tokens，实际响应自报若超出固定模型、字段或用量范围则冻结。未验证在线 TLS、实际价格、密钥及服务端返回。
+
+### 宿主 mock 验收
+
+按[执行单](FINAL-EXECUTABLE-AUTHORIZATION.md)在经复核的干净副本运行。安装前核对脚本 owner、系统 Python、两个 fixture、独立 UID 与 sudo 记录。服务端一次一连接，4 B 无符号大端长度加操作字节及负载，写后半关闭，入站至多 4097 B，5 秒读时限。桥只转发 D 加完整捕获正文，固定监听沙箱回环，一次即退出。SO_PEERCRED 拒绝服务与发起 UID 审批。独立复核人核对 preview 的任务、日期、Run、派发键、对象和 confirm，错误摘要必须拒绝。沙箱只见只读程序与单个 socket。检查独立网络空间只有 lo、OpenCode verified、一次观察、撤销后清单 synthetic_verified 和 100 分冻结。失败或超时停止并核查原根，unknown 保留，禁止重新建根重跑。服务串行处理，撤销可能排队，紧急时先阻断并停服务。重启仅可沿用原根。回滚停服务、撤销组访问，保留只读程序和私有证据供复核。
