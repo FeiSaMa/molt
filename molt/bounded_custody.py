@@ -105,7 +105,9 @@ def _manifest(root, raw, day, key, response, observed):
         version=1,
         model_observation=dict(
             requested=decision["proposal"]["model"],
-            source="provider self-report" if real else "synthetic fixture; export clock UTC",
+            source="provider_self_report; observed_at=export_clock_UTC"
+            if real
+            else "synthetic fixture; export clock UTC",
             reported=metadata.get("provider_model", "unknown"),
             system_fingerprint=metadata.get("system_fingerprint", "unknown"),
             observed_at=gate.datetime.now(gate.UTC).isoformat(),

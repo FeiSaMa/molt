@@ -79,7 +79,7 @@ done
 "${policy[@]}" --check "$STAGE"
 ```
 
-仅获部署授权后继续。源码归档只含受跟踪文件，核实无链接、无本地缓存，目录权限允许出口 UID 只读。先核对空目标、无同名 nft 表、无额外 drop-in、无同 UID 进程、mock 已停。短期凭据由保管人通过受保护通道预置到 /etc/molt-egress/provider，目录 root 0700，普通文件 root 0400，单链接，16–256 字节 ASCII 字母数字、下划线或短横线，无换行。禁止命令行传值。检查仅取元数据。
+仅获部署授权后继续。源码归档只含受跟踪文件，核实无链接、无本地缓存，目录权限允许出口 UID 只读；安装前须核对 `git ls-files` 与实际文件摘要（当前模板 find 不足以单独证明无本地修改）。当前渲染器把 `--keeper` 绑定为发起 UID（默认 `feisama`）；若指定其他保管人 UID，须修改并重新验收渲染参数，不能用未验收参数直接 collect。先核对空目标、无同名 nft 表、无额外 drop-in、无同 UID 进程、mock 已停。短期凭据由保管人通过受保护通道预置到 /etc/molt-egress/provider，目录 root 0700，普通文件 root 0400，单链接，16–256 字节 ASCII 字母数字、下划线或短横线，无换行。禁止命令行传值。检查仅取元数据。
 
 ```bash
 set -eu
@@ -142,5 +142,5 @@ sudo nft list table inet molt_once
 ## 执行后验收与签收
 
 - [ ] 停机 UTC、撤销与未知冻结记录 ___。保管人在可信渠道取得 anchor 后运行 `/usr/bin/python3 -B -E -s -S -m scripts.bounded_review "/var/lib/molt-custody/$anchor" "$anchor"`。记录清单锚点、交接双方、独立复核结果与 30 天复审日 ___。
-- [ ] 检查实际响应字段兼容性、排序与 SSE、报告模型/版本/指纹、usage/token 自报 ___。response_verified 仅表示本地校验通过。拒收或缺失时记 unknown，并记录派发阶段与可用观测。
+- [ ] 检查实际响应字段兼容性、排序与 SSE、报告模型/版本/指纹、usage/token 自报 ___。response_verified 仅表示本地校验通过。拒收或缺失时记 unknown，并记录派发阶段与可用观测。完整响应（仅固定 integer-sort/v1 例外）保存在服务私有 `/var/lib/molt-custody` 之外的 `/var/lib/molt-production/run/response`（JSON 编码 hex、0600）；独立复算由 root 或 `molt-egress` 角色读取执行，保管人仅持摘要清单与独立锚点，30 天复审/续封由你指定的责任人执行。
 - [ ] 核对结束余额、交易流水、实际费用、延迟入账与账户差额 ___。记录凭据吊销时间、回执、控制台失效证明 ___。未知或争议续封。禁止用再次模型调用验证吊销。

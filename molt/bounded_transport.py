@@ -89,6 +89,9 @@ class DeepSeekTransport:
     def _request(self, body):
         host = "api.deepseek.com"
         _require(TARGET == (f"https://{host}:443", "POST", "/chat/completions"))
+        # Validate the protected credential before any socket/TLS attempt.
+        secret = self._credential()
+        _require(type(secret) is bytes and re.fullmatch(rb"[A-Za-z0-9_-]{16,256}", secret))
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_verify_locations(cafile="/etc/ssl/certs/ca-certificates.crt")
         _require(context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED)
@@ -103,8 +106,6 @@ class DeepSeekTransport:
         with self._connector(host, 443, timeout=remaining()) as sock:
             sock.settimeout(remaining())
             with context.wrap_socket(sock, server_hostname=host) as tls:
-                secret = self._credential()
-                _require(type(secret) is bytes and re.fullmatch(rb"[A-Za-z0-9_-]{16,256}", secret))
                 headers = (
                     b"POST /chat/completions HTTP/1.1\r\nHost: api.deepseek.com:443\r\n"
                     b"Content-Type: application/json\r\nAccept: application/json\r\n"
@@ -186,17 +187,25 @@ def _read_json(source):
     return raw
 
 
+def credential_stat_ok(info, uid):
+    """Accept systemd LoadCredential root-owned 0400+ACL or service-owned file."""
+    if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
+        return False
+    if info.st_uid == uid:
+        return stat.S_IMODE(info.st_mode) in (0o400, 0o600)
+    return info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o400
+
+
 def credential(directory):
     _require(directory.startswith("/") and os.path.realpath(directory) == directory)
     info = os.stat(directory)
-    _require(info.st_uid in (0, os.getuid()) and not info.st_mode & 0o022)
+    _require(info.st_uid in (0, os.getuid()) and info.st_mode & 0o077 == 0)
     with os.fdopen(
         os.open(os.path.join(directory, "provider"), os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY),
         "rb",
     ) as stream:
         info = os.fstat(stream.fileno())
-        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
-        _require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) in (0o400, 0o600))
+        _require(credential_stat_ok(info, os.getuid()))
         value = stream.read(257)
         _require(re.fullmatch(rb"[A-Za-z0-9_-]{16,256}", value))
         return value

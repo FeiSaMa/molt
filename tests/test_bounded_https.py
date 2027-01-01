@@ -169,8 +169,12 @@ def test_closed_failure(link, fault):
     assert err.value.__context__ is None and SECRET.decode() not in str(err.value)
     with pytest.raises(ValueError):
         channel._send(RAW, date.today(), proposal, grant, "x")
-    connector.assert_called_once()
-    assert sock.sendall.call_count <= 1
+    if fault in (None, 42, b"", b"x" * 257, b"x\r\n" * 12):
+        connector.assert_not_called()
+        sock.sendall.assert_not_called()
+    else:
+        connector.assert_called_once()
+        assert sock.sendall.call_count <= 1
 
 
 def test_inventory(tmp_path, monkeypatch, capsys):
@@ -228,7 +232,7 @@ def test_handshake_failure(link, monkeypatch):
     with pytest.raises(transport.TransportDisabled):
         channel._send(RAW, date.today(), proposal, grant, "x")
     connector.assert_called_once()
-    provider.assert_not_called()
+    provider.assert_called_once()
     sock.sendall.assert_not_called()
 
 
@@ -375,14 +379,51 @@ def test_production(tmp_path, link, status):
     )
     assert service.fixture is None
     if status == 200:
+        response_file = service.root / "response"
+        assert response_file.stat().st_mode & 0o777 == 0o600
+        hex_text = json.loads(response_file.read_text())
+        assert bytes.fromhex(hex_text) == data
+        assert hex_text.encode() not in manifest and data not in manifest
         assert saved["receipt"]["receipt"]["real_cost"] == "unknown"
         assert json.loads(manifest)["model_observation"]["reported"] == json.loads(data)["model"]
         assert json.loads(manifest)["observation"]["metrics"]["usage"] == json.loads(data)["usage"]
+    else:
+        assert not (service.root / "response").exists()
     assert SECRET not in (tmp_path / "final").read_bytes()
     assert json.loads(manifest)["observation"]["metrics"]["http"] == status
     assert json.loads(manifest)["status"] == ("response_verified" if status == 200 else "unknown")
     connector.assert_called_once()
     provider.assert_called_once()
+
+
+def test_credential_stat_forms():
+    import stat
+    from types import SimpleNamespace
+
+    def info(uid, mode):
+        return SimpleNamespace(st_mode=stat.S_IFREG | mode, st_uid=uid, st_nlink=1)
+
+    assert transport.credential_stat_ok(info(0, 0o400), 1000)
+    assert transport.credential_stat_ok(info(1000, 0o600), 1000)
+    assert transport.credential_stat_ok(info(1000, 0o400), 1000)
+    assert not transport.credential_stat_ok(info(0, 0o600), 1000)
+    assert not transport.credential_stat_ok(info(2000, 0o400), 1000)
+
+
+def test_bad_credential_before_connect(link):
+    channel, connector, sock, provider = link
+    provider.return_value = b"bad"
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
+    grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
+    with pytest.raises(transport.TransportDisabled):
+        channel._send(RAW, date.today(), proposal, grant, "x")
+    connector.assert_not_called()
+    sock.sendall.assert_not_called()
 
 
 def test_credential(tmp_path):
