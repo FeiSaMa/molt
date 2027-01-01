@@ -190,6 +190,10 @@ normal/fixture 为 1 次实际 OpenCode 请求、0 重试放行、1 次上游模
 `thinkpad-evidence/environment-transport.txt`，逐模式清单在 `thinkpad-evidence/transport-custody/`。
 清单中的 `model_observation` 当前为合成/导出时钟占位；真实实现必须记录实际观察 UTC，并分别保存响应自报与宿主/出口独立观察。
 真实 Provider/凭据/费用、真实人工身份、真实出口强制与外部锚点仍未验证；真实入口关闭。
+最新 `bounded_transport.py` 代码已在 ThinkPad 以同一 bwrap + 真实 OpenCode + 本地模拟 Provider
+复跑 14 模式全部 `passed=true`，14 份保管清单本地独立复核 `review_rc=0`；只读 preflight
+证据为 `thinkpad-evidence/preflight.json`、环境摘要 `thinkpad-evidence/environment-real-transport.txt`。
+DeepSeek HTTPS 适配器仅以注入 connector/凭据回调与本地 mock 测试验证，未建立真实连接。
 
 ## P2-4 HTTPS 与隔离准备（#197 已合并，ADR-0053 待评审）
 

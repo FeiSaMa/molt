@@ -2,6 +2,13 @@
 
 2027-01-01，依据维护者提供的本地非侵入观测、#197 交接和 [ADR-0053](../decisions/0053-bounded-real-transport-and-isolation-preparation.md)。本轮仅离线。ThinkPad 为 Arch Linux，普通用户 feisama UID 1000，bwrap 0.13.1、opencode 2.6.7、/usr/bin/python3 3.14.10。sudo -n 需密码，用户 systemd degraded。已有 systemd-run、runuser、setpriv、nsenter、socat，缺 slirp4netns、pasta。保留沙箱独立 netns 内只有 lo 的策略。
 
+2027-01-01 ThinkPad 只读 preflight（`scripts/bounded_host_preflight.py --work ... --vault ...`）
+已实跑并保存 `thinkpad-evidence/preflight.json`：`offline_missing=[]`（离线前提通过），
+`real_ready=false`，`real_missing=[budget proof, identity and bridge acceptance, network enforcement, custody, single-run authorization]`；
+当前仅 `feisama` UID 1000，`molt-egress` 未创建，`systemd_user=degraded`，`proxy_present=false`，
+443 无监听，无 slirp4netns/pasta；bwrap 0.13.1、opencode 2.6.7、python 3.14.10 摘要已记录。
+上述均为只读观测，未改宿主、未读取凭据值、未验证 firewall_tool 的实际旁路封锁。
+
 ## 预算取证
 
 ~/bin/quota 的缓存显示共享 DeepSeek 官方 API 账户约 ¥14.36。本地未见每 key 或每请求服务端硬限证明。报价、隐藏 token、失败计费、结算延迟均未知。按 ADR-0052，默认使用独立预付账户，余额 ≤100 分且关闭透支、自动充值和共享扣款。也可提供覆盖全部计费项的 Provider 强制硬限。缺证关闭。
