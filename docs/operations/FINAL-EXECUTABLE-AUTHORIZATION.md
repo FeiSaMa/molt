@@ -125,6 +125,8 @@ ctl=("${py[@]}" -m scripts.bounded_egress_service)
 
 记录 UTC ___、OpenCode 请求捕获与双侧摘要/字节 ___、bridge 结果和门禁阶段 ___、审批与派发键 ___、授权尝试数与实际观测 ___、HTTP 与耗时 ___、规范化和 SSE 摘要 ___、出口计数增量 ___。失败或超时立即停止，HTTP 200 仅表示收到相应状态。失败后的放行记录只给出尝试上限，未知项保留 unknown，原键冻结 ¥1，禁止重试。紧急情况跳到 stop，保留原根。
 
+**窗口/持久化门禁事实**：程序仅强制审批创建后的 3600 秒 TTL（`now < expires_at`）与固定 `valid_day`；签令 UTC 字符串不被程序解析，签令窗口必须落在审批有效期内且由操作者在窗口内批准/派发；窗口开始/结束的精确程序强制未实现（需另行审批变更）。完整响应仅因已批准的固定 `integer-sort/v1` 例外以 hex 保存在服务私有 `run/response`（0600，30 天复审），不进入导出清单、日志或仓库，也不扩展至其他任务/模型/输入。
+
 ## 停机与回退
 
 到期、异常或未知也立即撤销、停机、交接，不等账单。正常路径先由审批人 revoke，保管人 collect，记录独立 SHA-256。新终端在 /opt/molt-production 下设置 ctl=(/usr/bin/python3 -B -E -s -S -m scripts.bounded_egress_service)，按标明的身份执行。停机后确认 inactive、禁用自启、专 UID 无进程并吊销凭据。异常停机优先在宿主切断出口，保全证据。回退只使用已验收的独立 mock 单元与原状态，保留生产根、原键及证据。确认停机并吊销后由 root 核对本次表指纹与终值，再单独执行 `nft delete table inet molt_once` 回退网络。

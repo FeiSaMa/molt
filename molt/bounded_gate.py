@@ -385,6 +385,14 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
         _require(crash is None or crash in STAGES[1:] or crash == "before_provider_attempt")
         real = approval["proposal"]["transport"] == "real-explicit"
         if real:
+            # Approved exception: raw response persistence is limited to the fixed
+            # integer-sort/v1 synthetic task in the protected local private root.
+            _require(
+                approval["proposal"]["task_hash"] == sha256_bytes(TASK.encode())
+                and approval["proposal"]["input_hash"] == sha256_bytes(INPUT)
+                and approval["proposal"]["model"] == MODEL
+                and approval["proposal"]["provider"] == "deepseek"
+            )
             _require(transport is not None and transport.production and response is None)
         else:
             _require(transport is None or not transport.production)
