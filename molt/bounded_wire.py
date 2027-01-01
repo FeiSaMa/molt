@@ -109,7 +109,13 @@ def completion(raw):
     choices = obj["choices"]
     _require(type(choices) is list and len(choices) == 1)
     choice = choices[0]
-    _require(type(choice) is dict and set(choice) == {"index", "message", "finish_reason"})
+    _require(
+        type(choice) is dict
+        and {"index", "message", "finish_reason"} <= choice.keys()
+        <= {"index", "message", "finish_reason", "logprobs"}
+    )
+    if "logprobs" in choice:
+        _require(choice["logprobs"] is None)
     _tokens(choice["index"], 0)
     msg = choice["message"]
     _require(
@@ -128,6 +134,7 @@ def completion(raw):
             "prompt_tokens",
             "completion_tokens",
             "total_tokens",
+            "prompt_tokens_details",
             "prompt_cache_hit_tokens",
             "prompt_cache_miss_tokens",
             "completion_tokens_details",
@@ -143,6 +150,12 @@ def completion(raw):
             + _tokens(usage["prompt_cache_miss_tokens"], prompt)
             == prompt
         )
+    if "prompt_tokens_details" in usage:
+        details = usage["prompt_tokens_details"]
+        _require(type(details) is dict and set(details) == {"cached_tokens"})
+        cached = _tokens(details["cached_tokens"], prompt)
+        if "prompt_cache_hit_tokens" in usage:
+            _require(cached == usage["prompt_cache_hit_tokens"])
     if "completion_tokens_details" in usage:
         _require(_encode(usage["completion_tokens_details"]) == b'{"reasoning_tokens":0}')
     content = msg["content"].encode()
@@ -169,8 +182,19 @@ def to_sse(raw):
     message = obj.pop("choices")[0]["message"]
     obj["object"] = "chat.completion.chunk"
     return (
-        event(dict(obj, choices=[dict(index=0, delta=message, finish_reason=None)]))
-        + event(dict(obj, choices=[dict(index=0, delta={}, finish_reason="stop")], usage=usage))
+        event(
+            dict(
+                obj,
+                choices=[dict(index=0, delta=message, finish_reason=None, logprobs=None)],
+            )
+        )
+        + event(
+            dict(
+                obj,
+                choices=[dict(index=0, delta={}, finish_reason="stop", logprobs=None)],
+                usage=usage,
+            )
+        )
         + b"data: [DONE]\n\n"
     )
 
@@ -187,30 +211,49 @@ def from_sse(raw):
         if i == 0:
             header = {k: v for k, v in obj.items() if k not in ("choices", "usage")}
         if i == len(chunks) - 1:
+            final_choices = obj.get("choices")
+            _require(type(final_choices) is list and len(final_choices) == 1)
+            final_choice = final_choices[0]
+            _require(
+                type(final_choice) is dict
+                and set(final_choice)
+                in (
+                    {"index", "delta", "finish_reason"},
+                    {"index", "delta", "finish_reason", "logprobs"},
+                )
+            )
+            if "logprobs" in final_choice:
+                _require(final_choice["logprobs"] is None)
+            expected_final = dict(index=0, delta={}, finish_reason="stop")
+            if "logprobs" in final_choice:
+                expected_final["logprobs"] = None
             _require(
                 "usage" in obj
                 and _encode(obj)
-                == _encode(
-                    dict(
-                        header,
-                        choices=[dict(index=0, delta={}, finish_reason="stop")],
-                        usage=obj["usage"],
-                    )
-                )
+                == _encode(dict(header, choices=[expected_final], usage=obj["usage"]))
             )
             break
         choices = obj.get("choices")
         _require(type(choices) is list and len(choices) == 1 and isinstance(choices[0], dict))
-        delta = choices[0].get("delta")
+        choice = choices[0]
+        _require(
+            set(choice) in (
+                {"index", "delta", "finish_reason"},
+                {"index", "delta", "finish_reason", "logprobs"},
+            )
+        )
+        if "logprobs" in choice:
+            _require(choice["logprobs"] is None)
+        delta = choice.get("delta")
         _require(type(delta) is dict and isinstance(delta.get("content"), str))
         fragment = delta["content"]
         expected = {"content": fragment}
         if i == 0:
             expected["role"] = "assistant"
-        _require(
-            _encode(obj)
-            == _encode(dict(header, choices=[dict(index=0, delta=expected, finish_reason=None)]))
-        )
+        expected_choice = dict(index=0, delta=expected, finish_reason=None)
+        if "logprobs" in choice:
+            expected_choice["logprobs"] = None
+        _require(_encode(obj) == _encode(dict(header, choices=[expected_choice])))
         content += fragment
     message = dict(role="assistant", content=content)
     return completion(

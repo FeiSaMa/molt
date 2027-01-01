@@ -22,7 +22,7 @@ STAGES = (
     "after_terminal",
     "after_receipt",
 )
-FIXTURE = "fbbefa2a4e6094f2c950e4d2932dc6ad550d0c440bf58198e8ac09ec908b66bf"
+FIXTURE = "0f950386383a3235c7ae1cbc5475a593a33f9256dfd7c64aafe66c6fc4aabd7b"
 
 
 def proposal(root: Path, raw, day):

@@ -65,12 +65,16 @@ def test_fixture():
                 wire.from_sse(bad)
     obj = json.loads(RESPONSE)
     obj.pop("system_fingerprint")
+    obj["choices"][0].pop("logprobs")
     obj["usage"] = {
         k: v
         for k, v in obj["usage"].items()
         if k in ("prompt_tokens", "completion_tokens", "total_tokens")
     }
     assert wire.completion(json.dumps(obj).encode())[0] == content
+    # Official example fields are accepted; malformed forms are rejected.
+    assert json.loads(RESPONSE)["choices"][0]["logprobs"] is None
+    assert json.loads(RESPONSE)["usage"]["prompt_tokens_details"] == {"cached_tokens": 0}
 
 
 @pytest.mark.parametrize(
@@ -86,6 +90,11 @@ def test_fixture():
         ("usage.prompt_tokens", True),
         ("usage.completion_tokens", 129),
         ("usage.prompt_cache_hit_tokens", 2),
+        ("choices.0.logprobs", {}),
+        ("usage.prompt_tokens_details", {"cached_tokens": True}),
+        ("usage.prompt_tokens_details", {"cached_tokens": 999}),
+        ("usage.prompt_tokens_details", {"cached_tokens": 0, "extra": 1}),
+        ("usage.prompt_tokens_details", {"cached_tokens": 1}),
         ("extra", 0),
         ("model", "x"),
         ("created", False),
@@ -111,6 +120,13 @@ def test_multiple_missing():
     obj["choices"].pop()
     with pytest.raises(ValueError):
         wire.completion(json.dumps(obj).encode())
+
+
+def test_official_optional_fields_absent():
+    obj = json.loads(RESPONSE)
+    obj["choices"][0].pop("logprobs")
+    obj["usage"].pop("prompt_tokens_details")
+    assert wire.completion(json.dumps(obj).encode())[0] == b"[-1,0,2,4,4]"
 
 
 @pytest.fixture
