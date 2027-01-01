@@ -2,13 +2,14 @@
 as_of: 2027-01-01
 baseline: fbf5589
 branch: work/p2-1-m4-reacceptance
-scope: P2-1 M4 re-evaluation of R1–R16, ADR-0035 invariants and ADR-0036/0037 limits against S3b–S3d evidence, with remaining gaps for maintainer review
+scope: P2-1 M4 re-evaluation of R1–R16, ADR-0035 invariants and ADR-0036/0037 limits against S3b–S3d evidence, with remaining gaps for follow-up
+ruling: 2027-01-01 maintainer FeiSaMa accepted the re-evaluation conclusion; M4 remains open (not CLOSED)
 does_not_own: Gate definitions — long-term-architecture.md; phase/status tokens — docs/roadmap.md; acceptance ledger — maintainer-held outside the repository; ADR decisions — docs/decisions/
 ```
 
 # M4 验收矩阵（2027-01-01 重评）
 
-**建议暂不关闭 M4，待维护者裁决。** 5 项本地实现、10 项部分覆盖、1 项非声明、0 项 `OPEN`。仍缺少非实现方可据以确认**同一首条绑定及其 Snapshot 当时已提交**的材料。M5-S3 的关闭结论仅适用于该切片。Phase 2 仍在进行中。
+**维护者裁决（2027-01-01）：接受本次重评结论，M4 暂不关闭。** 5 项本地实现、10 项部分覆盖、1 项非声明、0 项 `OPEN`。仍缺少非实现方可据以确认**同一首条绑定及其 Snapshot 当时已提交**的材料；下一步优先补齐 R1/R10 共用的首条绑定提交证据，沿用 ADR-0029 D3 且不扩大架构范围。M5-S3 的关闭结论仅适用于该切片。Phase 2 仍在进行中。
 
 ## M4 门槛与证据口径
 
@@ -133,6 +134,6 @@ does_not_own: Gate definitions — long-term-architecture.md; phase/status token
 | R7、R12 | [ADR-0044 V8](../decisions/0044-m5-s3d-acceptance.md) 只验所给材料的关联。临时路径和沙箱选项、原始流未完整保存，`config_digest`、`stderr_digest` 及写任务 `stdout_digest` 为 `linked_only`。通用 Evidence/Artifact 查询超出本次回执范围。Router 真实 V5/V8 仍未验证，不承诺该宿主可部署。 |
 | R13 | [ADR-0034](../decisions/0034-snapshot-reference-lifecycle.md) 以 Binding 的 fsync 为唯一提交点。释放、墓碑和回收强制接入另议。若回收依赖该投影，`lookup` 或 `assert_reclaimable` 只是前置条件之一。 |
 
-## 结论与 M4 重评建议
+## 结论、维护者裁决与后续
 
-建议维护者接受上述三项证据升级，**暂不关闭 M4**。`OPEN` 归零不代表全部子句通过。优先复核 A 中同一首条绑定的提交事实与内容，证据充分后再由维护者裁决。B、C 按既有路线和授权处理，D 保留边界。[ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md) 已接受 Phase 2 进入资格，[ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) 与 [ADR-0046](../decisions/0046-architecture-principles.md) 未扩大本次验收范围。本文不改变阶段门槛、不替代维护者台账，也不声明 M4 或 Phase 2 完成。
+维护者 FeiSaMa 于 2027-01-01 **接受上述三项证据升级与重评结论，M4 暂不关闭**。`OPEN` 归零不代表全部子句通过。下一步优先补齐 A 中同一首条绑定的提交事实与内容材料，沿用 ADR-0029 D3，不扩大架构范围；证据充分后再由维护者裁决 M4 状态。B、C 按既有路线和授权处理，D 保留边界。[ADR-0038](../decisions/0038-phase2-entry-and-m5-slice.md) 已接受 Phase 2 进入资格，[ADR-0045](../decisions/0045-molt-responsibility-boundary-and-agent-facing-interface.md) 与 [ADR-0046](../decisions/0046-architecture-principles.md) 未扩大本次验收范围。本文不改变阶段门槛、不替代维护者台账，也不声明 M4 或 Phase 2 完成。
