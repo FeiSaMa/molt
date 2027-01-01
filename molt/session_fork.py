@@ -156,6 +156,7 @@ class _History:
 
 
 def _directory(stack, path):
+    _require(path.is_absolute())
     fd = os.open("/", s._DIR_FLAGS)
     stack.callback(os.close, fd)
     links = []
@@ -205,6 +206,8 @@ class _Files:
                 raise
             raise SessionCorrupt("unsafe session file") from exc
         self.stack.callback(os.close, fd)
+        if create:
+            os.fchmod(fd, 0o600)
         _require(s._check_regular(os.fstat(fd)))
         s._flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         self.fds[name] = fd

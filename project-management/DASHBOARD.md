@@ -21,7 +21,7 @@ Current status, blockers, NEXT and evidence index are maintained on this page. N
 
 | # | Blocker | Evidence | Task | verified_at |
 | --- | --- | --- | --- | --- |
-| — | M4 暂不关闭：首条绑定仍缺可供非实现方核对的同一 Snapshot 提交材料（R1、R10）；维护者已接受重评结论，下一步优先补齐该证据（沿用 ADR-0029 D3，不扩大架构范围）。Phase 1 无未结阻塞，M6/M7 正式入口未开放。 | [ADR-0029 D3](../docs/decisions/0029-run-snapshot-binding.md) · [M4 重评差集](../docs/recovery/m4-acceptance-matrix.md#剩余差集分类) · [S3d 验收](../docs/operations/s3d-acceptance.md) | P2-1 follow-up | 2027-01-01 |
+| — | M4 暂不关闭：R1/R10 首条绑定提交证据已补，待非实现方独立复核（R1、R10 仍为 PARTIAL）；维护者已接受重评结论，沿用 ADR-0029 D3，不扩大架构范围。Phase 1 无未结阻塞，M6/M7 正式入口未开放。P2-2 实现进行中，待独立验收。 | [ADR-0029 D3](../docs/decisions/0029-run-snapshot-binding.md) · [M4 重评差集](../docs/recovery/m4-acceptance-matrix.md#剩余差集分类) · [S3d 验收](../docs/operations/s3d-acceptance.md) | P2-1 follow-up / P2-2 | 2027-01-01 |
 
 ## In-flight
 
