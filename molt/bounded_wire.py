@@ -56,10 +56,16 @@ def decode(raw):
         raise ValueError("nested JSON") from None
 
 
+def _date_label(day):
+    weekdays = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return f"{weekdays[day.weekday()]} {months[day.month - 1]} {day.day:02d} {day.year:04d}"
+
+
 def normalize(raw: bytes, day: date):
     _require(type(raw) is bytes and len(raw) <= 4096 and type(day) is date)
     messages = [
-        dict(role="system", content=SYSTEM.format(day=day.strftime("%a %b %d %Y"))),
+        dict(role="system", content=SYSTEM.format(day=_date_label(day))),
         dict(role="user", content=TASK),
     ]
     body = dict(model=MODEL, messages=messages, thinking={"type": "disabled"}, max_tokens=128)

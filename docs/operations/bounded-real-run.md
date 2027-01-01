@@ -68,7 +68,7 @@ dispatch(root, raw, day, key, response) 只接受固定 completion.json 字节�
 各阶段独占创建并同步。recover 同参数只读核对整个链。仅完整回执为 synthetic_verified，
 包括成功也保留 100 分。丢失 key、缺件、损坏或中断均按 unknown 冻结，禁止重新建根、
 删除记录或续发。根路径由操作者预先固定，假定独占且防回滚，调用者负责保管身份。
-阶段异常注入模拟进程退出，掉电耐久性与恶意同 UID 篡改仍待验证。
+阶段异常注入模拟进程退出，掉电耐久性与恶意同 UID 篡改仍待验证。该模块是 **synthetic 原型**：未接入既有 `authorization_gate`/`consumption`/`run_intent`/`execution_receipt` 或真实派发入口，阶段名只是离线状态机标记，不是实际消费记录；真实路径必须另行接线并验证同一审批/消费/回执身份、真实审阅者、预算扣除与出口审计后才能进入单次授权。
 
 ### ThinkPad 实机验证（2027-01-01 已完成）
 

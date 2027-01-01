@@ -85,6 +85,7 @@ def _approval(root, raw, day, key):
 
 
 def approve(root, raw, day, *, reviewer, decision, reviewed, crash=None):
+    _require(crash in (None, "approved"))
     obj = proposal(root, raw, day)
     _require(
         reviewer == "reviewer" and not _same_actor(reviewer, obj["actor"]) and decision == "approve"

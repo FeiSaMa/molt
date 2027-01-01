@@ -143,11 +143,14 @@ def test_crash(root, stage):
     before = tree(root)
     result = gate.recover(root, RAW, DAY, key, RESPONSE)
     assert result["status"] == ("synthetic_verified" if stage == "after_receipt" else "unknown")
+    if stage != "after_receipt":
+        assert result["frozen_fen"] == 100
     assert tree(root) == before
     with pytest.raises((ValueError, OSError)):
         approve(root)
     if stage == "approved":
-        assert "approval_id" not in json.loads((root / gate.SLOT / stage).read_bytes())["approval"]
+        approved = json.loads((root / gate.SLOT / stage).read_bytes())["approval"]
+        assert approved["decision"] == "approve" and approved["reviewer"] == "reviewer"
     if stage != "approved":
         with pytest.raises((ValueError, OSError)):
             gate.dispatch(root, RAW, DAY, key, RESPONSE)
@@ -178,6 +181,26 @@ def test_conflict(root):
     assert all(b"[-1,0" not in data for data in tree(root).values())
     (root / gate.SLOT / "after_consumed").write_bytes(b"{}")
     assert gate.recover(root, RAW, DAY, key, RESPONSE)["status"] == "unknown"
+
+
+def test_approve_crash_validation(root):
+    with pytest.raises(ValueError):
+        approve(root, crash="reserved")
+    assert not root.joinpath(gate.SLOT).exists()
+
+
+def test_approve_slot_only_crash(root, monkeypatch):
+    def fail(*args):
+        raise InterruptedError
+
+    monkeypatch.setattr(gate, "_create", fail)
+    with pytest.raises(InterruptedError):
+        approve(root)
+    assert list((root / gate.SLOT).iterdir()) == []
+    assert gate.recover(root, RAW, DAY, "0" * 32, RESPONSE) == {
+        "status": "unknown",
+        "frozen_fen": 100,
+    }
 
 
 def test_probe(tmp_path, monkeypatch):
@@ -222,6 +245,50 @@ def test_mock_no_socket(mode, monkeypatch):
     }.get(mode, [200])
     assert call(False, "POST") == [403]
     assert [item["accepted"] for item in report["requests"]] == [True, False]
+
+
+def _report(mode):
+    base = {
+        "external_interfaces": ["lo"],
+        "external_probe": "OSError:101",
+        "trap": [],
+        "blocked": 0,
+        "rc": 0,
+    }
+    wire_entry = {"post": True, "approved_path": True, "wire": {}, "accepted": True}
+    if mode in ("normal", "fixture"):
+        return base | {
+            "requests": [wire_entry],
+            "output": {
+                "verified": True,
+                "tokens": {"input": 512, "output": 12, "reasoning": 0},
+            },
+        }
+    return base | {
+        "requests": [wire_entry, wire_entry | {"accepted": False}],
+        "blocked": 1,
+        "rc": 1,
+        "output": {"verified": False},
+    }
+
+
+def test_passed_contract():
+    assert probe.passed(_report("normal"), "normal")
+    assert probe.passed(_report("error500"), "error500")
+    for key, value in (
+        ("external_probe", "connected"),
+        ("external_interfaces", ["lo", "eth0"]),
+        ("trap", [{"path": 1}]),
+    ):
+        bad = _report("normal") | {key: value}
+        assert not probe.passed(bad, "normal")
+    too_many = _report("error500")
+    too_many["requests"].append(dict(too_many["requests"][0]))
+    too_many["blocked"] = 2
+    assert not probe.passed(too_many, "error500")
+    bad_tokens = _report("fixture")
+    bad_tokens["output"]["tokens"]["output"] = 13
+    assert not probe.passed(bad_tokens, "fixture")
 
 
 def test_snapshot_change(root):

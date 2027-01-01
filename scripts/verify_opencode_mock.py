@@ -171,6 +171,35 @@ def summarize(out):
     return result
 
 
+def passed(report, mode):
+    requests = report.get("requests", [])
+    if (
+        report.get("external_interfaces") != ["lo"]
+        or not str(report.get("external_probe", "")).startswith("OSError:")
+        or report.get("trap") != []
+        or not requests
+        or not requests[0].get("accepted")
+        or not all(r.get("post") and r.get("approved_path") and "wire" in r for r in requests)
+    ):
+        return False
+    if mode in ("normal", "fixture"):
+        return (
+            len(requests) == 1
+            and report.get("blocked") == 0
+            and report.get("rc") == 0
+            and report.get("output", {}).get("verified") is True
+            and report.get("output", {}).get("tokens")
+            == {"input": 512, "output": 12, "reasoning": 0}
+        )
+    return (
+        len(requests) == 2
+        and report.get("blocked") == 1
+        and requests[1].get("accepted") is False
+        and report.get("rc") == 1
+        and report.get("output", {}).get("verified") is False
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=MODES)
@@ -234,19 +263,7 @@ def main():
     requests = report["requests"]
     report.update(count=len(requests), blocked=max(0, len(requests) - 1))
     print(json.dumps(report))
-    ok = not report["trap"] and requests and requests[0]["accepted"]
-    ok = ok and all(r["post"] and r["approved_path"] and "wire" in r for r in requests)
-    if args.mode in ("normal", "fixture"):
-        ok = (
-            ok
-            and len(requests) == 1
-            and report["rc"] == 0
-            and report["output"].get("verified")
-            and report["output"].get("tokens")
-        )
-    else:
-        ok = ok and len(requests) > 1 and not report["output"].get("verified")
-    return 0 if ok else 1
+    return 0 if passed(report, args.mode) else 1
 
 
 if __name__ == "__main__":
