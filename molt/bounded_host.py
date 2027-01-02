@@ -116,7 +116,24 @@ class Host:
                 start = time.monotonic()
                 try:
                     gate.dispatch(*args, None, transport=self.production)
-                finally:
+                except Exception:
+                    self.observed = dict(
+                        elapsed_ms=int((time.monotonic() - start) * 1000),
+                        http=self.production.http_status,
+                    )
+                    rejection = self.production.rejection
+                    if rejection is not None:
+                        self.observed.update(
+                            rejection_reason=rejection["reason"],
+                            validator_version=rejection["validator_version"],
+                            rejected_response_retained=(self.root / "response-rejected").exists(),
+                        )
+                    if rejection is not None or os.path.lexists(
+                        self.root / gate.SLOT / "after_provider_attempt"
+                    ):
+                        _create(self.base / "observed", self.observed)
+                    raise
+                else:
                     self.observed = dict(
                         elapsed_ms=int((time.monotonic() - start) * 1000),
                         http=self.production.http_status,
@@ -132,18 +149,46 @@ class Host:
                 return to_sse(gate.stored_response(self.root))
             peer = LocalProvider(normalize(data, self.day)[0], self.fixture, "normal")
             try:
-                gate.dispatch(*args, self.fixture, mock=peer)
+                try:
+                    gate.dispatch(*args, self.fixture, mock=peer)
+                except Exception:
+                    self.observed = peer.observed
+                    if os.path.lexists(self.root / gate.SLOT / "after_provider_attempt"):
+                        _create(self.base / "observed", self.observed)
+                    raise
+                else:
+                    self.observed = peer.observed
+                    _create(self.base / "observed", self.observed)
             finally:
                 peer.close()
-                self.observed = peer.observed
-                _create(self.base / "observed", self.observed)
             return to_sse(self.fixture)
         if op == b"A":
-            confirm(self.root, self.day, self.key, "reviewer", data.decode("ascii"))
+            if data.startswith(b"{"):
+                request = decode(data, limit=4096)
+                _require(
+                    type(request) is dict
+                    and set(request) == {"confirm", "window"}
+                    and isinstance(request["confirm"], str)
+                )
+                confirm(
+                    self.root,
+                    self.day,
+                    self.key,
+                    "reviewer",
+                    request["confirm"],
+                    window=request["window"],
+                )
+            else:
+                confirm(self.root, self.day, self.key, "reviewer", data.decode("ascii"))
         else:
-            _require(not data)
             if op in (b"P", b"V"):
-                return _encode(preview(self.root, self.day, self.key, "reviewer"))
+                window = None
+                if data:
+                    request = decode(data, limit=4096)
+                    _require(type(request) is dict and set(request) == {"window"})
+                    window = gate.normalize_window(request["window"])
+                return _encode(preview(self.root, self.day, self.key, "reviewer", window))
+            _require(not data)
             if op == b"R":
                 gate.revoke(*args, actor="reviewer", reason="stop")
             elif op == b"E":

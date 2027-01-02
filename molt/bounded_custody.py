@@ -20,7 +20,7 @@ def _entry(path, *, private=True):
 
 
 def _manifest(root, raw, day, key, response, observed):
-    decision = gate._decision(root, raw, day, key)
+    decision = gate._stored_decision(root, raw, day, key)
     slot = root / gate.SLOT
     _private(slot)
     _require(

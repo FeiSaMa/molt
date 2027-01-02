@@ -5,8 +5,9 @@ import os
 import pwd
 from pathlib import Path
 
+from molt import bounded_gate as gate
 from molt.bounded_host import SOCKET, Host, call, collect, listen
-from molt.bounded_run import _require
+from molt.bounded_run import _encode, _require
 from molt.bounded_transport import production
 
 
@@ -22,6 +23,8 @@ def main():
     profile.add_argument("--mock", action="store_true")
     profile.add_argument("--production", metavar="PINNED_IPV4")
     parser.add_argument("--confirm")
+    parser.add_argument("--window-start")
+    parser.add_argument("--window-end")
     parser.add_argument("--vault", type=Path)
     args = parser.parse_args()
     if args.action == "serve":
@@ -43,9 +46,21 @@ def main():
     elif args.action == "collect":
         print(collect(SOCKET, args.vault))
     else:
+        if (args.window_start is None) != (args.window_end is None):
+            raise SystemExit("--window-start and --window-end must be supplied together")
+        window = (
+            gate.normalize_window({"start": args.window_start, "end": args.window_end})
+            if args.window_start is not None
+            else None
+        )
         frame = dict(prepare=b"P", preview=b"V", revoke=b"R", approve=b"A")[args.action]
-        if args.action == "approve":
-            frame += args.confirm.encode("ascii")
+        if args.action in ("prepare", "preview") and window is not None:
+            frame += _encode({"window": window})
+        elif args.action == "approve":
+            if window is not None:
+                frame += _encode({"confirm": args.confirm, "window": window})
+            else:
+                frame += args.confirm.encode("ascii")
         print(call(SOCKET, frame).decode("ascii"))
 
 

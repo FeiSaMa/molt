@@ -1,7 +1,7 @@
 import io
 import json
 import ssl
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -350,9 +350,18 @@ def test_production(tmp_path, link, status):
     data = RESULT.replace(b"synthetic-1", b"dynamic-id") + b" "
     reply(sock, data, status)
     service = Host(tmp_path, sandbox=10101, reviewer=10102, keeper=10101, production=channel)
-    plan = json.loads(service.handle(10102, b"V"))
+    now = datetime.now(UTC)
+    window = {
+        "start": (now - timedelta(minutes=1)).isoformat(),
+        "end": (now + timedelta(minutes=10)).isoformat(),
+    }
+    payload = json.dumps({"window": window}, separators=(",", ":")).encode()
+    plan = json.loads(service.handle(10102, b"V" + payload))
     assert plan["decision"]["proposal"]["transport"] == "real-explicit"
-    service.handle(10102, b"A" + plan["confirm"].encode())
+    approval = json.dumps(
+        {"confirm": plan["confirm"], "window": window}, separators=(",", ":")
+    ).encode()
+    service.handle(10102, b"A" + approval)
     args = service.root, service.raw, service.day, service.key
     if status == 200:
         assert service.handle(10101, b"D" + service.raw) == transport.to_sse(data)
@@ -537,3 +546,47 @@ def test_production_injected_file(tmp_path, monkeypatch, link):
     with pytest.raises(ValueError):
         channel._peer._exchange(BODY)
     tls.sendall.assert_called_once()
+
+
+def test_window_check_blocks_before_tls_send(tmp_path, link):
+    channel, connector, sock, provider = link
+    reply(sock)
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) >= 3:
+            raise transport.WindowClosed("closed")
+
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
+    grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
+    with pytest.raises(transport.WindowClosed):
+        channel._send(RAW, date.today(), proposal, grant, "x", check_window=check)
+    connector.assert_called_once()
+    provider.assert_called_once()
+    sock.sendall.assert_not_called()
+    assert len(calls) == 3
+
+
+def test_deadline_blocks_connector(tmp_path, link, monkeypatch):
+    from time import monotonic
+
+    channel, connector, sock, provider = link
+    reply(sock)
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
+    grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
+    with pytest.raises(transport.TransportDisabled):
+        channel._send(RAW, date.today(), proposal, grant, "x", deadline=monotonic() - 1)
+    assert channel.rejection and channel.rejection["reason"] == "transport_timeout"
+    connector.assert_not_called()
+    sock.sendall.assert_not_called()

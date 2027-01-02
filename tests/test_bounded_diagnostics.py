@@ -1,7 +1,7 @@
 import io
 import json
 import ssl
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -48,8 +48,17 @@ def reply(sock, data=RESULT, status=200):
 def production_host(tmp_path, channel):
     tmp_path.chmod(0o700)
     service = Host(tmp_path, sandbox=10101, reviewer=10102, keeper=10101, production=channel)
-    plan = json.loads(service.handle(10102, b"V"))
-    service.handle(10102, b"A" + plan["confirm"].encode())
+    now = datetime.now(UTC)
+    window = {
+        "start": (now - timedelta(minutes=1)).isoformat(),
+        "end": (now + timedelta(minutes=10)).isoformat(),
+    }
+    payload = json.dumps({"window": window}, separators=(",", ":")).encode()
+    plan = json.loads(service.handle(10102, b"V" + payload))
+    approval = json.dumps(
+        {"confirm": plan["confirm"], "window": window}, separators=(",", ":")
+    ).encode()
+    service.handle(10102, b"A" + approval)
     return service, plan
 
 
