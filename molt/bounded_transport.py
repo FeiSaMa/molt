@@ -92,7 +92,7 @@ class ControlledEgress:
             return self._peer._exchange(body, check_window=check_window, deadline=deadline)
         _require(self._peer.server.server_address == (HOST, self._port))
         _require(self._peer.server.server_port == self._port)
-        result = LocalProvider.send(self._peer, body, check_window=check_window)
+        result = LocalProvider.send(self._peer, body, check_window=check_window, deadline=deadline)
         _require(self._peer.observed == [sha256_bytes(body)])
         return result
 
@@ -161,7 +161,7 @@ class DeepSeekTransport:
         )
         deadline_limit = monotonic() + 10
         if deadline is not None:
-            deadline_limit = min(deadline_limit, monotonic() + max(0.0, deadline))
+            deadline_limit = min(deadline_limit, deadline)
 
         def remaining():
             seconds = deadline_limit - monotonic()

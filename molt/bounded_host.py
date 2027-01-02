@@ -149,11 +149,18 @@ class Host:
                 return to_sse(gate.stored_response(self.root))
             peer = LocalProvider(normalize(data, self.day)[0], self.fixture, "normal")
             try:
-                gate.dispatch(*args, self.fixture, mock=peer)
+                try:
+                    gate.dispatch(*args, self.fixture, mock=peer)
+                except Exception:
+                    self.observed = peer.observed
+                    if os.path.lexists(self.root / gate.SLOT / "after_provider_attempt"):
+                        _create(self.base / "observed", self.observed)
+                    raise
+                else:
+                    self.observed = peer.observed
+                    _create(self.base / "observed", self.observed)
             finally:
                 peer.close()
-                self.observed = peer.observed
-                _create(self.base / "observed", self.observed)
             return to_sse(self.fixture)
         if op == b"A":
             if data.startswith(b"{"):

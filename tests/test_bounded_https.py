@@ -571,3 +571,22 @@ def test_window_check_blocks_before_tls_send(tmp_path, link):
     provider.assert_called_once()
     sock.sendall.assert_not_called()
     assert len(calls) == 3
+
+
+def test_deadline_blocks_connector(tmp_path, link, monkeypatch):
+    from time import monotonic
+
+    channel, connector, sock, provider = link
+    reply(sock)
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
+    grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
+    with pytest.raises(transport.TransportDisabled):
+        channel._send(RAW, date.today(), proposal, grant, "x", deadline=monotonic() - 1)
+    assert channel.rejection and channel.rejection["reason"] == "transport_timeout"
+    connector.assert_not_called()
+    sock.sendall.assert_not_called()

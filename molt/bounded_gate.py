@@ -4,6 +4,7 @@ import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 
 from molt import authorization_gate, consumption, permissions
 from molt.bounded_run import (
@@ -554,7 +555,7 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
                         window = approval.get("window")
                         deadline = None
                         if window is not None:
-                            deadline = max(
+                            deadline = monotonic() + max(
                                 0.0,
                                 (
                                     datetime.fromisoformat(window["end"]) - check_window()
@@ -632,6 +633,12 @@ def recover(root, raw, day, key, response=None):
         return dict(status="unknown", frozen_fen=100)
 
 
+def _validate_decision_window(decision):
+    if "window" in decision:
+        _require(type(decision["window"]) is dict)
+        _require(normalize_window(decision["window"]) == decision["window"])
+
+
 def verify(root, raw, day, response, rows):
     """Independent evidence review. Caller holds the read lock."""
     from hashlib import sha256
@@ -644,9 +651,7 @@ def verify(root, raw, day, response, rows):
     decision = rows["approved"]["approval"]
     plan = decision["proposal"]
     _require(decision["reviewer"] == "reviewer" and decision["decision"] == "approve")
-    if "window" in decision:
-        _require(type(decision["window"]) is dict)
-        _require(normalize_window(decision["window"]) == decision["window"])
+    _validate_decision_window(decision)
     _require(
         plan["root_hash"] == digest(bytes(root))
         and plan["snapshot_hash"] == tree_hash_from_files({"input.json": digest(INPUT)})

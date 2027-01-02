@@ -183,6 +183,9 @@ def test_cross_stage_window_advance_blocks_before_consumption(tmp_path, monkeypa
     assert not (root / gate.SLOT / "after_intent").exists()
     assert not (root / gate.SLOT / "after_consumed").exists()
     assert not (root / gate.SLOT / "after_provider_attempt").exists()
+    ws, scope, request = gate._binding(root, view["decision"])
+    report = gate.consumption.recover_authorization(ws, request["run_id"], scope=scope)
+    assert report.get("consumption") is None
 
 
 def test_transport_checks_window_immediately_before_send(tmp_path, monkeypatch):
@@ -299,6 +302,58 @@ def test_host_window_rejection_does_not_create_observed(tmp_path, monkeypatch):
     approval = json.dumps({"confirm": plan["confirm"], "window": w}, separators=(",", ":")).encode()
     service.handle(10102, b"A" + approval)
     # Before window: reject, no provider request and no Host observed marker.
+    box[0] = T0 + timedelta(minutes=4)
+    with pytest.raises(ValueError):
+        service.handle(10101, b"D" + service.raw)
+    assert not (host_root / "observed").exists()
+
+
+def test_after_consumed_window_advance_blocks_send_and_freezes(tmp_path, monkeypatch):
+    box = [T0]
+    clock(monkeypatch, box)
+    root = make_root(tmp_path)
+    key = "7" * 32
+    w = window(T0 + timedelta(minutes=5), T0 + timedelta(minutes=15))
+    from scripts.bounded_approve import confirm, preview
+
+    view = preview(root, DAY, key, "reviewer", w)
+    confirm(root, DAY, key, "reviewer", view["confirm"], w)
+    box[0] = T0 + timedelta(minutes=5)
+
+    def advance(point):
+        if point == "after_consumed":
+            box[0] = T0 + timedelta(minutes=16)
+
+    monkeypatch.setattr(gate.consumption, "_crash_point", advance)
+    with pytest.raises(ValueError):
+        gate.dispatch(root, RAW, DAY, key, RESPONSE)
+    assert (root / gate.SLOT / "after_intent").exists()
+    assert (root / gate.SLOT / "after_consumed").exists()
+    assert not (root / gate.SLOT / "after_provider_attempt").exists()
+    ws, scope, request = gate._binding(root, view["decision"])
+    report = gate.consumption.recover_authorization(ws, request["run_id"], scope=scope)
+    assert report.get("consumption") is not None
+    assert gate.recover(root, RAW, DAY, key, RESPONSE)["status"] == "unknown"
+
+
+def test_verify_rejects_explicit_null_window():
+    with pytest.raises(ValueError):
+        gate._validate_decision_window({"window": None})
+    with pytest.raises(ValueError):
+        gate._validate_decision_window({"window": {"start": "2027-01-02T12:00Z"}})
+
+
+def test_mock_host_window_rejection_does_not_create_observed(tmp_path, monkeypatch):
+    box = [T0]
+    clock(monkeypatch, box)
+    host_root = tmp_path / "host-mock"
+    host_root.mkdir(mode=0o700)
+    service = Host(host_root, sandbox=10101, reviewer=10102, keeper=10101, mock=True)
+    w = window(T0 + timedelta(minutes=5), T0 + timedelta(minutes=15))
+    payload = json.dumps({"window": w}, separators=(",", ":")).encode()
+    plan = json.loads(service.handle(10102, b"V" + payload))
+    approval = json.dumps({"confirm": plan["confirm"], "window": w}, separators=(",", ":")).encode()
+    service.handle(10102, b"A" + approval)
     box[0] = T0 + timedelta(minutes=4)
     with pytest.raises(ValueError):
         service.handle(10101, b"D" + service.raw)
