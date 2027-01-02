@@ -2,7 +2,7 @@
 
 import os
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from molt import authorization_gate, consumption, permissions
@@ -18,7 +18,16 @@ from molt.bounded_run import (
     snapshot,
 )
 from molt.bounded_transport import ControlledEgress
-from molt.bounded_wire import MODEL, TASK, completion, decode, from_sse, normalize, to_sse
+from molt.bounded_wire import (
+    DIAGNOSTIC_RESPONSE_LIMIT,
+    MODEL,
+    TASK,
+    completion,
+    decode,
+    from_sse,
+    normalize,
+    to_sse,
+)
 from molt.core.hash import sha256_bytes, tree_hash_from_files
 from molt.offline_actions import (
     DIRECTORY,
@@ -372,6 +381,45 @@ def _finish(ws, obj, approval, response):
     return receipt
 
 
+def _record_rejection(root, transport):
+    rejection = transport.rejection
+    if rejection is None or os.path.lexists(root / "diagnostic"):
+        return
+    raw = transport.rejected_response()
+    safe = False
+    if type(raw) is bytes and 0 < len(raw) <= DIAGNOSTIC_RESPONSE_LIMIT:
+        try:
+            decode(raw)
+            safe = True
+        except ValueError:
+            safe = False
+    created = False
+    meta = dict(
+        validator_version=rejection["validator_version"],
+        rejection_reason=rejection["reason"],
+        response_retained=False,
+        response_bytes=len(raw) if safe else None,
+        response_sha256=None,
+        review_after=(datetime.now(UTC) + timedelta(days=30)).isoformat(),
+    )
+    try:
+        if safe and not os.path.lexists(root / "response-rejected"):
+            _create(root / "response-rejected", raw.hex())
+            created = True
+            meta.update(
+                response_retained=True,
+                response_sha256=sha256_bytes(raw),
+            )
+        _create(root / "diagnostic", meta)
+    except (OSError, ValueError):
+        if created:
+            try:
+                (root / "response-rejected").unlink()
+            except OSError:
+                pass
+        raise
+
+
 def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=None):
     """Dispatch once through the approved profile."""
     _require(mock is None or transport is None)
@@ -446,9 +494,17 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
                     raise InterruptedError
                 if transport is not None:
                     grant = rows["after_provider_attempt"]
-                    response = transport._send(
-                        raw, day, approval["proposal"], grant, obj["dispatch"]
-                    )
+                    try:
+                        response = transport._send(
+                            raw, day, approval["proposal"], grant, obj["dispatch"]
+                        )
+                    except Exception:
+                        if real:
+                            try:
+                                _record_rejection(root, transport)
+                            except (OSError, ValueError):
+                                pass
+                        raise
                 if real:
                     _create(root / "response", response.hex())
                 if crash == "after_provider_attempt":

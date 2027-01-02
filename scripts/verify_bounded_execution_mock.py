@@ -313,14 +313,14 @@ def review_export(report):
             "error500": "ValueError",
             "error429": "ValueError",
             "close": "RemoteDisconnected",
-            "invalid_json": "JSONDecodeError",
+            "invalid_json": "ValidationFailure",
             "truncated": "IncompleteRead",
             "timeout": "TimeoutError",
             "crash": "InterruptedError",
             "unknown": "InterruptedError",
-            "wrong_model": "ValueError",
-            "missing_usage": "ValueError",
-            "bad_answer": "ValueError",
+            "wrong_model": "ValidationFailure",
+            "missing_usage": "ValidationFailure",
+            "bad_answer": "ValidationFailure",
             "redirect": "ValueError",
         }
         _require(report.get("failure") == failure_types[mode])

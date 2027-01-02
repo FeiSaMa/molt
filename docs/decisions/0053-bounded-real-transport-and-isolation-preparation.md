@@ -22,6 +22,15 @@ HTTPS 请求要求关闭连接。10 秒 monotonic 总时限覆盖连接、握手
 
 维护者明确接受本次固定合成任务（`integer-sort/v1`，输入/模型/输出上限固定）的完整响应保存在受保护本地私有目录，用于独立复算与 30 天后复审；**不扩展至其他任务、模型或输入**。实现仅在 production 路径、且 proposal 的 task/input/model/provider 与固定常量一致时，将响应正文 JSON 编码为 hex 字符串写入服务私有根 `run/response`（umask 077，0600，目录 0700）；该文件不属于对外导出清单/报告，清单只记录摘要、大小与哈希；日志、SSE 证据、凭据和仓库均不保存原文。服务私有根由 `molt-egress`/root 保护；保管人 `collect` 只领取摘要清单，独立复算由 root 或服务 UID 在私有根读取执行；响应文件 30 天复审/删除/续封由维护者指定责任人执行（争议续封）；此例外不改变其他历史的“默认不落原文”约定，合成 mock 路径不写该文件。
 
+### 2027-01-02 最小诊断能力修订（已批准，暂不重新真实调用）
+
+在不放宽既有业务校验、不修改历史记录/冻结/消费语义的前提下：
+
+- 拒绝原因使用稳定非敏感枚举（`molt/bounded_wire.py` 的 `RejectionCode`，验证器版本 `VALIDATOR_VERSION="bounded-wire-validator/1"`）；异常消息只含枚举值，不保留异常原文、响应正文或凭据；覆盖 HTTP 分帧、JSON 解码、completion schema/字段/usage/内容及 SSE 往返的具体校验条件。
+- 响应保留例外仅对固定 `integer-sort/v1` production 任务、固定输入/模型/provider 的**业务校验拒绝**响应扩展：通过安全与资源边界检查（`raw` 为 bytes、长度 ≤8192、可成功 JSON 解码且原始/标准化内容均不含本次凭据）时，以 JSON 编码 hex 写入 `run/response-rejected`（目录 0700、文件 0600，独立于成功用的 `run/response`）；否则只写非敏感诊断元数据。`run/diagnostic`（0600）记录验证器版本、拒绝原因、是否保留（私有字段 `response_retained`，导出观察 `rejected_response_retained`）、响应长度/摘要（仅保留时）与 `review_after`（30 天复审）。
+- 保留证据与业务验证结果分离：`run/response-rejected` 不被 `recover`、`verify`、`custody` 或成功路径读取；`stages` 无 `after_response` 及后续阶段，`status` 保持 `unknown`，`retained_fen=100`，审批/消费/恢复/副作用语义不变。导出清单只可带非敏感 `rejection_reason`/`validator_version`/`rejected_response_retained`，不包含被拒响应原文或摘要；普通日志、模型上下文与仓库均不包含原文件；合成 mock 路径不写该文件。
+- 离线只读诊断：`scripts/bounded_diagnose.py` 读取私有保留文件与可选 `diagnostic` 元数据，逐项运行同一组严格校验并报告验证器版本、逐项结果与首个拒绝原因；只诊断，不接受、不修改状态、不忽略版本差异、不重新调用 Provider。
+
 ### 签令 UTC 窗口与程序门禁关系
 
 程序门禁不解析单次签令里的人工 UTC 字符串；实际强制的是审批记录创建的 `expires_at`（默认 3600 秒 TTL）及 `dispatch` 时的 `now < expires` 检查；固定日期由 Host 身份/`approve.confirm` 的当日检查与 `normalize` 模板共同约束（`valid_day` 是提案元数据，不是 `dispatch` 单字段比对）。单次签令 UTC 窗口是人工操作授权范围，必须落在审批创建后 3600 秒有效期内并由操作者在窗口内批准和派发；窗口开始/结束的精确程序级强制不属于当前实现，若要求更严格下界/自定义时长需另行调整并经单次审批。操作者应在签令中写明窗口≤审批 TTL，并在窗口外不启动/不批准；失败或超窗立即停机、撤销并保留证据。
