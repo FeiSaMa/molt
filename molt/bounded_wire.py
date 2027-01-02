@@ -313,10 +313,22 @@ def completion(raw):
                 RejectionCode.COMPLETION_PROMPT_DETAILS_MISMATCH,
             )
     if "completion_tokens_details" in usage:
+        details = usage["completion_tokens_details"]
+        _check(type(details) is dict, RejectionCode.COMPLETION_COMPLETION_DETAILS_INVALID)
+        keys = set(details)
         _check(
-            _encode(usage["completion_tokens_details"]) == b'{"reasoning_tokens":0}',
+            keys in ({"reasoning_tokens"}, {"reasoning_tokens", "safety_tokens"}),
             RejectionCode.COMPLETION_COMPLETION_DETAILS_INVALID,
         )
+        _check(
+            type(details["reasoning_tokens"]) is int and details["reasoning_tokens"] == 0,
+            RejectionCode.COMPLETION_COMPLETION_DETAILS_INVALID,
+        )
+        if "safety_tokens" in details:
+            _check(
+                type(details["safety_tokens"]) is int and details["safety_tokens"] == 0,
+                RejectionCode.COMPLETION_COMPLETION_DETAILS_INVALID,
+            )
     try:
         content = msg["content"].encode()
     except UnicodeEncodeError:
