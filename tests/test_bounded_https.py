@@ -546,3 +546,28 @@ def test_production_injected_file(tmp_path, monkeypatch, link):
     with pytest.raises(ValueError):
         channel._peer._exchange(BODY)
     tls.sendall.assert_called_once()
+
+
+def test_window_check_blocks_before_tls_send(tmp_path, link):
+    channel, connector, sock, provider = link
+    reply(sock)
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) >= 3:
+            raise transport.WindowClosed("closed")
+
+    proposal = dict(
+        wire=WIRE,
+        target=list(transport.TARGET),
+        credential_ref=transport.REFERENCE,
+        transport="real-explicit",
+    )
+    grant = dict(attempt_limit=1, grant="x", stage="after_provider_attempt")
+    with pytest.raises(transport.WindowClosed):
+        channel._send(RAW, date.today(), proposal, grant, "x", check_window=check)
+    connector.assert_called_once()
+    provider.assert_called_once()
+    sock.sendall.assert_not_called()
+    assert len(calls) == 3

@@ -73,13 +73,15 @@ class LocalProvider:
         self.server.shutdown()
         self.server.server_close()
 
-    def send(self, data):
+    def send(self, data, *, check_window=None):
         with self.lock:
             _require(not self.used and type(data) is bytes and len(data) <= 4096)
             self.used = True
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(2)
             sock.connect((HOST, self.server.server_port))
+            if check_window is not None:
+                check_window()
             sock.sendall(
                 b"POST /chat/completions HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: "
                 + str(len(data)).encode()

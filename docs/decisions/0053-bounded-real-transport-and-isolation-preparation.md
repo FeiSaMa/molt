@@ -37,6 +37,6 @@ HTTPS 请求要求关闭连接。10 秒 monotonic 总时限覆盖连接、握手
 历史实现只强制审批记录的 `expires_at`（默认 3600 秒 TTL）与固定日期，人工 UTC 窗口仅在操作单中声明，曾出现 Run #2 早于签令窗口派发（程序未拦截）的缺陷。2027-01-02 最小修复：
 
 - 生产 `real-explicit` 审批必须提供 canonical UTC `window`（`start/end`，ISO 8601、UTC 偏移 0、`start < end`）；窗口写入 decision 并由 `confirm` 摘要绑定；`approve` 要求窗口 end 位于审批创建后 3600 秒 TTL 内（`end > issued` 且 `end <= expires`）。缺少窗口的 production 审批拒绝。
-- `dispatch` 在进入预算/消费阶段前检查 `start <= now < end`，并在 `actual send` 前再次检查；start 含、end 不含。过早、到/过 end、跨边界派发均在发送前拒绝且不产生消费/发送副作用；原 `now < expires` 与当日/固定日期约束继续保留。
+- `dispatch` 在进入预算/消费阶段前、授权协调器每次取时、`after_provider_attempt` 前及实际网络发送前检查 `start <= now < end`（start 含、end 不含），并将窗口剩余时间作为传输超时上限；过早、到/过 end、跨边界派发在发送前拒绝。入口窗口拒绝不消费、不写 `observed`；若已进入消费后因跨窗在发送前拒绝，不会发出 Provider 请求，但可能留下 unknown/冻结，禁止重试；原 `now < expires` 与当日/固定日期约束继续保留。
 - 预览（preview）、Host/服务批准帧和离线 `bounded_approve` CLI 同步支持 `--window-start/--window-end`；旧 synthetic/mock 与历史 Run #1/#2 记录保持兼容，不迁移、不改写、不追溯。
 - 失败/超窗仍按既有流程停机、撤销、保留证据；`valid_day` 仍是提案元数据，人工窗口不再只靠人工自觉。

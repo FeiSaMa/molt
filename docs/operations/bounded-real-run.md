@@ -165,6 +165,9 @@ OpenCode 自行呈现的 tokens、模拟响应 usage 与真实账单各自保留
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
+window_start='2027-01-02T12:35:00+00:00'
+window_end='2027-01-02T12:50:00+00:00'
+# synthetic/mock 可省略两个 --window-* 参数；生产 real-explicit 必须提供
 python3 -m scripts.bounded_approve preview "$root" "$day" "$key" --reviewer reviewer \
   --window-start "$window_start" --window-end "$window_end"
 python3 -m scripts.bounded_approve approve "$root" "$day" "$key" --reviewer reviewer --confirm "$digest" \

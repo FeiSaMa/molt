@@ -116,7 +116,24 @@ class Host:
                 start = time.monotonic()
                 try:
                     gate.dispatch(*args, None, transport=self.production)
-                finally:
+                except Exception:
+                    self.observed = dict(
+                        elapsed_ms=int((time.monotonic() - start) * 1000),
+                        http=self.production.http_status,
+                    )
+                    rejection = self.production.rejection
+                    if rejection is not None:
+                        self.observed.update(
+                            rejection_reason=rejection["reason"],
+                            validator_version=rejection["validator_version"],
+                            rejected_response_retained=(self.root / "response-rejected").exists(),
+                        )
+                    if rejection is not None or os.path.lexists(
+                        self.root / gate.SLOT / "after_provider_attempt"
+                    ):
+                        _create(self.base / "observed", self.observed)
+                    raise
+                else:
                     self.observed = dict(
                         elapsed_ms=int((time.monotonic() - start) * 1000),
                         http=self.production.http_status,

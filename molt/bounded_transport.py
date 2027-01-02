@@ -32,6 +32,10 @@ class TransportDisabled(PermissionError):
     pass
 
 
+class WindowClosed(ValueError):
+    pass
+
+
 def _need(condition, reason):
     if not condition:
         raise ValidationFailure(reason)
@@ -69,7 +73,9 @@ class ControlledEgress:
             return self._peer._rejected_raw
         return None
 
-    def _send(self, raw, day, proposal, grant, dispatch):
+    def _send(self, raw, day, proposal, grant, dispatch, *, check_window=None, deadline=None):
+        if check_window is not None:
+            check_window()
         if type(self._peer) is DeepSeekTransport:
             self._peer.rejection = None
             self._peer._rejected_raw = None
@@ -83,10 +89,10 @@ class ControlledEgress:
         _require(grant["grant"] == dispatch and grant["stage"] == "after_provider_attempt")
         _require(tuple(proposal["target"]) == TARGET and proposal["credential_ref"] == REFERENCE)
         if type(self._peer) is DeepSeekTransport:
-            return self._peer._exchange(body)
+            return self._peer._exchange(body, check_window=check_window, deadline=deadline)
         _require(self._peer.server.server_address == (HOST, self._port))
         _require(self._peer.server.server_port == self._port)
-        result = LocalProvider.send(self._peer, body)
+        result = LocalProvider.send(self._peer, body, check_window=check_window)
         _require(self._peer.observed == [sha256_bytes(body)])
         return result
 
@@ -105,13 +111,17 @@ class DeepSeekTransport:
         self._lock = Lock()
         self._used = False
 
-    def _exchange(self, body):
+    def _exchange(self, body, *, check_window=None, deadline=None):
         with self._lock:
             _require(not self._used)
             self._used = True
         raw = None
         try:
-            return self._request(body)
+            if check_window is not None:
+                check_window()
+            return self._request(body, check_window=check_window, deadline=deadline)
+        except WindowClosed:
+            raise
         except ValidationFailure as exc:
             reason = exc.reason
             raw = exc.raw
@@ -128,7 +138,7 @@ class DeepSeekTransport:
         self._rejected_raw = raw if type(raw) is bytes else None
         raise TransportDisabled("upstream unavailable or invalid")
 
-    def _request(self, body):
+    def _request(self, body, *, check_window=None, deadline=None):
         host = "api.deepseek.com"
         _need(
             TARGET == (f"https://{host}:443", "POST", "/chat/completions"),
@@ -149,10 +159,12 @@ class DeepSeekTransport:
             context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED,
             RejectionCode.TRANSPORT_TLS_CONTEXT_INVALID,
         )
-        deadline = monotonic() + 10
+        deadline_limit = monotonic() + 10
+        if deadline is not None:
+            deadline_limit = min(deadline_limit, monotonic() + max(0.0, deadline))
 
         def remaining():
-            seconds = deadline - monotonic()
+            seconds = deadline_limit - monotonic()
             if seconds <= 0:
                 raise TimeoutError
             return seconds
@@ -174,6 +186,8 @@ class DeepSeekTransport:
                     secret not in body,
                     RejectionCode.TRANSPORT_REQUEST_CONTAINS_CREDENTIAL,
                 )
+                if check_window is not None:
+                    check_window()
                 tls.settimeout(remaining())
                 tls.sendall(headers + body)
                 # A buffered readline can perform many socket reads per timeout.

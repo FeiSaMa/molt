@@ -129,7 +129,7 @@ WINDOW_START=... WINDOW_END=...  # 实际签令 UTC 窗口，须与授权单一�
 
 记录 UTC ___、OpenCode 请求捕获与双侧摘要/字节 ___、bridge 结果和门禁阶段 ___、审批与派发键 ___、授权尝试数与实际观测 ___、HTTP 与耗时 ___、规范化和 SSE 摘要 ___、出口计数增量 ___。失败或超时立即停止，HTTP 200 仅表示收到相应状态。失败后的放行记录只给出尝试上限，未知项保留 unknown，原键冻结 ¥1，禁止重试。紧急情况跳到 stop，保留原根。
 
-**窗口/持久化门禁事实**：生产 `real-explicit` 审批必须绑定 canonical UTC 窗口 `start/end`（ISO 8601、UTC、`start < end`），窗口写入 decision 并绑定 `confirm` 摘要；窗口 end 必须落在审批创建后 3600 秒 TTL 内。程序在 `dispatch` 进入任何预算/消费阶段前及真正发送前检查 `start <= now < end`（start 含、end 不含）：过早、到达/超过 end、跨边界派发均在派发前拒绝，不以人工字符串代替检查。旧 synthetic/mock 与历史记录保持兼容，不迁移、不改写；未提供窗口的 production 审批被拒绝。完整响应仅因已批准的固定 `integer-sort/v1` 例外以 hex 保存在服务私有 `run/response`（0600，30 天复审），不进入导出清单、日志或仓库，也不扩展至其他任务/模型/输入；业务校验拒绝且通过安全/资源检查的响应另存私有 `run/response-rejected`，否则只保留 `run/diagnostic` 非敏感元数据（验证器版本、拒绝原因、30 天复审），不改变 unknown、冻结、审批、消费或恢复语义。
+**窗口/持久化门禁事实**：生产 `real-explicit` 审批必须绑定 canonical UTC 窗口 `start/end`（ISO 8601、UTC、`start < end`），窗口写入 decision 并绑定 `confirm` 摘要；窗口 end 必须落在审批创建后 3600 秒 TTL 内。程序在 `dispatch` 进入预算/消费阶段前、授权协调器每次取时、`after_provider_attempt` 前及真正网络发送前检查 `start <= now < end`（start 含、end 不含），并将窗口剩余时间作为传输超时上限：过早、到达/超过 end、跨边界派发在发送前拒绝；若已进入消费后因窗口跨出而在发送前拒绝，不会发出 Provider 请求，但可能留下 unknown/冻结，禁止重试。旧 synthetic/mock 与历史记录保持兼容，不迁移、不改写；未提供窗口的 production 审批被拒绝。完整响应仅因已批准的固定 `integer-sort/v1` 例外以 hex 保存在服务私有 `run/response`（0600，30 天复审），不进入导出清单、日志或仓库，也不扩展至其他任务/模型/输入；业务校验拒绝且通过安全/资源检查的响应另存私有 `run/response-rejected`，否则只保留 `run/diagnostic` 非敏感元数据（验证器版本、拒绝原因、30 天复审），不改变 unknown、冻结、审批、消费或恢复语义。
 
 ## 停机与回退
 

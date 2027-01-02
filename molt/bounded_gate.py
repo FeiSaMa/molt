@@ -17,7 +17,7 @@ from molt.bounded_run import (
     _sync_directory,
     snapshot,
 )
-from molt.bounded_transport import ControlledEgress
+from molt.bounded_transport import ControlledEgress, WindowClosed
 from molt.bounded_wire import (
     DIAGNOSTIC_RESPONSE_LIMIT,
     MODEL,
@@ -92,7 +92,17 @@ def _assert_window(approval, now):
         return
     start = datetime.fromisoformat(window["start"])
     end = datetime.fromisoformat(window["end"])
-    _require(start <= now < end)
+    if not start <= now < end:
+        raise WindowClosed("dispatch window closed")
+
+
+def _window_check(approval):
+    def check():
+        now = datetime.now(UTC)
+        _assert_window(approval, now)
+        return now
+
+    return check
 
 
 def prepare(root: Path, raw, day):
@@ -190,7 +200,6 @@ def _initialize(root, approval, *, issued):
     approval_id = request["approval_id"]
     material = _encode(approval)
     snapshot_id = content = request["snapshot_material"]["snapshot"]
-    issued = datetime.now(UTC)
     sessions = SessionStore(workspace, provenance="synthetic")
     sessions.create_session(session_id)
     sessions.create_checkpoint(
@@ -471,7 +480,8 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
     _private(root)
     with _locked_directory(root):
         approval = _approval(root, raw, day, key)
-        _assert_window(approval, datetime.now(UTC))
+        check_window = _window_check(approval)
+        check_window()
         slot = root / SLOT
         _require(crash is None or crash in STAGES[1:] or crash == "before_provider_attempt")
         real = approval["proposal"]["transport"] == "real-explicit"
@@ -499,7 +509,7 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
                 ready = ws / "ready"
                 _require(_file(ready, 8192, private=True) == _encode(approval["proposal"]) + b"\n")
                 obj = _object(root, approval)
-                result = authorization_gate.evaluate(req, workspace=ws, now=datetime.now(UTC))
+                result = authorization_gate.evaluate(req, workspace=ws, now=check_window())
                 _require(
                     result["allowed"]
                     and result["execution_object_digest"] == obj["execution_object_digest"]
@@ -520,7 +530,7 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
                     restore = original
                 try:
                     auth = consumption.AuthorizationCoordinator(ws).authorize_and_begin(
-                        req, now=lambda: datetime.now(UTC)
+                        req, now=check_window
                     )
                 finally:
                     if restore is not None:
@@ -528,12 +538,11 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
                 auth.claim_execution()
                 _require(auth.execution_object_digest == obj["execution_object_digest"])
             if stage == "after_provider_attempt":
-                _assert_window(approval, datetime.now(UTC))
+                check_window()
             if stage == "after_response":
                 _require(_authorization(ws, obj)["status"] == "possibly_sent_unknown")
-                now = datetime.now(UTC)
+                now = check_window()
                 _require(now < datetime.fromisoformat(obj["expires"]))
-                _assert_window(approval, now)
                 _require(
                     _approval(root, raw, day, key) == approval and _object(root, approval) == obj
                 )
@@ -542,8 +551,23 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
                 if transport is not None:
                     grant = rows["after_provider_attempt"]
                     try:
+                        window = approval.get("window")
+                        deadline = None
+                        if window is not None:
+                            deadline = max(
+                                0.0,
+                                (
+                                    datetime.fromisoformat(window["end"]) - check_window()
+                                ).total_seconds(),
+                            )
                         response = transport._send(
-                            raw, day, approval["proposal"], grant, obj["dispatch"]
+                            raw,
+                            day,
+                            approval["proposal"],
+                            grant,
+                            obj["dispatch"],
+                            check_window=check_window,
+                            deadline=deadline,
                         )
                     except Exception:
                         if real:
@@ -621,6 +645,7 @@ def verify(root, raw, day, response, rows):
     plan = decision["proposal"]
     _require(decision["reviewer"] == "reviewer" and decision["decision"] == "approve")
     if "window" in decision:
+        _require(type(decision["window"]) is dict)
         _require(normalize_window(decision["window"]) == decision["window"])
     _require(
         plan["root_hash"] == digest(bytes(root))
