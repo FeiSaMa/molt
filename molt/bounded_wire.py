@@ -7,7 +7,7 @@ from enum import StrEnum
 from molt.bounded_run import INPUT, _encode, _require, verify
 from molt.core.hash import sha256_bytes
 
-VALIDATOR_VERSION = "bounded-wire-validator/1"
+VALIDATOR_VERSION = "bounded-wire-validator/2"
 DIAGNOSTIC_RESPONSE_LIMIT = 8192
 
 

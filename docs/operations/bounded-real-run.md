@@ -47,10 +47,12 @@ tests/fixtures/p2-4/captured.json 为 probe3 原始固定任务包，仅含已�
 英文日期、Linux、无 Git、固定临时目录及逐字段模板，禁止重复键。批准原始字节摘要与
 规范序列化摘要，stream 改 false，移除 stream_options。旧 rehearse 的短包不能用于接线。
 completion.json 和 stream.sse 按 DeepSeek chat completion 形态人工合成，均无线上来源。
+另有 `completion-safety-usage.json` 人工合成 fixture，加入 `completion_tokens_details.safety_tokens=0`。
 包含官方响应示例中的 `choices[].logprobs=null` 与 `usage.prompt_tokens_details.cached_tokens`
 字段（后者校验 0≤cached≤prompt 且与成对缓存命中/未命数字段一致；logprobs 仅接受 null）。
-只收单 choice、stop、精确别名、无推理、完整 usage（缓存命中与未命中成对可选，
-可选 completion_tokens_details.reasoning_tokens 必须为 0），合计 ≤2048，输出 ≤128 tokens
+只收单 choice、stop、精确别名、无推理、完整 usage（缓存命中与未命中成对可选；
+`completion_tokens_details` 仅接受键集 `{"reasoning_tokens"}` 或 `{"reasoning_tokens","safety_tokens"}`，
+且值必须均为严格整数 0），合计 ≤2048，输出 ≤128 tokens
 且 ≤128 B。未知字段拒绝。SSE 子集为 assistant 首块、内容续块、空 delta 终块带 usage、
 [DONE]。仅内存处理答案，摘要和自报分列。版本、价格和真实兼容性未知。
 
