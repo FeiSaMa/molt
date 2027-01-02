@@ -45,7 +45,8 @@ def _manifest(root, raw, day, key, response, observed):
     if os.path.lexists(root / "revoked"):
         gate._revocation(root, raw, day, key)
         revocation = _entry(root / "revoked")
-    metrics = observed if real else None
+    observed_snapshot = observed if real else None
+    metrics = observed_snapshot if real else None
     if real:
         observed = []
     provider = decision["proposal"]["wire"]["provider_sha256"]
@@ -95,6 +96,9 @@ def _manifest(root, raw, day, key, response, observed):
             elapsed_ms=metrics["elapsed_ms"] if metrics else "unknown",
             attempts="unknown",
         )
+        for field in ("rejection_reason", "validator_version", "rejected_response_retained"):
+            if isinstance(observed_snapshot, dict) and field in observed_snapshot:
+                metrics[field] = observed_snapshot[field]
     if real:
         metrics.update(
             request=decision["proposal"]["wire"],

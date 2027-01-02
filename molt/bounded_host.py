@@ -121,6 +121,13 @@ class Host:
                         elapsed_ms=int((time.monotonic() - start) * 1000),
                         http=self.production.http_status,
                     )
+                    rejection = self.production.rejection
+                    if rejection is not None:
+                        self.observed.update(
+                            rejection_reason=rejection["reason"],
+                            validator_version=rejection["validator_version"],
+                            rejected_response_retained=(self.root / "response-rejected").exists(),
+                        )
                     _create(self.base / "observed", self.observed)
                 return to_sse(gate.stored_response(self.root))
             peer = LocalProvider(normalize(data, self.day)[0], self.fixture, "normal")

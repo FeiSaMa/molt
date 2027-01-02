@@ -14,12 +14,27 @@ from time import monotonic
 
 from molt.bounded_mock import HOST, LocalProvider
 from molt.bounded_run import REFERENCE, TARGET, _encode, _require
-from molt.bounded_wire import completion, decode, from_sse, normalize, to_sse
+from molt.bounded_wire import (
+    DIAGNOSTIC_RESPONSE_LIMIT,
+    VALIDATOR_VERSION,
+    RejectionCode,
+    ValidationFailure,
+    completion,
+    decode,
+    from_sse,
+    normalize,
+    to_sse,
+)
 from molt.core.hash import sha256_bytes
 
 
 class TransportDisabled(PermissionError):
     pass
+
+
+def _need(condition, reason):
+    if not condition:
+        raise ValidationFailure(reason)
 
 
 class ControlledEgress:
@@ -43,8 +58,21 @@ class ControlledEgress:
     def http_status(self):
         return self._peer.http_status if self.production else "unknown"
 
+    @property
+    def rejection(self):
+        if type(self._peer) is DeepSeekTransport and self._peer.rejection is not None:
+            return dict(self._peer.rejection)
+        return None
+
+    def rejected_response(self):
+        if type(self._peer) is DeepSeekTransport:
+            return self._peer._rejected_raw
+        return None
+
     def _send(self, raw, day, proposal, grant, dispatch):
         if type(self._peer) is DeepSeekTransport:
+            self._peer.rejection = None
+            self._peer._rejected_raw = None
             _require(type(proposal) is dict and proposal.get("transport") == "real-explicit")
         with self._lock:
             _require(not self._used)
@@ -72,6 +100,8 @@ class DeepSeekTransport:
         self._connector = connector
         self._credential = credential_provider
         self.http_status = "unknown"
+        self.rejection = None
+        self._rejected_raw = None
         self._lock = Lock()
         self._used = False
 
@@ -79,22 +109,46 @@ class DeepSeekTransport:
         with self._lock:
             _require(not self._used)
             self._used = True
+        raw = None
         try:
             return self._request(body)
+        except ValidationFailure as exc:
+            reason = exc.reason
+            raw = exc.raw
+        except TimeoutError:
+            reason = RejectionCode.TRANSPORT_TIMEOUT
+        except ssl.SSLError:
+            reason = RejectionCode.TRANSPORT_TLS_ERROR
+        except OSError:
+            reason = RejectionCode.TRANSPORT_IO_ERROR
         except Exception:
-            pass
+            reason = RejectionCode.TRANSPORT_ERROR
         # Leave the exception handler before raising to discard sensitive context.
+        self.rejection = dict(reason=reason.value, validator_version=VALIDATOR_VERSION)
+        self._rejected_raw = raw if type(raw) is bytes else None
         raise TransportDisabled("upstream unavailable or invalid")
 
     def _request(self, body):
         host = "api.deepseek.com"
-        _require(TARGET == (f"https://{host}:443", "POST", "/chat/completions"))
+        _need(
+            TARGET == (f"https://{host}:443", "POST", "/chat/completions"),
+            RejectionCode.TRANSPORT_TARGET_INVALID,
+        )
         # Validate the protected credential before any socket/TLS attempt.
-        secret = self._credential()
-        _require(type(secret) is bytes and re.fullmatch(rb"[A-Za-z0-9_-]{16,256}", secret))
+        try:
+            secret = self._credential()
+        except Exception:
+            raise ValidationFailure(RejectionCode.TRANSPORT_CREDENTIAL_INVALID) from None
+        _need(
+            type(secret) is bytes and re.fullmatch(rb"[A-Za-z0-9_-]{16,256}", secret),
+            RejectionCode.TRANSPORT_CREDENTIAL_INVALID,
+        )
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_verify_locations(cafile="/etc/ssl/certs/ca-certificates.crt")
-        _require(context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED)
+        _need(
+            context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED,
+            RejectionCode.TRANSPORT_TLS_CONTEXT_INVALID,
+        )
         deadline = monotonic() + 10
 
         def remaining():
@@ -112,7 +166,14 @@ class DeepSeekTransport:
                     b"Connection: close\r\nContent-Length: " + str(len(body)).encode() + b"\r\n"
                     b"Authorization: Bearer " + secret + b"\r\n\r\n"
                 )
-                _require(len(headers) + len(body) <= 4096 and secret not in body)
+                _need(
+                    len(headers) + len(body) <= 4096,
+                    RejectionCode.TRANSPORT_REQUEST_TOO_LARGE,
+                )
+                _need(
+                    secret not in body,
+                    RejectionCode.TRANSPORT_REQUEST_CONTAINS_CREDENTIAL,
+                )
                 tls.settimeout(remaining())
                 tls.sendall(headers + body)
                 # A buffered readline can perform many socket reads per timeout.
@@ -123,22 +184,46 @@ class DeepSeekTransport:
                     if not part:
                         break
                     data.extend(part)
-                    _require(len(data) <= 65536)
+                    _need(len(data) <= 65536, RejectionCode.HTTP_READ_LIMIT)
                 remaining()
                 status = re.match(rb"(?:\r\n){0,4}HTTP/1\.[01] ([1-5][0-9]{2}) ", data)
                 if status:
                     self.http_status = int(status[1])
                 raw = _read_json(io.BytesIO(data))
-                _require(len(raw) <= 4096 and secret not in raw)
-                _require(secret not in _encode(decode(raw)))
-                stream = to_sse(raw)
-                _require(
-                    len(stream) <= 4096
-                    and secret not in stream
-                    and from_sse(stream) == completion(raw)
-                )
-                remaining()
-                return raw
+                try:
+                    _need(len(raw) <= 4096, RejectionCode.RESPONSE_SIZE_LIMIT)
+                    _need(secret not in raw, RejectionCode.RESPONSE_CONTAINS_CREDENTIAL)
+                    decoded = decode(raw)
+                    _need(
+                        secret not in _encode(decoded),
+                        RejectionCode.RESPONSE_CONTAINS_CREDENTIAL,
+                    )
+                    stream = to_sse(raw)
+                    _need(len(stream) <= 4096, RejectionCode.RESPONSE_SSE_SIZE_LIMIT)
+                    _need(secret not in stream, RejectionCode.RESPONSE_SSE_CONTAINS_CREDENTIAL)
+                    _need(
+                        from_sse(stream) == completion(raw),
+                        RejectionCode.RESPONSE_SSE_ROUNDTRIP,
+                    )
+                    remaining()
+                    return raw
+                except ValidationFailure as exc:
+                    if exc.raw is None:
+                        exc.raw = _safe_rejected_response(raw, secret)
+                    raise
+
+
+def _safe_rejected_response(raw, secret):
+    """Only retain body bytes when they are bounded and provably secret-free."""
+    if not (type(raw) is bytes and 0 < len(raw) <= DIAGNOSTIC_RESPONSE_LIMIT):
+        return None
+    try:
+        decoded = decode(raw)
+    except ValidationFailure:
+        return None
+    if secret in raw or secret in _encode(decoded):
+        return None
+    return raw
 
 
 def _read_json(source):
@@ -148,42 +233,69 @@ def _read_json(source):
         if status != b"\r\n":
             break
         status = source.readline(8193)
-    _require(re.fullmatch(rb"HTTP/1\.[01] 200 [ -~]*\r\n", status))
+    _need(
+        re.fullmatch(rb"HTTP/1\.[01] [1-5][0-9]{2} [ -~]*\r\n", status) is not None,
+        RejectionCode.HTTP_STATUS_LINE,
+    )
+    _need(
+        status.startswith(b"HTTP/1.1 200 ") or status.startswith(b"HTTP/1.0 200 "),
+        RejectionCode.HTTP_STATUS_NOT_200,
+    )
     block = bytearray()
     while True:
         line = source.readline(8193 - len(block))
-        _require(line.endswith(b"\r\n") and len(block) + len(line) <= 8192)
+        _need(
+            line.endswith(b"\r\n") and len(block) + len(line) <= 8192,
+            RejectionCode.HTTP_HEADER_LINE,
+        )
         block.extend(line)
         if line == b"\r\n":
             break
-        _require(re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t -~]*\r\n", line))
+        _need(
+            re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t -~]*\r\n", line) is not None,
+            RejectionCode.HTTP_HEADER_FIELD,
+        )
     headers = http.client.parse_headers(io.BytesIO(block))
-    _require(not headers.defects)
-    _require(not headers.get_all("Content-Encoding"))
-    _require(not headers.get_all("Trailer"))
-    _require(len(headers.get_all("Content-Type", [])) == 1)
-    _require(headers.get_content_type() == "application/json")
+    _need(not headers.defects, RejectionCode.HTTP_HEADER_DEFECT)
+    _need(not headers.get_all("Content-Encoding"), RejectionCode.HTTP_CONTENT_ENCODING)
+    _need(not headers.get_all("Trailer"), RejectionCode.HTTP_TRAILER)
+    _need(len(headers.get_all("Content-Type", [])) == 1, RejectionCode.HTTP_CONTENT_TYPE_COUNT)
+    _need(headers.get_content_type() == "application/json", RejectionCode.HTTP_CONTENT_TYPE)
     lengths = headers.get_all("Content-Length", [])
     transfer = headers.get_all("Transfer-Encoding", [])
     if transfer:
-        _require(status.startswith(b"HTTP/1.1 ") and not lengths)
-        _require(len(transfer) == 1 and transfer[0].lower() == "chunked")
+        _need(
+            status.startswith(b"HTTP/1.1 ") and not lengths,
+            RejectionCode.HTTP_TRANSFER_STATUS,
+        )
+        _need(
+            len(transfer) == 1 and transfer[0].lower() == "chunked",
+            RejectionCode.HTTP_TRANSFER_ENCODING,
+        )
         decoded = bytearray()
         while True:
             line = source.readline(11)
-            _require(re.fullmatch(rb"[0-9a-fA-F]{1,8}\r\n", line))
+            _need(
+                re.fullmatch(rb"[0-9a-fA-F]{1,8}\r\n", line) is not None,
+                RejectionCode.HTTP_CHUNK_SIZE,
+            )
             size = int(line, 16)
-            _require(len(decoded) + size <= 8192)
+            _need(len(decoded) + size <= 8192, RejectionCode.HTTP_CHUNK_LIMIT)
             decoded.extend(source.read(size))
-            _require(source.read(2) == b"\r\n")
+            _need(source.read(2) == b"\r\n", RejectionCode.HTTP_CHUNK_CRLF)
             if not size:
-                _require(source.read(1) == b"")
+                _need(source.read(1) == b"", RejectionCode.HTTP_CHUNK_TERMINATOR)
                 return bytes(decoded)
-    _require(len(lengths) == 1 and re.fullmatch("[1-9][0-9]{0,3}", lengths[0]))
+    _need(len(lengths) == 1, RejectionCode.HTTP_CONTENT_LENGTH_COUNT)
+    _need(
+        re.fullmatch("[1-9][0-9]{0,3}", lengths[0]) is not None,
+        RejectionCode.HTTP_CONTENT_LENGTH_VALUE,
+    )
     size = int(lengths[0])
-    _require(size <= 8192)
+    _need(size <= 8192, RejectionCode.HTTP_CONTENT_LENGTH_LIMIT)
     raw = source.read(size)
-    _require(len(raw) == size and source.read(1) == b"")
+    _need(len(raw) == size, RejectionCode.HTTP_BODY_SHORT)
+    _need(source.read(1) == b"", RejectionCode.HTTP_TRAILING_DATA)
     return raw
 
 
