@@ -161,12 +161,14 @@ OpenCode 自行呈现的 tokens、模拟响应 usage 与真实账单各自保留
 
 ### 人工演练
 
-在空环境、隔离解释器、仓库根使用当前日期与新 32 位小写十六进制 UUID。root 为仓库外新建绝对路径，0700，按上文放置唯一 snapshot/input.json。审批前核查 plan 中 Snapshot、任务、actor、目标、模型、双侧摘要与长度、变换、100 分、日期和审批起算 3600 秒 TTL、Run 与派发键。key 是离线关联标识。分别由审阅者和撤销操作者运行对应行。保留 preview 输出，人工抄取 confirm。审批后可在派发前演练撤销。
+在空环境、隔离解释器、仓库根使用当前日期与新 32 位小写十六进制 UUID。root 为仓库外新建绝对路径，0700，按上文放置唯一 snapshot/input.json。审批前核查 plan 中 Snapshot、任务、actor、目标、模型、双侧摘要与长度、变换、100 分、日期和审批起算 3600 秒 TTL、Run 与派发键；生产 real-explicit 还需核对绑定到 confirm 的 UTC 窗口 start/end（start < end，end 在 TTL 内，派发时 start <= now < end）。key 是离线关联标识。分别由审阅者和撤销操作者运行对应行。保留 preview 输出，人工抄取 confirm。审批后可在派发前演练撤销。
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
-python3 -m scripts.bounded_approve preview "$root" "$day" "$key" --reviewer reviewer
-python3 -m scripts.bounded_approve approve "$root" "$day" "$key" --reviewer reviewer --confirm "$digest"
+python3 -m scripts.bounded_approve preview "$root" "$day" "$key" --reviewer reviewer \
+  --window-start "$window_start" --window-end "$window_end"
+python3 -m scripts.bounded_approve approve "$root" "$day" "$key" --reviewer reviewer --confirm "$digest" \
+  --window-start "$window_start" --window-end "$window_end"
 python3 -m scripts.bounded_approve revoke "$root" "$day" "$key" --reviewer operator --reason stop
 ```
 
@@ -209,7 +211,7 @@ JSON 的 offline_missing 为空时返回 0，缺工具、包版本或目录条�
 
 当前 HTTPS 限制见 ADR-0053 补充。固定捕获请求 1829 B → 非流式 1790 B → 经校验 SSE。非流式样例含 logprobs:null 与 cached_tokens，实际响应自报若超出固定模型、字段或用量范围则冻结。未验证在线 TLS、实际价格、密钥及服务端返回。
 
-**生产路径边界**：完整响应持久化仅适用于已批准的固定 `integer-sort/v1` 合成任务，写入服务私有 `run/response`（hex，0600，受保护本地私有目录，30 天后复审，不进入导出清单/日志/仓库）；`usage.completion_tokens_details` 仅接受 `{"reasoning_tokens":0}` 或 `{"reasoning_tokens":0,"safety_tokens":0}`（均为严格整数 0，其他键/类型/非零值拒绝）；被业务校验拒绝且通过安全/资源边界检查的响应写入独立私有 `run/response-rejected`（同权限/30 天复审），元数据 `run/diagnostic` 记录 `validator_version`、`rejection_reason` 与是否保留，无法确认安全时仅保留元数据；不得扩展到其他任务、模型或输入。离线逐项诊断：`python3 -m scripts.bounded_diagnose <私有文件> [--metadata run/diagnostic]`，不放宽校验、不改变 unknown/冻结/审批/消费语义。程序门禁强制审批创建后 3600 秒 TTL 与固定日期；单次签令 UTC 窗口是操作授权范围且必须落在 TTL 内，不解析人工 UTC 字符串；需精确窗口下界/自定义时长另行审批实现。
+**生产路径边界**：完整响应持久化仅适用于已批准的固定 `integer-sort/v1` 合成任务，写入服务私有 `run/response`（hex，0600，受保护本地私有目录，30 天后复审，不进入导出清单/日志/仓库）；`usage.completion_tokens_details` 仅接受 `{"reasoning_tokens":0}` 或 `{"reasoning_tokens":0,"safety_tokens":0}`（均为严格整数 0，其他键/类型/非零值拒绝）；被业务校验拒绝且通过安全/资源边界检查的响应写入独立私有 `run/response-rejected`（同权限/30 天复审），元数据 `run/diagnostic` 记录 `validator_version`、`rejection_reason` 与是否保留，无法确认安全时仅保留元数据；不得扩展到其他任务、模型或输入。离线逐项诊断：`python3 -m scripts.bounded_diagnose <私有文件> [--metadata run/diagnostic]`，不放宽校验、不改变 unknown/冻结/审批/消费语义。程序门禁强制审批创建后 3600 秒 TTL 与固定日期；生产 real-explicit 的 UTC 窗口 start/end 绑定到 decision/confirm，approve 时要求 end 在审批 TTL 内，dispatch 在预算/消费前、协调器取时及真正网络发送前强制 `start <= now < end`（start 含、end 不含），并以窗口剩余时间限制传输超时；入口拒绝不消费、不写 observed；消费后跨窗在发送前拒绝且不发送，可能留下 unknown/冻结、不重试。旧 synthetic/mock 与历史记录兼容、不迁移。
 
 ### 宿主 mock 验收
 

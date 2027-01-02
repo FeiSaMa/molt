@@ -139,11 +139,32 @@ class Host:
                 _create(self.base / "observed", self.observed)
             return to_sse(self.fixture)
         if op == b"A":
-            confirm(self.root, self.day, self.key, "reviewer", data.decode("ascii"))
+            if data.startswith(b"{"):
+                request = decode(data, limit=4096)
+                _require(
+                    type(request) is dict
+                    and set(request) == {"confirm", "window"}
+                    and isinstance(request["confirm"], str)
+                )
+                confirm(
+                    self.root,
+                    self.day,
+                    self.key,
+                    "reviewer",
+                    request["confirm"],
+                    window=request["window"],
+                )
+            else:
+                confirm(self.root, self.day, self.key, "reviewer", data.decode("ascii"))
         else:
-            _require(not data)
             if op in (b"P", b"V"):
-                return _encode(preview(self.root, self.day, self.key, "reviewer"))
+                window = None
+                if data:
+                    request = decode(data, limit=4096)
+                    _require(type(request) is dict and set(request) == {"window"})
+                    window = gate.normalize_window(request["window"])
+                return _encode(preview(self.root, self.day, self.key, "reviewer", window))
+            _require(not data)
             if op == b"R":
                 gate.revoke(*args, actor="reviewer", reason="stop")
             elif op == b"E":

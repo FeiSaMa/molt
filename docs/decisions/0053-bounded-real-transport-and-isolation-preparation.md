@@ -32,6 +32,11 @@ HTTPS 请求要求关闭连接。10 秒 monotonic 总时限覆盖连接、握手
 - 离线只读诊断：`scripts/bounded_diagnose.py` 读取私有保留文件与可选 `diagnostic` 元数据，逐项运行同一组严格校验并报告验证器版本、逐项结果与首个拒绝原因；只诊断，不接受、不修改状态、不忽略版本差异、不重新调用 Provider。
 - 2027-01-02 Run #2 字段级诊断确认保留响应的 `usage.completion_tokens_details` 为 `{"reasoning_tokens":0,"safety_tokens":0}`（仅提取结构/类型/必要数值，未输出完整响应）。最小兼容修复仅允许 `completion_tokens_details` 的键集为 `{"reasoning_tokens"}` 或 `{"reasoning_tokens","safety_tokens"}`，且值必须均为严格整数 `0`；缺少 `reasoning_tokens`、未知键、非严格整数、布尔、负数或非零值均保持拒绝，语义、用量、排序、预算与冻结校验不变。使用人工合成 fixture `tests/fixtures/p2-4/completion-safety-usage.json` 离线回归（无真实响应/凭据）。
 
-### 签令 UTC 窗口与程序门禁关系
+### 签令 UTC 窗口与程序门禁关系（2027-01-02 修复）
 
-程序门禁不解析单次签令里的人工 UTC 字符串；实际强制的是审批记录创建的 `expires_at`（默认 3600 秒 TTL）及 `dispatch` 时的 `now < expires` 检查；固定日期由 Host 身份/`approve.confirm` 的当日检查与 `normalize` 模板共同约束（`valid_day` 是提案元数据，不是 `dispatch` 单字段比对）。单次签令 UTC 窗口是人工操作授权范围，必须落在审批创建后 3600 秒有效期内并由操作者在窗口内批准和派发；窗口开始/结束的精确程序级强制不属于当前实现，若要求更严格下界/自定义时长需另行调整并经单次审批。操作者应在签令中写明窗口≤审批 TTL，并在窗口外不启动/不批准；失败或超窗立即停机、撤销并保留证据。
+历史实现只强制审批记录的 `expires_at`（默认 3600 秒 TTL）与固定日期，人工 UTC 窗口仅在操作单中声明，曾出现 Run #2 早于签令窗口派发（程序未拦截）的缺陷。2027-01-02 最小修复：
+
+- 生产 `real-explicit` 审批必须提供 canonical UTC `window`（`start/end`，ISO 8601、UTC 偏移 0、`start < end`）；窗口写入 decision 并由 `confirm` 摘要绑定；`approve` 要求窗口 end 位于审批创建后 3600 秒 TTL 内（`end > issued` 且 `end <= expires`）。缺少窗口的 production 审批拒绝。
+- `dispatch` 在进入预算/消费阶段前检查 `start <= now < end`，并在 `actual send` 前再次检查；start 含、end 不含。过早、到/过 end、跨边界派发均在发送前拒绝且不产生消费/发送副作用；原 `now < expires` 与当日/固定日期约束继续保留。
+- 预览（preview）、Host/服务批准帧和离线 `bounded_approve` CLI 同步支持 `--window-start/--window-end`；旧 synthetic/mock 与历史 Run #1/#2 记录保持兼容，不迁移、不改写、不追溯。
+- 失败/超窗仍按既有流程停机、撤销、保留证据；`valid_day` 仍是提案元数据，人工窗口不再只靠人工自觉。

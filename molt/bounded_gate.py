@@ -66,6 +66,35 @@ STAGES = (
 FIXTURE = "0f950386383a3235c7ae1cbc5475a593a33f9256dfd7c64aafe66c6fc4aabd7b"
 
 
+def normalize_window(window):
+    """Canonical UTC start/end window; None means legacy/no window."""
+    if window is None:
+        return None
+    _require(type(window) is dict and set(window) == {"start", "end"})
+    parsed = []
+    for key in ("start", "end"):
+        value = window[key]
+        _require(isinstance(value, str) and "T" in value)
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            raise ValueError("invalid UTC window") from None
+        _require(moment.utcoffset() == timedelta(0))
+        parsed.append(moment.astimezone(UTC))
+    start, end = parsed
+    _require(start < end)
+    return {"start": start.isoformat(), "end": end.isoformat()}
+
+
+def _assert_window(approval, now):
+    window = approval.get("window")
+    if window is None:
+        return
+    start = datetime.fromisoformat(window["start"])
+    end = datetime.fromisoformat(window["end"])
+    _require(start <= now < end)
+
+
 def prepare(root: Path, raw, day):
     _private(root)
     snapshot(root / "snapshot")
@@ -142,7 +171,7 @@ def _identifiers(approval):
     return scope, request
 
 
-def _initialize(root, approval):
+def _initialize(root, approval, *, issued):
     workspace, scope, request = _binding(root, approval)
     workspace.mkdir(mode=0o700)
     material = _encode(approval)
@@ -283,21 +312,34 @@ def _read(slot, stage):
     return _file(slot / stage, 16384, private=True)
 
 
-def _decision(root, raw, day, key):
+def _decision(root, raw, day, key, window=None):
     _require(type(key) is str and uuid.UUID(key).hex == key)
-    return dict(
+    decision = dict(
         proposal=prepare(root, raw, day),
         approval_hash=sha256_bytes(key.encode()),
         reviewer="reviewer",
         decision="approve",
     )
+    window = normalize_window(window)
+    if window is not None:
+        decision["window"] = window
+    return decision
 
 
-def approve(root, raw, day, *, reviewer, decision, reviewed, crash=None, key=None):
+def approve(root, raw, day, *, reviewer, decision, reviewed, crash=None, key=None, window=None):
     _require(crash in (None, "approved"))
     if key is None:
         key = uuid.uuid4().hex
-    approval = _decision(root, raw, day, key)
+    issued = datetime.now(UTC)
+    window = normalize_window(window)
+    approval = _decision(root, raw, day, key, window)
+    if approval["proposal"]["transport"] == "real-explicit":
+        _require(window is not None)
+    if window is not None:
+        start = datetime.fromisoformat(window["start"])
+        end = datetime.fromisoformat(window["end"])
+        expires = issued + timedelta(seconds=approval["proposal"]["ttl_seconds"])
+        _require(start < end and end > issued and end <= expires)
     _require(
         reviewer == "reviewer"
         and not _same_actor(reviewer, approval["proposal"]["actor"])
@@ -309,9 +351,9 @@ def approve(root, raw, day, *, reviewer, decision, reviewed, crash=None, key=Non
         _require(not os.path.lexists(root / "revoked"))
         slot.mkdir(mode=0o700)
         _sync_directory(root)
-        _require(_approval(root, raw, day, key) == approval)
+        _require(_approval(root, raw, day, key, window=approval.get("window")) == approval)
         _create(slot / "approved", next(_journal(approval, None))[1])
-        _initialize(root, approval)
+        _initialize(root, approval, issued=issued)
         _create(slot / "state" / "ready", approval["proposal"])
         if crash == "approved":
             raise InterruptedError
@@ -429,6 +471,7 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
     _private(root)
     with _locked_directory(root):
         approval = _approval(root, raw, day, key)
+        _assert_window(approval, datetime.now(UTC))
         slot = root / SLOT
         _require(crash is None or crash in STAGES[1:] or crash == "before_provider_attempt")
         real = approval["proposal"]["transport"] == "real-explicit"
@@ -484,9 +527,13 @@ def dispatch(root, raw, day, key, response, *, crash=None, mock=None, transport=
                         consumption._crash_point = restore
                 auth.claim_execution()
                 _require(auth.execution_object_digest == obj["execution_object_digest"])
+            if stage == "after_provider_attempt":
+                _assert_window(approval, datetime.now(UTC))
             if stage == "after_response":
                 _require(_authorization(ws, obj)["status"] == "possibly_sent_unknown")
-                _require(datetime.now(UTC) < datetime.fromisoformat(obj["expires"]))
+                now = datetime.now(UTC)
+                _require(now < datetime.fromisoformat(obj["expires"]))
+                _assert_window(approval, now)
                 _require(
                     _approval(root, raw, day, key) == approval and _object(root, approval) == obj
                 )
@@ -573,6 +620,8 @@ def verify(root, raw, day, response, rows):
     decision = rows["approved"]["approval"]
     plan = decision["proposal"]
     _require(decision["reviewer"] == "reviewer" and decision["decision"] == "approve")
+    if "window" in decision:
+        _require(normalize_window(decision["window"]) == decision["window"])
     _require(
         plan["root_hash"] == digest(bytes(root))
         and plan["snapshot_hash"] == tree_hash_from_files({"input.json": digest(INPUT)})
@@ -669,14 +718,34 @@ def verify(root, raw, day, response, rows):
     return True
 
 
-def _approval(root, raw, day, key):
+_MISSING = object()
+
+
+def _stored_window(root):
+    slot = root / SLOT
+    if not os.path.lexists(slot / "approved"):
+        return None
+    row = decode(_read(slot, "approved"))
+    approval = row.get("approval") if isinstance(row, dict) else None
+    if not isinstance(approval, dict) or "window" not in approval:
+        return None
+    return normalize_window(approval["window"])
+
+
+def _stored_decision(root, raw, day, key):
+    return _decision(root, raw, day, key, _stored_window(root))
+
+
+def _approval(root, raw, day, key, window=_MISSING):
     _private(root / SLOT)
     _require(not os.path.lexists(root / "revoked"))
-    return _decision(root, raw, day, key)
+    if window is _MISSING:
+        window = _stored_window(root)
+    return _decision(root, raw, day, key, window)
 
 
 def _revocation(root, raw, day, key):
-    approval = _decision(root, raw, day, key)
+    approval = _stored_decision(root, raw, day, key)
     _require(_read(root / SLOT, "approved") == _encode(next(_journal(approval, None))[1]) + b"\n")
     data = _file(root / "revoked", 2048, private=True)
     record = decode(data)

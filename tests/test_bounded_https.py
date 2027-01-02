@@ -1,7 +1,7 @@
 import io
 import json
 import ssl
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -350,9 +350,18 @@ def test_production(tmp_path, link, status):
     data = RESULT.replace(b"synthetic-1", b"dynamic-id") + b" "
     reply(sock, data, status)
     service = Host(tmp_path, sandbox=10101, reviewer=10102, keeper=10101, production=channel)
-    plan = json.loads(service.handle(10102, b"V"))
+    now = datetime.now(UTC)
+    window = {
+        "start": (now - timedelta(minutes=1)).isoformat(),
+        "end": (now + timedelta(minutes=10)).isoformat(),
+    }
+    payload = json.dumps({"window": window}, separators=(",", ":")).encode()
+    plan = json.loads(service.handle(10102, b"V" + payload))
     assert plan["decision"]["proposal"]["transport"] == "real-explicit"
-    service.handle(10102, b"A" + plan["confirm"].encode())
+    approval = json.dumps(
+        {"confirm": plan["confirm"], "window": window}, separators=(",", ":")
+    ).encode()
+    service.handle(10102, b"A" + approval)
     args = service.root, service.raw, service.day, service.key
     if status == 200:
         assert service.handle(10101, b"D" + service.raw) == transport.to_sse(data)
