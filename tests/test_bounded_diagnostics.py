@@ -69,7 +69,7 @@ def diagnostic(service):
 
 
 def test_reason_codes_and_version_are_stable():
-    assert wire.VALIDATOR_VERSION == "bounded-wire-validator/1"
+    assert wire.VALIDATOR_VERSION == "bounded-wire-validator/2"
     values = [member.value for member in wire.RejectionCode]
     assert len(values) == len(set(values)) and all(v.isascii() for v in values)
     cases = [

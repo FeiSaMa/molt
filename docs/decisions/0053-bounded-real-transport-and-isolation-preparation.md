@@ -26,10 +26,11 @@ HTTPS 请求要求关闭连接。10 秒 monotonic 总时限覆盖连接、握手
 
 在不放宽既有业务校验、不修改历史记录/冻结/消费语义的前提下：
 
-- 拒绝原因使用稳定非敏感枚举（`molt/bounded_wire.py` 的 `RejectionCode`，验证器版本 `VALIDATOR_VERSION="bounded-wire-validator/1"`）；异常消息只含枚举值，不保留异常原文、响应正文或凭据；覆盖 HTTP 分帧、JSON 解码、completion schema/字段/usage/内容及 SSE 往返的具体校验条件。
+- 拒绝原因使用稳定非敏感枚举（`molt/bounded_wire.py` 的 `RejectionCode`，验证器版本 `VALIDATOR_VERSION="bounded-wire-validator/2"`（Run #1/#2 历史记录保留 `/1`））；异常消息只含枚举值，不保留异常原文、响应正文或凭据；覆盖 HTTP 分帧、JSON 解码、completion schema/字段/usage/内容及 SSE 往返的具体校验条件。
 - 响应保留例外仅对固定 `integer-sort/v1` production 任务、固定输入/模型/provider 的**业务校验拒绝**响应扩展：通过安全与资源边界检查（`raw` 为 bytes、长度 ≤8192、可成功 JSON 解码且原始/标准化内容均不含本次凭据）时，以 JSON 编码 hex 写入 `run/response-rejected`（目录 0700、文件 0600，独立于成功用的 `run/response`）；否则只写非敏感诊断元数据。`run/diagnostic`（0600）记录验证器版本、拒绝原因、是否保留（私有字段 `response_retained`，导出观察 `rejected_response_retained`）、响应长度/摘要（仅保留时）与 `review_after`（30 天复审）。
 - 保留证据与业务验证结果分离：`run/response-rejected` 不被 `recover`、`verify`、`custody` 或成功路径读取；`stages` 无 `after_response` 及后续阶段，`status` 保持 `unknown`，`retained_fen=100`，审批/消费/恢复/副作用语义不变。导出清单只可带非敏感 `rejection_reason`/`validator_version`/`rejected_response_retained`，不包含被拒响应原文或摘要；普通日志、模型上下文与仓库均不包含原文件；合成 mock 路径不写该文件。
 - 离线只读诊断：`scripts/bounded_diagnose.py` 读取私有保留文件与可选 `diagnostic` 元数据，逐项运行同一组严格校验并报告验证器版本、逐项结果与首个拒绝原因；只诊断，不接受、不修改状态、不忽略版本差异、不重新调用 Provider。
+- 2027-01-02 Run #2 字段级诊断确认保留响应的 `usage.completion_tokens_details` 为 `{"reasoning_tokens":0,"safety_tokens":0}`（仅提取结构/类型/必要数值，未输出完整响应）。最小兼容修复仅允许 `completion_tokens_details` 的键集为 `{"reasoning_tokens"}` 或 `{"reasoning_tokens","safety_tokens"}`，且值必须均为严格整数 `0`；缺少 `reasoning_tokens`、未知键、非严格整数、布尔、负数或非零值均保持拒绝，语义、用量、排序、预算与冻结校验不变。使用人工合成 fixture `tests/fixtures/p2-4/completion-safety-usage.json` 离线回归（无真实响应/凭据）。
 
 ### 签令 UTC 窗口与程序门禁关系
 
